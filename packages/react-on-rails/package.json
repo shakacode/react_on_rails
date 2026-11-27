@@ -61,6 +61,7 @@
     "./@internal/sanitizeNonce": "./lib/sanitizeNonce.js",
     "./@internal/escapeScript": "./lib/escapeScript.js",
     "./@internal/rendererTeardown": "./lib/rendererTeardown.js",
+    "./@internal/hasServerRenderedContent": "./lib/hasServerRenderedContent.js",
     "./@internal/rootErrorHandlers": "./lib/rootErrorHandlers.js",
     "./@internal/isThenable": "./lib/isThenable.js",
     "./@internal/base/client": "./lib/base/client.js",
