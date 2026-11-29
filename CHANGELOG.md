@@ -68,11 +68,10 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
      `git rm --cached --ignore-unmatch ':(glob)config/*.key' ':(glob)config/credentials/*.key'`, and commit both
      changes together, so no key file those rules cover stays tracked. The `:(glob)` prefix keeps `*` from also
      matching keys in other `config/` subfolders.
-  3. Check the history in the app’s own checkout, not a fresh clone, so unpushed local branches are included. If
-     `git config --get-all remote.origin.fetch` shows anything other than `+refs/heads/*:refs/remotes/origin/*`, as
-     in a single-branch clone, the checkout skips some branches, so first run `git remote set-branches origin '*'`.
-     Then fetch with `git fetch --unshallow origin` if the checkout is shallow, or `git fetch origin` if it is not.
-     Use your remote’s name in place of `origin`. Then run
+  3. Check the history in the app’s own checkout, not a fresh clone, so unpushed local branches are included. Using
+     your remote’s name in place of `origin`, run `git remote set-branches origin '*'` so the checkout fetches every
+     branch (this replaces any custom fetch rules for that remote). Then run `git fetch --unshallow origin` if the
+     checkout is shallow, or `git fetch origin` if it is not. Then run
      `git log --all --full-history --oneline -- ':(glob)config/*.key' ':(glob)config/credentials/*.key'`.
   4. If that lists a commit, rotate the credentials. Put each new key in the `RAILS_MASTER_KEY` secret of every
      deploy that reads its credentials file and give it to teammates, then remove the old keys from the history
