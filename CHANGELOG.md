@@ -70,6 +70,7 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 - The browser can start hydrating server-rendered React components without serializing their entire DOM subtree.
   This applies to React on Rails, React on Rails Pro, and React Server Components.
+  [PR 5370](https://github.com/shakacode/react_on_rails/pull/5370) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
 
 - **[Pro]** **Large async-props render requests no longer cost quadratic CPU in the Node Renderer**: The renderer
   buffered each incremental-render (NDJSON) line by rescanning the whole partial line on every 16 KB chunk, so a
