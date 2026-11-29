@@ -21,8 +21,9 @@
 #
 # When Chrome rejects the wildcard, clear every cookie and the localStorage of each origin
 # in the tab's history instead. Older Chrome still takes the original call.
-# Delete this file once the dummy app uses a Capybara release that fixes reset! on Chrome 158.
-# The OSS and Pro dummy apps each keep an identical copy of this patch; change both together.
+# Delete this file once the app uses a Capybara release that fixes reset! on Chrome 158.
+# The OSS and Pro dummy apps and the dev_tests generator template each keep a copy of this
+# patch; change all three together.
 require "capybara/selenium/driver"
 
 if Gem::Version.new(Capybara::VERSION) <= Gem::Version.new("3.40.0")

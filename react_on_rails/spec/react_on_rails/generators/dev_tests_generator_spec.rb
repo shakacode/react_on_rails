@@ -22,6 +22,16 @@ describe DevTestsGenerator, type: :generator do
       assert_no_file(".eslintrc")
     end
 
+    it "loads the Chrome 158 Capybara reset patch in system specs" do
+      assert_file("spec/support/capybara_chrome_reset.rb") do |contents|
+        expect(contents).to include("ChromeDriver.prepend(CapybaraChromeResetWithoutWildcardOrigin)")
+      end
+
+      assert_file("spec/rails_helper.rb") do |contents|
+        expect(contents).to include('require_relative "support/capybara_chrome_reset"')
+      end
+    end
+
     it "copies the internal flat ESLint config" do
       assert_file("eslint.config.mjs") do |contents|
         expect(contents).to include("import js from '@eslint/js';")
