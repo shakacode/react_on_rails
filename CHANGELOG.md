@@ -73,8 +73,9 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
      branches, so first run `git remote set-branches origin '*'` and then `git fetch --unshallow origin` (or
      `git fetch origin` if it is not shallow), using your remote’s name in place of `origin`. Then run
      `git log --all --full-history --oneline -- ':(glob)config/*.key' ':(glob)config/credentials/*.key'`.
-  4. If that lists a commit, rotate the credentials, put the new key in the `RAILS_MASTER_KEY` deploy secrets from
-     step 1 and give it to teammates, and remove the old key from the history before publishing the repository. If a commit containing the key was ever pushed, including on a branch
+  4. If that lists a commit, rotate the credentials. Put each new key in the `RAILS_MASTER_KEY` secret of every
+     deploy that reads its credentials file and give it to teammates, then remove the old keys from the history
+     before publishing the repository. If a commit containing the key was ever pushed, including on a branch
      deleted since, treat the key as compromised.
 
   [PR 5182](https://github.com/shakacode/react_on_rails/pull/5182) by [justin808](https://github.com/justin808).
