@@ -38,6 +38,7 @@ module ReactOnRails
            spec/spec_helper.rb
            spec/rails_helper.rb
            spec/simplecov_helper.rb
+           spec/support/capybara_chrome_reset.rb
            .rspec].each { |file| copy_file(file) }
       end
 
