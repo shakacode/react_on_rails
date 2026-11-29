@@ -62,13 +62,15 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   pull and breaks any deploy that reads it from the Git checkout, so first back up the key for teammates to restore
   after that pull, and move such deploys to a `RAILS_MASTER_KEY` environment variable or secret. Then add
   `/config/*.key` and `/config/credentials/*.key` to the app’s `.gitignore`, run
-  `git rm --cached --ignore-unmatch 'config/*.key' 'config/credentials/*.key'`, and commit, so no key file, including
-  a replacement key, stays tracked. Next, check the history in a clone that has every branch. A shallow or
-  single-branch clone, such as a CI checkout, misses keys that exist only on other branches even after
+  `git rm --cached --ignore-unmatch ':(glob)config/*.key' ':(glob)config/credentials/*.key'`, and commit, so no key
+  file those ignore rules cover, including a replacement key, stays tracked. The `:(glob)` prefix keeps `*` from
+  also matching keys in other `config/` subfolders. Next, check the history in a clone that has every branch. A
+  shallow or single-branch clone, such as a CI checkout, misses keys that exist only on other branches even after
   `git fetch --unshallow`, so first run `git remote set-branches origin '*'` and then `git fetch --unshallow origin`
   (or `git fetch origin` if the clone is not shallow), or make a fresh `git clone`. Then run
-  `git log --all --full-history --oneline -- 'config/*.key' 'config/credentials/*.key'`. If it lists a commit, rotate the credentials and remove the key from the history before publishing the repository. If a
-  commit containing the key was ever pushed, including on a branch deleted since, treat the key as compromised.
+  `git log --all --full-history --oneline -- ':(glob)config/*.key' ':(glob)config/credentials/*.key'`. If it lists a
+  commit, rotate the credentials and remove the key from the history before publishing the repository. If a commit
+  containing the key was ever pushed, including on a branch deleted since, treat the key as compromised.
   [PR 5182](https://github.com/shakacode/react_on_rails/pull/5182) by [justin808](https://github.com/justin808).
 
 #### Added
