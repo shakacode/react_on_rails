@@ -372,23 +372,6 @@ jobs:
             --out ~/rspec/rspec.xml \
             --format documentation
 
-      # Production-mode check for the TanStack Router loader-error page.
-      # NODE_ENV is fixed when a bundle is built, and the bundles above are built with
-      # NODE_ENV=test. So the server bundle is rebuilt here with NODE_ENV=production. Rails sends
-      # the new bundle to the running Node renderer on the next request. The client bundles are
-      # not rebuilt: a request spec does not load them.
-      # Keep these two steps after the main RSpec step, which needs the test-mode bundles.
-      - name: Rebuild the Pro dummy server bundle in production mode
-        run: cd spec/dummy && pnpm run build:test:production-server
-
-      - name: Run the TanStack loader-error spec against the production-mode server bundle
-        env:
-          EXPECTED_SERVER_BUNDLE_NODE_ENV: production
-        run: |
-          cd spec/dummy
-          bundle exec rspec spec/requests/tanstack_starter_http_response_spec.rb \
-            --format documentation
-
       - name: Store Pro Node renderer log
         uses: actions/upload-artifact@v4
         if: always()

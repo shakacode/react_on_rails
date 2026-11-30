@@ -60,9 +60,9 @@ describe "TanStack Router starter: HTTP status and redirects", :server_rendering
   #     spec/requests/tanstack_starter_http_response_spec.rb
   #
   # With that variable set, the example also fails when the response did not come from a
-  # production bundle. CI runs both commands in the "rspec-dummy-app-node-renderer" job of
-  # pro-integration-tests.yml, after the main RSpec step. Run `pnpm run build:test` afterwards to
-  # get the test-mode bundles back.
+  # production bundle. CI does not run this production-mode variant yet; it runs this example
+  # on the NODE_ENV=test bundle only. Run `pnpm run build:test` afterwards to get the test-mode
+  # bundles back.
   describe "a route whose loader throws an error" do
     let(:generic_message) { "An unexpected error occurred." }
     let(:starter_source) { Rails.root.join("client/app/ror-auto-load-components/TanStackStarterApp.jsx").read }
