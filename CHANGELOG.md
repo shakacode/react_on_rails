@@ -68,6 +68,13 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 #### Improved
 
+- **[Pro]** **Large async-props render requests no longer cost quadratic CPU in the Node Renderer**: The renderer
+  buffered each incremental-render (NDJSON) line by rescanning the whole partial line on every 16 KB chunk, so a
+  5 MB first line (the rendering request with its props) took about 0.7 s to reach the render and a 9 MB line
+  about 2.2 s. Lines are now buffered in linear time: about 40 ms and 65 ms. Line size limits and all other
+  request handling are unchanged.
+  [PR 5360](https://github.com/shakacode/react_on_rails/pull/5360) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
 - **[Pro]** **Uncached server renders no longer hash the render code**: Pro now computes the MD5
   request digest over `js_code` and its serialized props only when prerender caching needs it as a
   cache key. Uncached renders send the Node Renderer a cheap `Component-pid-counter` id in the same
@@ -117,6 +124,15 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   without a prototype no longer makes Rails raise, and a thrown string or number is shown in the error HTML
   instead of `Message: undefined`.
   [PR 5358](https://github.com/shakacode/react_on_rails/pull/5358) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
+- **[Pro]** **TanStack Router pages return the correct HTTP status**: On a full page load, server-rendered
+  TanStack Router pages now return `404` for not-found pages, `500` for loader errors and a real redirect when
+  a route redirects, instead of always `200`. URLs with a trailing slash are now server-rendered instead of
+  returning an empty page. **Upgrade note:** a route guard that depends on browser-only state, such as a token
+  in `localStorage`, can now redirect signed-in users. Pass `apply_http_response: false` to `react_component`
+  to keep the old behavior.
+  Fixes [Issue 5125](https://github.com/shakacode/react_on_rails/issues/5125).
+  [PR 5355](https://github.com/shakacode/react_on_rails/pull/5355) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
 
 - **[Pro]** TanStack Router loader errors now hydrate consistently after JSON transport. Production SSR and hydration use a generic error message, omitting private error details. Development preserves names, messages, and stacks, and warns about non-JSON loader data such as Date values.
   [PR 5340](https://github.com/shakacode/react_on_rails/pull/5340) by [justin808](https://github.com/justin808).
