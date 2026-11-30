@@ -27,6 +27,7 @@ import * as React from 'react';
 import * as ReactDOMClient from 'react-dom/client';
 import type { ReactComponent, ReactComponentRenderFunction, RendererFunction } from 'react-on-rails/types';
 import isRenderFunction from 'react-on-rails/isRenderFunction';
+import hasServerRenderedContent from 'react-on-rails/@internal/hasServerRenderedContent';
 import { isRendererTeardownResult } from 'react-on-rails/@internal/rendererTeardown';
 import { ensureReactUseAvailable } from 'react-on-rails/reactApis';
 import { buildRootErrorCallbackOptionsWithInternalRecoverableErrorReporting } from 'react-on-rails/@internal/rootErrorHandlers';
@@ -126,7 +127,7 @@ const wrapServerComponentRenderer = (
     if (shouldPrepareRSCHydrationRoot(railsContext)) {
       prepareRSCHydrationRoot(domNode);
     }
-    const shouldHydrate = !!domNode.innerHTML;
+    const shouldHydrate = hasServerRenderedContent(domNode);
     const componentElement = <Component {...props} />;
     let hydrationMarkDetail: RSCClientHydrationMarkDetail | undefined;
 

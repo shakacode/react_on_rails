@@ -31,6 +31,7 @@ import { isRendererTeardownResult } from 'react-on-rails/@internal/rendererTeard
 import { isServerRenderHash } from 'react-on-rails/isServerRenderResult';
 import { supportsHydrate, supportsRootApi, unmountComponentAtNode } from 'react-on-rails/reactApis';
 import reactHydrateOrRender from 'react-on-rails/reactHydrateOrRender';
+import hasServerRenderedContent from 'react-on-rails/@internal/hasServerRenderedContent';
 import { debugTurbolinks } from 'react-on-rails/turbolinksUtils';
 import {
   buildRootErrorCallbackOptions,
@@ -366,7 +367,7 @@ class ComponentRenderer {
         }
 
         // Hydrate if available and was server rendered
-        const shouldHydrate = supportsHydrate && !!domNode.innerHTML;
+        const shouldHydrate = supportsHydrate && hasServerRenderedContent(domNode);
 
         const reactElementOrRouterResult = createReactOutput({
           componentObj,
