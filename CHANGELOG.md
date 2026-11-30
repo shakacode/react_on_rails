@@ -113,13 +113,12 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   Fixes [Issue 5356](https://github.com/shakacode/react_on_rails/issues/5356).
   [PR 5357](https://github.com/shakacode/react_on_rails/pull/5357) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
 
-- **[Pro]** **TanStack Router SSR returns the router's HTTP status and redirects**: On a full page load, pages
-  built with `createTanStackRouterRenderFunction` now answer `404`, `500` or a redirect with a `Location` header
-  when the router decides so, instead of always `200`. URLs that only need normalization, such as a trailing
-  slash, are server-rendered instead of returning empty HTML. Render functions can return the new optional
-  `httpResponse: { status, location? }` key. **Upgrade note:** a route guard that depends on browser-only state,
-  such as a token in `localStorage`, can now redirect signed-in users on a full page load. Pass
-  `apply_http_response: false` to `react_component` to keep the old behavior for one component.
+- **[Pro]** **TanStack Router pages return the correct HTTP status**: On a full page load, server-rendered
+  TanStack Router pages now return `404` for not-found pages, `500` for loader errors and a real redirect when
+  a route redirects, instead of always `200`. URLs with a trailing slash are now server-rendered instead of
+  returning an empty page. **Upgrade note:** a route guard that depends on browser-only state, such as a token
+  in `localStorage`, can now redirect signed-in users. Pass `apply_http_response: false` to `react_component`
+  to keep the old behavior.
   Fixes [Issue 5125](https://github.com/shakacode/react_on_rails/issues/5125).
   [PR 5355](https://github.com/shakacode/react_on_rails/pull/5355) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
 
