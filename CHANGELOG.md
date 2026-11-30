@@ -113,14 +113,11 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   Fixes [Issue 5356](https://github.com/shakacode/react_on_rails/issues/5356).
   [PR 5357](https://github.com/shakacode/react_on_rails/pull/5357) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
 
-- **`server_render_js` renders error HTML when the expression throws `null`, `undefined`, or another primitive**:
-  With the default `throw_js_errors: false`, an expression that threw `null` or `undefined` crashed
-  `ReactOnRails.handleError` with `TypeError: Cannot read properties of null (reading 'fileName')`, so Rails raised
-  instead of rendering the error HTML. Thrown strings and numbers rendered `Message: undefined`. `handleError` now wraps
-  thrown primitives in an `Error`, so the error HTML shows the thrown value. Thrown objects render as before, except
-  an object without a prototype (`Object.create(null)`): it also made Rails raise, and now renders the error HTML.
-  [PR 5358](https://github.com/shakacode/react_on_rails/pull/5358) by
-  [AbanoubGhadban](https://github.com/AbanoubGhadban).
+- **`server_render_js` renders error HTML when the expression throws a non-`Error` value**: Throwing `null`,
+  `undefined`, or an object without a prototype made Rails raise instead of rendering the error HTML. Throwing a
+  string or number rendered `Message: undefined`. All of these now render the error HTML. For a thrown primitive,
+  the message is the thrown value.
+  [PR 5358](https://github.com/shakacode/react_on_rails/pull/5358) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
 
 - **[Pro]** TanStack Router loader errors now hydrate consistently after JSON transport. Production SSR and hydration use a generic error message, omitting private error details. Development preserves names, messages, and stacks, and warns about non-JSON loader data such as Date values.
   [PR 5340](https://github.com/shakacode/react_on_rails/pull/5340) by [justin808](https://github.com/justin808).
