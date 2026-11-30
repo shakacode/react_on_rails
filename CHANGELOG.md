@@ -117,7 +117,8 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   With the default `throw_js_errors: false`, an expression that threw `null` or `undefined` crashed
   `ReactOnRails.handleError` with `TypeError: Cannot read properties of null (reading 'fileName')`, so Rails raised
   instead of rendering the error HTML. Thrown strings and numbers rendered `Message: undefined`. `handleError` now wraps
-  thrown primitives in an `Error`, so the error HTML shows the thrown value. Thrown objects render as before.
+  thrown primitives in an `Error`, so the error HTML shows the thrown value. Thrown objects render as before, except
+  an object without a prototype (`Object.create(null)`): it also made Rails raise, and now renders the error HTML.
   [PR 5358](https://github.com/shakacode/react_on_rails/pull/5358) by
   [AbanoubGhadban](https://github.com/AbanoubGhadban).
 

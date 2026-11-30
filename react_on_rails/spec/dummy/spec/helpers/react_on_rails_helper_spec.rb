@@ -1078,6 +1078,8 @@ describe ReactOnRailsHelper do
       throw_cases = [
         { expression: "(function() { throw null; })()", message: "null", stack: nil },
         { expression: "(function() { throw { code: 42 }; })()", message: "[object Object]", stack: nil },
+        # An object without a prototype has no toString, so String() throws on it.
+        { expression: "(function() { throw Object.create(null); })()", message: "[object Object]", stack: nil },
         { expression: "(function() { throw new Error(\"boom\"); })()", message: "boom", stack: :present }
       ]
 
@@ -1323,6 +1325,12 @@ describe ReactOnRailsHelper do
         expect(result).to match(/<pre>Exception in rendering!\s+Message: #{Regexp.escape(expected_message)}\s/),
                           "expected error HTML for `throw #{thrown_value}`, got: #{result}"
       end
+    end
+
+    it "renders the real error HTML when the expression throws an object without a prototype" do
+      result = server_render_js("(function() { throw Object.create(null); })()")
+
+      expect(result).to include("<pre>Exception in rendering!")
     end
   end
 

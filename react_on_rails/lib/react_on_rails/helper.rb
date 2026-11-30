@@ -307,7 +307,13 @@ module ReactOnRails
             htmlResult = ReactOnRails.handleError({e: e, name: null,
               jsCode: '#{escape_javascript(js_expression)}', serverSide: true});
             hasErrors = true;
-            var errorMessage = String(renderingError);
+            var errorMessage;
+            try {
+              errorMessage = String(renderingError);
+            } catch (stringConversionError) {
+              // String() throws for an object without a prototype (Object.create(null)): it has no toString.
+              errorMessage = Object.prototype.toString.call(renderingError);
+            }
             var errorStack = null;
             // Guard against non-Error throws (e.g., throw null / throw "string").
             // Boxed primitives (for example new Boolean(false)) are objects too.

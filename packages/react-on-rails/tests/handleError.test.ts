@@ -65,6 +65,12 @@ describe('generateRenderingErrorMessage', () => {
     expect(msg).not.toContain('secret-token');
   });
 
+  it('builds the message for a thrown object without a prototype', () => {
+    const msg = generateRenderingErrorMessage(optionsFor(Object.create(null)));
+
+    expect(msg).toContain('Exception in rendering!');
+  });
+
   it('returns the client-side placeholder for a non-Error throw', () => {
     expect(generateRenderingErrorMessage(optionsFor(null, { serverSide: false }))).toBe('undefined');
   });
