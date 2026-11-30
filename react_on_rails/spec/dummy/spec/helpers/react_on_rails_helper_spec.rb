@@ -965,6 +965,9 @@ describe ReactOnRailsHelper do
       JS
     end
 
+    # Evaluated between generated calls: reads how many console entries the context still holds.
+    let(:console_history_length) { "JSON.stringify(console.history.length)" }
+
     before do
       skip "ExecJS runtime not available" unless runtime_available
     end
@@ -980,31 +983,50 @@ describe ReactOnRailsHelper do
       generated_codes
     end
 
-    it "does not replay an earlier call's console output in a later call" do
-      generated_codes = generated_server_render_js_code do
+    it "clears the console history after a call, so a later call does not replay it" do
+      first_code, second_code = generated_server_render_js_code do
         server_render_js('(function() { console.log("first call"); return "a"; })()')
         server_render_js('"b"')
       end
 
-      first_result, second_result = shared_js_context.call("runInOneContext", generated_codes)
+      first_result, length_after_first, second_result =
+        shared_js_context.call("runInOneContext", [first_code, console_history_length, second_code])
 
       expect(first_result["consoleReplayScript"]).to eq("[SERVER] first call")
+      expect(length_after_first).to eq(0)
       expect(second_result["consoleReplayScript"]).to eq("")
     end
 
     it "clears console output when the expression throws, with or without throw_js_errors" do
-      generated_codes = generated_server_render_js_code do
+      handled_code, rethrown_code = generated_server_render_js_code do
         server_render_js('(function() { console.log("handled throw"); throw new Error("boom"); })()')
         server_render_js('(function() { console.log("rethrown"); throw new Error("boom"); })()',
                          throw_js_errors: true)
-        server_render_js('"c"')
       end
 
-      handled_result, rethrown_result, later_result = shared_js_context.call("runInOneContext", generated_codes)
+      handled_result, length_after_handled, rethrown_result, length_after_rethrown =
+        shared_js_context.call("runInOneContext",
+                               [handled_code, console_history_length, rethrown_code, console_history_length])
 
       expect(handled_result).to include("hasErrors" => true, "consoleReplayScript" => "[SERVER] handled throw")
+      expect(length_after_handled).to eq(0)
       expect(rethrown_result["thrown"]).to include("boom")
-      expect(later_result["consoleReplayScript"]).to eq("")
+      expect(length_after_rethrown).to eq(0)
+    end
+
+    it "does not replay console output logged after an earlier call returned" do
+      first_code, second_code = generated_server_render_js_code do
+        server_render_js('"a"')
+        server_render_js('"b"')
+      end
+      # Stands in for a promise callback from the first call that the runtime (for example mini_racer)
+      # runs after that call returned. Callbacks cannot run between calls inside one synchronous ExecJS call.
+      late_log = '(function() { console.log("late"); return "null"; })()'
+
+      _first_result, _late_log_result, second_result =
+        shared_js_context.call("runInOneContext", [first_code, late_log, second_code])
+
+      expect(second_result["consoleReplayScript"]).to eq("")
     end
   end
 

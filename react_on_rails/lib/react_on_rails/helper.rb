@@ -274,6 +274,14 @@ module ReactOnRails
 
       js_code = <<~JS
         (function() {
+          // A pooled JS context (for example mini_racer) keeps console.history between calls.
+          // Clear it before this call: the runtime may run an earlier call's promise callbacks after
+          // that call returned, and their console output must not be replayed here.
+          // The typeof checks cover bare contexts without the console polyfill.
+          if (typeof console !== 'undefined') {
+            console.history = [];
+          }
+
           try {
             var htmlResult = '';
             var hasErrors = false;
@@ -315,9 +323,8 @@ module ReactOnRails
             var consoleReplayScript = ReactOnRails.getConsoleReplayScript();
             return ReactOnRails.prepareRenderResult(htmlResult, consoleReplayScript, hasErrors, renderingErrorObject);
           } finally {
-            // A pooled JS context (for example mini_racer) keeps console.history between calls, so
-            // clear it or the next call replays this call's console output, as serverRenderReactComponent
-            // does after each render. The typeof check covers bare contexts without the console polyfill.
+            // Clear it after this call too, as serverRenderReactComponent does after each render, so a
+            // later react_component prerender does not replay this call's console output.
             if (typeof console !== 'undefined') {
               console.history = [];
             }
