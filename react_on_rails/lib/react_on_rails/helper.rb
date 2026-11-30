@@ -273,63 +273,62 @@ module ReactOnRails
                        .new(react_component_name: "generic-js", options:)
 
       js_code = <<~JS
-        (function() {
-          // A pooled JS context (for example mini_racer) keeps console.history between calls.
-          // Clear it before this call: the runtime may run an earlier call's promise callbacks after
-          // that call returned, and their console output must not be replayed here.
-          // The typeof checks cover bare contexts without the console polyfill.
-          if (typeof console !== 'undefined') {
-            console.history = [];
-          }
-
-          try {
-            var htmlResult = '';
-            var hasErrors = false;
-            var renderingError = null;
-            var renderingErrorObject = null;
-
-            try {
-              htmlResult =
-                (function() {
-                  return #{js_expression};
-                })();
-            } catch(e) {
-              renderingError = e;
-              if (#{render_options.throw_js_errors}) {
-                throw e;
-              }
-              htmlResult = ReactOnRails.handleError({e: e, name: null,
-                jsCode: '#{escape_javascript(js_expression)}', serverSide: true});
-              hasErrors = true;
-              var errorMessage = String(renderingError);
-              var errorStack = null;
-              // Guard against non-Error throws (e.g., throw null / throw "string").
-              // Boxed primitives (for example new Boolean(false)) are objects too.
-              if (renderingError && typeof renderingError === 'object') {
-                if ('message' in renderingError) {
-                  errorMessage = String(renderingError.message);
-                }
-                // Use != (not !==) to guard both null and undefined stack values.
-                if ('stack' in renderingError && renderingError.stack != null) {
-                  errorStack = String(renderingError.stack);
-                }
-              }
-              renderingErrorObject = {
-                message: errorMessage,
-                stack: errorStack,
-              };
-            }
-
-            var consoleReplayScript = ReactOnRails.getConsoleReplayScript();
-            return ReactOnRails.prepareRenderResult(htmlResult, consoleReplayScript, hasErrors, renderingErrorObject);
-          } finally {
-            // Clear it after this call too, as serverRenderReactComponent does after each render, so a
-            // later react_component prerender does not replay this call's console output.
+        (function(render) {
+          // A pooled JS context (for example mini_racer) keeps console.history between calls. Clear it before
+          // this call (an earlier call's promise callbacks may have logged after it returned) and after it.
+          var clearConsoleHistory = function() {
             if (typeof console !== 'undefined') {
               console.history = [];
             }
+          };
+
+          clearConsoleHistory();
+          try {
+            return render();
+          } finally {
+            clearConsoleHistory();
           }
-        })()
+        })(function() {
+          var htmlResult = '';
+          var hasErrors = false;
+          var renderingError = null;
+          var renderingErrorObject = null;
+
+          try {
+            htmlResult =
+              (function() {
+                return #{js_expression};
+              })();
+          } catch(e) {
+            renderingError = e;
+            if (#{render_options.throw_js_errors}) {
+              throw e;
+            }
+            htmlResult = ReactOnRails.handleError({e: e, name: null,
+              jsCode: '#{escape_javascript(js_expression)}', serverSide: true});
+            hasErrors = true;
+            var errorMessage = String(renderingError);
+            var errorStack = null;
+            // Guard against non-Error throws (e.g., throw null / throw "string").
+            // Boxed primitives (for example new Boolean(false)) are objects too.
+            if (renderingError && typeof renderingError === 'object') {
+              if ('message' in renderingError) {
+                errorMessage = String(renderingError.message);
+              }
+              // Use != (not !==) to guard both null and undefined stack values.
+              if ('stack' in renderingError && renderingError.stack != null) {
+                errorStack = String(renderingError.stack);
+              }
+            }
+            renderingErrorObject = {
+              message: errorMessage,
+              stack: errorStack,
+            };
+          }
+
+          var consoleReplayScript = ReactOnRails.getConsoleReplayScript();
+          return ReactOnRails.prepareRenderResult(htmlResult, consoleReplayScript, hasErrors, renderingErrorObject);
+        })
       JS
 
       result = ReactOnRails::ServerRenderingPool

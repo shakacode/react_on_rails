@@ -938,9 +938,8 @@ describe ReactOnRailsHelper do
       false
     end
 
-    # One JS context with the gem's real console polyfill, standing in for a pooled ExecJS context.
-    # Runtimes such as mini_racer keep that context between requests; ExecJS's Node runtime starts a
-    # fresh process per call, so every generated call is evaluated inside a single ExecJS call here.
+    # Generated calls run inside one ExecJS call so they share one JS context, like a pooled mini_racer
+    # context. ExecJS's Node runtime starts a fresh process for every call.
     let(:shared_js_context) do
       ExecJS.compile(<<~JS)
         #{ReactOnRails::ServerRenderingPool::RubyEmbeddedJavaScript.console_polyfill}
@@ -965,7 +964,6 @@ describe ReactOnRailsHelper do
       JS
     end
 
-    # Evaluated between generated calls: reads how many console entries the context still holds.
     let(:console_history_length) { "JSON.stringify(console.history.length)" }
 
     before do
@@ -1019,8 +1017,7 @@ describe ReactOnRailsHelper do
         server_render_js('"a"')
         server_render_js('"b"')
       end
-      # Stands in for a promise callback from the first call that the runtime (for example mini_racer)
-      # runs after that call returned. Callbacks cannot run between calls inside one synchronous ExecJS call.
+      # Stands in for a promise callback of the first call that the runtime runs after that call returned.
       late_log = '(function() { console.log("late"); return "null"; })()'
 
       _first_result, _late_log_result, second_result =
