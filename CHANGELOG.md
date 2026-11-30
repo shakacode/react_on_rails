@@ -113,10 +113,9 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   Fixes [Issue 5356](https://github.com/shakacode/react_on_rails/issues/5356).
   [PR 5357](https://github.com/shakacode/react_on_rails/pull/5357) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
 
-- **`server_render_js` renders error HTML when the expression throws a non-`Error` value**: Throwing `null`,
-  `undefined`, or an object without a prototype made Rails raise instead of rendering the error HTML. Throwing a
-  string or number rendered `Message: undefined`. All of these now render the error HTML. For a thrown primitive,
-  the message is the thrown value.
+- **`server_render_js` renders error HTML for non-`Error` throws**: Throwing `null`, `undefined`, or an object
+  without a prototype no longer makes Rails raise, and a thrown string or number is shown in the error HTML
+  instead of `Message: undefined`.
   [PR 5358](https://github.com/shakacode/react_on_rails/pull/5358) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
 
 - **[Pro]** TanStack Router loader errors now hydrate consistently after JSON transport. Production SSR and hydration use a generic error message, omitting private error details. Development preserves names, messages, and stacks, and warns about non-JSON loader data such as Date values.
