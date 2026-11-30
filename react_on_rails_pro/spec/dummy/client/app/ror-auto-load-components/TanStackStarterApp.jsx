@@ -155,7 +155,35 @@ const oldAboutRoute = createRoute({
     throw redirect({ to: '/tanstack_starter/about' });
   },
 });
-const routeTree = rootRoute.addChildren([homeRoute, aboutRoute, serverDataRoute, oldAboutRoute]);
+// Demonstrates a loader that fails. On a full page load, Rails answers with HTTP 500 and the
+// HTML of this route's errorComponent. Outside development, the TanStack Router integration
+// replaces the error with a generic one before it renders the HTML and before it builds the
+// hydration payload. So the message thrown below must never reach the HTML response.
+// spec/requests/tanstack_starter_http_response_spec.rb reads the marker from this file and
+// checks that the response does not contain it.
+const LOADER_ERROR_PRIVATE_MARKER = 'tanstack-starter-private-loader-error-7f3a9c2e';
+// `data-bundle-node-env` is the NODE_ENV the bundle was built with. The request spec reads it
+// from the server HTML to know which build mode produced the response.
+const LoaderErrorPage = ({ error }) => (
+  <h2 id="tanstack-starter-loader-error" data-bundle-node-env={process.env.NODE_ENV}>
+    {error.message}
+  </h2>
+);
+const loaderErrorRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/tanstack_starter/loader_error',
+  loader: () => {
+    throw new Error(`Database connection failed: ${LOADER_ERROR_PRIVATE_MARKER}`);
+  },
+  errorComponent: LoaderErrorPage,
+});
+const routeTree = rootRoute.addChildren([
+  homeRoute,
+  aboutRoute,
+  serverDataRoute,
+  oldAboutRoute,
+  loaderErrorRoute,
+]);
 
 const TanStackStarterApp = createTanStackRouterRenderFunction(
   {
