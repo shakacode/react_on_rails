@@ -163,6 +163,9 @@ Rules:
   another website, Rails returns `200` and the router follows the redirect in the browser.
 - If your controller already set a status other than `200`, React on Rails keeps the controller's status.
 - If the response was already sent (streaming), nothing changes.
+- Route code runs on the server without browser state such as `localStorage`. A guard that depends on it
+  decides as if nobody is signed in, and Rails sends that redirect on every full page load. Check
+  authentication in the Rails controller, or turn this feature off for the component.
 
 To turn this off for one component:
 
