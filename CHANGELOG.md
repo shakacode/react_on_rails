@@ -106,14 +106,10 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 #### Fixed
 
-- **`server_render_js` no longer replays earlier calls' console output**: With an ExecJS runtime that keeps its
-  JavaScript context between calls (such as `mini_racer`), console output from one `server_render_js` call,
-  including the error message, JS code and stack trace logged when an expression throws, was replayed into later,
-  unrelated responses and written to the Rails log again until a `react_component` prerender cleared it. The code
-  `server_render_js` generates now clears the console history before and after each call, so output logged after
-  an earlier call returned (for example from a promise callback) is not replayed either. As a result, console
-  output logged while the server bundle loads is no longer replayed when the first prerender is a
-  `server_render_js` call. Fixes
+- **`server_render_js` no longer replays console output from earlier calls**: With an ExecJS runtime that keeps
+  its JavaScript context between calls (such as `mini_racer`), each `server_render_js` call replayed the console
+  output of earlier calls, including error messages and stack traces, into its own response and the Rails log.
+  The generated JS now clears the console history before and after each call. Fixes
   [Issue 5356](https://github.com/shakacode/react_on_rails/issues/5356).
   [PR 5357](https://github.com/shakacode/react_on_rails/pull/5357) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
 
