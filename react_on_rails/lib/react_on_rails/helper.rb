@@ -273,7 +273,22 @@ module ReactOnRails
                        .new(react_component_name: "generic-js", options:)
 
       js_code = <<~JS
-        (function() {
+        (function(render) {
+          // A pooled JS context (for example mini_racer) keeps console.history between calls. Clear it before
+          // this call (an earlier call's promise callbacks may have logged after it returned) and after it.
+          var clearConsoleHistory = function() {
+            if (typeof console !== 'undefined') {
+              console.history = [];
+            }
+          };
+
+          clearConsoleHistory();
+          try {
+            return render();
+          } finally {
+            clearConsoleHistory();
+          }
+        })(function() {
           var htmlResult = '';
           var hasErrors = false;
           var renderingError = null;
@@ -313,7 +328,7 @@ module ReactOnRails
 
           var consoleReplayScript = ReactOnRails.getConsoleReplayScript();
           return ReactOnRails.prepareRenderResult(htmlResult, consoleReplayScript, hasErrors, renderingErrorObject);
-        })()
+        })
       JS
 
       result = ReactOnRails::ServerRenderingPool

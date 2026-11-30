@@ -931,6 +931,102 @@ describe ReactOnRailsHelper do
     end
   end
 
+  describe "#server_render_js console history" do
+    let(:runtime_available) do
+      ExecJS.runtime&.available?
+    rescue ExecJS::RuntimeUnavailable
+      false
+    end
+
+    # Generated calls run inside one ExecJS call so they share one JS context, like a pooled mini_racer
+    # context. ExecJS's Node runtime starts a fresh process for every call.
+    let(:shared_js_context) do
+      ExecJS.compile(<<~JS)
+        #{ReactOnRails::ServerRenderingPool::RubyEmbeddedJavaScript.console_polyfill}
+        var ReactOnRails = {
+          handleError: function() { return ''; },
+          getConsoleReplayScript: function() {
+            return console.history.map(function(entry) { return entry.arguments.join(' '); }).join('\\n');
+          },
+          prepareRenderResult: function(html, consoleReplayScript, hasErrors) {
+            return JSON.stringify({ html: html, consoleReplayScript: consoleReplayScript, hasErrors: hasErrors });
+          }
+        };
+        function runInOneContext(generatedCodes) {
+          return generatedCodes.map(function(generatedCode) {
+            try {
+              return JSON.parse(eval(generatedCode));
+            } catch (e) {
+              return { thrown: String(e) };
+            }
+          });
+        }
+      JS
+    end
+
+    let(:console_history_length) { "JSON.stringify(console.history.length)" }
+
+    before do
+      skip "ExecJS runtime not available" unless runtime_available
+    end
+
+    def generated_server_render_js_code
+      generated_codes = []
+      allow(ReactOnRails::ServerRenderingPool)
+        .to receive(:server_render_js_with_console_logging) do |js_code, _opts|
+          generated_codes << js_code
+          { "html" => "", "consoleReplayScript" => "", "hasErrors" => false }
+        end
+      yield
+      generated_codes
+    end
+
+    it "clears the console history after a call, so a later call does not replay it" do
+      first_code, second_code = generated_server_render_js_code do
+        server_render_js('(function() { console.log("first call"); return "a"; })()')
+        server_render_js('"b"')
+      end
+
+      first_result, length_after_first, second_result =
+        shared_js_context.call("runInOneContext", [first_code, console_history_length, second_code])
+
+      expect(first_result["consoleReplayScript"]).to eq("[SERVER] first call")
+      expect(length_after_first).to eq(0)
+      expect(second_result["consoleReplayScript"]).to eq("")
+    end
+
+    it "clears console output when the expression throws, with or without throw_js_errors" do
+      handled_code, rethrown_code = generated_server_render_js_code do
+        server_render_js('(function() { console.log("handled throw"); throw new Error("boom"); })()')
+        server_render_js('(function() { console.log("rethrown"); throw new Error("boom"); })()',
+                         throw_js_errors: true)
+      end
+
+      handled_result, length_after_handled, rethrown_result, length_after_rethrown =
+        shared_js_context.call("runInOneContext",
+                               [handled_code, console_history_length, rethrown_code, console_history_length])
+
+      expect(handled_result).to include("hasErrors" => true, "consoleReplayScript" => "[SERVER] handled throw")
+      expect(length_after_handled).to eq(0)
+      expect(rethrown_result["thrown"]).to include("boom")
+      expect(length_after_rethrown).to eq(0)
+    end
+
+    it "does not replay console output logged after an earlier call returned" do
+      first_code, second_code = generated_server_render_js_code do
+        server_render_js('"a"')
+        server_render_js('"b"')
+      end
+      # Stands in for a promise callback of the first call that the runtime runs after that call returned.
+      late_log = '(function() { console.log("late"); return "null"; })()'
+
+      _first_result, _late_log_result, second_result =
+        shared_js_context.call("runInOneContext", [first_code, late_log, second_code])
+
+      expect(second_result["consoleReplayScript"]).to eq("")
+    end
+  end
+
   describe "#server_render_js error serialization" do
     let(:runtime_available) do
       ExecJS.runtime&.available?
