@@ -78,7 +78,8 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
      - In a full checkout that already fetches every branch, search the remote in a temporary bare clone.
        Copy the clone URL from the remote repository. Run `audit_dir=$(mktemp -d)`, then run
        `git clone --bare "REMOTE_URL" "$audit_dir"` with the copied URL in place of `REMOTE_URL`.
-       Run the same `git log` command from the temporary directory (`cd "$audit_dir"`).
+       Search the bare clone with
+       `git --git-dir="$audit_dir" log --all --full-history --oneline -- ':(glob)config/*.key' ':(glob)config/credentials/*.key'`.
        The clone leaves the app's refs and fetch rules in place. Remove the temporary directory when you finish.
 
      Resolve any fetch or clone error before treating an empty result as conclusive.
