@@ -73,8 +73,9 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
      This search includes unpushed local branches and any history that a fetch might remove from the search.
      Use your remote's name in place of `origin` in the next commands. If the checkout is shallow or the
      remote fetches only selected branches, run `git remote set-branches origin '*'` first. This replaces
-     the remote's existing fetch rules. In a shallow checkout, run `git fetch --unshallow origin`. In a
-     full checkout, run `git fetch origin`. Repeat the same `git log` command after fetching.
+     the remote's existing fetch rules. In a shallow checkout, run `git fetch --no-prune --unshallow origin`.
+     In a full checkout, run `git fetch --no-prune origin`. Repeat the same `git log` command after fetching.
+     If the fetch fails, resolve the error before treating an empty result as conclusive.
   4. If either search lists a commit, rotate the credentials. Put each new key in the `RAILS_MASTER_KEY` secret of every
      deploy that reads its credentials file and give it to teammates, then remove the old keys from the history
      before publishing the repository. If a commit containing the key was ever pushed, including on a branch
