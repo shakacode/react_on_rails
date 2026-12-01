@@ -71,16 +71,17 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   3. In the app's own checkout, run
      `git log --all --full-history --oneline -- ':(glob)config/*.key' ':(glob)config/credentials/*.key'`.
      This search includes unpushed local branches and any history that a fetch might remove from the search.
-     Replace each `origin` below with your remote's name.
+     Use your remote's name in place of `origin` in these commands.
      - In a shallow checkout or one that fetches only selected branches, run `git remote set-branches origin '*'`.
        This replaces the remote's existing fetch rules. Then run `git fetch --no-prune origin`, adding
-       `--unshallow` if the checkout is shallow.
-     - In a full checkout that already fetches every branch, fetch only branch refs for this audit:
-       `git fetch --no-prune --no-tags --refmap= origin '+refs/heads/*:refs/remotes/origin/*'`.
-       This leaves your saved fetch rules and tags in place.
+       `--unshallow` if the checkout is shallow. Repeat the same `git log` command in the app checkout.
+     - In a full checkout that already fetches every branch, search the remote in a temporary bare clone.
+       From the app checkout, run `audit_dir=$(mktemp -d)`, then
+       `git clone --bare "$(git remote get-url origin)" "$audit_dir"`. Run the same `git log` command
+       from the temporary directory (`cd "$audit_dir"`). The clone leaves the app's refs and fetch rules in place.
+       Remove the temporary directory when you finish the search.
 
-     Repeat the same `git log` command after fetching. If the fetch fails, resolve the error before treating
-     an empty result as conclusive.
+     Resolve any fetch or clone error before treating an empty result as conclusive.
 
   4. If either search lists a commit, rotate the credentials. Put each new key in the `RAILS_MASTER_KEY` secret of every
      deploy that reads its credentials file and give it to teammates, then remove the old keys from the history
