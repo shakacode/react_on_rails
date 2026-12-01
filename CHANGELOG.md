@@ -76,10 +76,10 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
        This replaces the remote's existing fetch rules. Then run `git fetch --no-prune origin`, adding
        `--unshallow` if the checkout is shallow. Repeat the same `git log` command in the app checkout.
      - In a full checkout that already fetches every branch, search the remote in a temporary bare clone.
-       From the app checkout, run `audit_dir=$(mktemp -d)`, then
-       `git clone --bare "$(git remote get-url origin)" "$audit_dir"`. Run the same `git log` command
-       from the temporary directory (`cd "$audit_dir"`). The clone leaves the app's refs and fetch rules in place.
-       Remove the temporary directory when you finish the search.
+       Copy the clone URL from the remote repository. Run `audit_dir=$(mktemp -d)`, then run
+       `git clone --bare "REMOTE_URL" "$audit_dir"` with the copied URL in place of `REMOTE_URL`.
+       Run the same `git log` command from the temporary directory (`cd "$audit_dir"`).
+       The clone leaves the app's refs and fetch rules in place. Remove the temporary directory when you finish.
 
      Resolve any fetch or clone error before treating an empty result as conclusive.
 
