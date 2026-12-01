@@ -68,13 +68,14 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
      `git rm --cached --ignore-unmatch ':(glob)config/*.key' ':(glob)config/credentials/*.key'`, and commit both
      changes together, so no key file those rules cover stays tracked. The `:(glob)` prefix keeps `*` from also
      matching keys in other `config/` subfolders.
-  3. Check the history in the app's own checkout so the audit includes unpushed local branches.
-     Use your remote's name in place of `origin` in these commands. If the checkout is shallow or the
+  3. In the app's own checkout, run
+     `git log --all --full-history --oneline -- ':(glob)config/*.key' ':(glob)config/credentials/*.key'`.
+     This search includes unpushed local branches and any history that a fetch might remove from the search.
+     Use your remote's name in place of `origin` in the next commands. If the checkout is shallow or the
      remote fetches only selected branches, run `git remote set-branches origin '*'` first. This replaces
      the remote's existing fetch rules. In a shallow checkout, run `git fetch --unshallow origin`. In a
-     full checkout, run `git fetch origin`. Then run
-     `git log --all --full-history --oneline -- ':(glob)config/*.key' ':(glob)config/credentials/*.key'`.
-  4. If that lists a commit, rotate the credentials. Put each new key in the `RAILS_MASTER_KEY` secret of every
+     full checkout, run `git fetch origin`. Repeat the same `git log` command after fetching.
+  4. If either search lists a commit, rotate the credentials. Put each new key in the `RAILS_MASTER_KEY` secret of every
      deploy that reads its credentials file and give it to teammates, then remove the old keys from the history
      before publishing the repository. If a commit containing the key was ever pushed, including on a branch
      deleted since, treat the key as compromised.
