@@ -68,12 +68,23 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
      `git rm --cached --ignore-unmatch ':(glob)config/*.key' ':(glob)config/credentials/*.key'`, and commit both
      changes together, so no key file those rules cover stays tracked. The `:(glob)` prefix keeps `*` from also
      matching keys in other `config/` subfolders.
-  3. Check the history in the app’s own checkout, not a fresh clone, so unpushed local branches are included. If
-     that checkout is shallow or single-branch, `git fetch --unshallow` alone misses keys that exist only on other
-     branches, so first run `git remote set-branches origin '*'` and then `git fetch --unshallow origin` (or
-     `git fetch origin` if it is not shallow), using your remote’s name in place of `origin`. Then run
+  3. In the app's own checkout, run
      `git log --all --full-history --oneline -- ':(glob)config/*.key' ':(glob)config/credentials/*.key'`.
-  4. If that lists a commit, rotate the credentials. Put each new key in the `RAILS_MASTER_KEY` secret of every
+     This search includes unpushed local branches and any history that a fetch might remove from the search.
+     Use your remote's name in place of `origin` in these commands.
+     - In a shallow checkout or one that fetches only selected branches, run `git remote set-branches origin '*'`.
+       This replaces the remote's existing fetch rules. Then run `git fetch --no-prune origin`, adding
+       `--unshallow` if the checkout is shallow. Repeat the same `git log` command in the app checkout.
+     - In a full checkout that already fetches every branch, search the remote in a temporary bare clone.
+       Copy the clone URL from the remote repository. Run `audit_dir=$(mktemp -d)`, then run
+       `git clone --bare "REMOTE_URL" "$audit_dir"` with the copied URL in place of `REMOTE_URL`.
+       Search the bare clone with
+       `git --git-dir="$audit_dir" log --all --full-history --oneline -- ':(glob)config/*.key' ':(glob)config/credentials/*.key'`.
+       The clone leaves the app's refs and fetch rules in place. Remove the temporary directory when you finish.
+
+     Resolve any fetch or clone error before treating an empty result as conclusive.
+
+  4. If either search lists a commit, rotate the credentials. Put each new key in the `RAILS_MASTER_KEY` secret of every
      deploy that reads its credentials file and give it to teammates, then remove the old keys from the history
      before publishing the repository. If a commit containing the key was ever pushed, including on a branch
      deleted since, treat the key as compromised.
