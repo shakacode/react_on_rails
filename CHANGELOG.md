@@ -71,11 +71,17 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   3. In the app's own checkout, run
      `git log --all --full-history --oneline -- ':(glob)config/*.key' ':(glob)config/credentials/*.key'`.
      This search includes unpushed local branches and any history that a fetch might remove from the search.
-     Use your remote's name in place of `origin` in the next commands. If the checkout is shallow or the
-     remote fetches only selected branches, run `git remote set-branches origin '*'` first. This replaces
-     the remote's existing fetch rules. In a shallow checkout, run `git fetch --no-prune --unshallow origin`.
-     In a full checkout, run `git fetch --no-prune origin`. Repeat the same `git log` command after fetching.
-     If the fetch fails, resolve the error before treating an empty result as conclusive.
+     Replace each `origin` below with your remote's name.
+     - In a shallow checkout or one that fetches only selected branches, run `git remote set-branches origin '*'`.
+       This replaces the remote's existing fetch rules. Then run `git fetch --no-prune origin`, adding
+       `--unshallow` if the checkout is shallow.
+     - In a full checkout that already fetches every branch, fetch only branch refs for this audit:
+       `git fetch --no-prune --no-tags --refmap= origin '+refs/heads/*:refs/remotes/origin/*'`.
+       This leaves your saved fetch rules and tags in place.
+
+     Repeat the same `git log` command after fetching. If the fetch fails, resolve the error before treating
+     an empty result as conclusive.
+
   4. If either search lists a commit, rotate the credentials. Put each new key in the `RAILS_MASTER_KEY` secret of every
      deploy that reads its credentials file and give it to teammates, then remove the old keys from the history
      before publishing the repository. If a commit containing the key was ever pushed, including on a branch
