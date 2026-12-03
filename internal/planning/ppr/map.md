@@ -30,6 +30,10 @@ a separate effort afterwards.
 - [02 What does React offer for prerendering an RSC payload, and what does a resume need on the RSC side?](issues/02-rsc-prerender-and-resume.md):
   React can prerender an RSC payload but cannot resume one, so the RSC tree is rendered again in full on each request.
   `react-on-rails-rsc` 19.3.2 does not expose what this needs.
+- [13 How do `prerender` and `resume` behave for a component rendered into a `<div>` inside a larger page?](issues/13-prerender-and-resume-inside-a-rails-page.md):
+  it works the same as for a full document, and the resume output can arrive anywhere after the static shell. Two
+  components on one page collide on ids unless each gets its own `identifierPrefix`, and that prefix is fixed in the
+  stored static shell.
 
 ## Not yet specified
 
