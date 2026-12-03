@@ -31,9 +31,6 @@ CLAUDE.md
 # Generated ShakaPerf investigation reports; keep the archived HTML untouched.
 internal/analysis/rsc-fouc-shakaperf-artifacts/reports/**/*.html
 
-# PPR evidence-base experiment artifacts (#4885); byte-faithful to what ran.
-internal/analysis/experiments/
-
 # Pinned generated Rails fixtures and recorded benchmark output.
 benchmarks/rspack-vite-rails-dx/starters/
 benchmarks/rspack-vite-rails-dx/results/*.json
@@ -42,7 +39,7 @@ benchmarks/rspack-vite-rails-dx/results/*.json
 # leaves this shape unchanged, so formatters must never rewrite it.
 react_on_rails/spec/react_on_rails/fixtures/previous_generated_rsc_configs/*.js
 
-# Legal copies follow the byte faithful precedents above for the pinned shared copy and PPR evidence artifacts.
+# Legal copies follow the byte faithful precedent above for the pinned shared copy.
 # Their required digest is verified by package_license_metadata_spec.rb.
 REACT-ON-RAILS-PRO-LICENSE.md
 packages/react-on-rails-pro/LICENSE.md
