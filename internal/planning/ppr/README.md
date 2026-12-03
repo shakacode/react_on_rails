@@ -19,9 +19,11 @@ Architecture decision records, if any are needed, go in `internal/adr/` with the
 
 ## Ticket files
 
-Each ticket file starts with these lines, followed by the question:
+Each ticket file has a title line, then these lines, then the question:
 
 ```markdown
+# NN <the question in one line>
+
 Type: research | prototype | grilling | task
 Status: open | claimed | resolved
 Blocked by: NN, NN

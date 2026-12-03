@@ -1,0 +1,50 @@
+# PPR map
+
+## Destination
+
+A written spec for Partial Prerendering (PPR) in React on Rails, built on `main`. Abanoub makes every design decision
+in these sessions, and each decision is backed by a fact read from the code or by a throwaway prototype. The spec ends
+with an ordered list of implementation slices. No production code is written as part of this effort; implementation is
+a separate effort afterwards.
+
+## Notes
+
+- **Domain:** React on Rails server rendering: the Rails view helpers, the Node renderer, and React 19 streaming and
+  React Server Components.
+- **Workspace:** this directory. `README.md` documents the layout and the ticket file format. Work is committed on
+  the branch `claude/ppr-fresh-start-f5b5ce`.
+- **Old PPR material is not read.** That covers plans, analysis documents, experiments, issues, pull requests and
+  branches, in this repository and in every other ShakaCode repository.
+- **Writing:** plain technical terms, no metaphors and no invented names. Use the terms in `GLOSSARY.md`.
+- **Agreed constraint (2026-12-03): explicit opt-in.** PPR is enabled for a component only when the developer asks
+  for it explicitly. This fixes no helper name and no option; those are decided in a later ticket.
+- **Fact: React 19.2 or newer.** React versions before 19.2 do not export `resume`, so PPR cannot work on them. See
+  `research/main-rendering-survey.md`, section 6.
+
+## Decisions so far
+
+- [01 How do React's `prerender` and `resume` APIs behave in React 19.3.1?](issues/01-react-prerender-and-resume-apis.md):
+  all six functions are stable. A part is left for resume only if it is still pending when the render is aborted;
+  there is no API to mark it. The postponed state is plain JSON without props, and each resume needs its own parsed
+  copy of it.
+- [02 What does React offer for prerendering an RSC payload, and what does a resume need on the RSC side?](issues/02-rsc-prerender-and-resume.md):
+  React can prerender an RSC payload but cannot resume one, so the RSC tree is rendered again in full on each request.
+  `react-on-rails-rsc` 19.3.2 does not expose what this needs.
+
+## Not yet specified
+
+- Interactions with existing features: CSP nonces, DOM ids, console replay, RSC payload embedding, client disconnect,
+  the `cached_*` helpers, async props.
+- Failure handling: a failed first render, a failed resume, and a postponed state that no longer matches the deployed
+  bundle.
+- Testing approach, and what the Pro test app needs.
+- Which React versions the spec targets, given the two React 19.3.1 defects found in ticket 01, and how older React
+  versions are detected.
+- Whether the feature ships marked experimental.
+- Assembling the spec and cutting it into ordered implementation slices.
+
+## Out of scope
+
+- Cleaning up the old PPR material: the old branches, pull requests and issues, and the PPR files that are still on
+  `main`. They were deleted on this branch only. Removing them elsewhere is Abanoub's call and not part of this effort.
+- Writing production code.
