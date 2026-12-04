@@ -39,6 +39,11 @@ a separate effort afterwards.
 - [02 What does React offer for prerendering an RSC payload, and what does a resume need on the RSC side?](issues/02-rsc-prerender-and-resume.md):
   React can prerender an RSC payload but cannot resume one, so the RSC tree is rendered again in full on each request.
   `react-on-rails-rsc` 19.3.2 does not expose what this needs.
+- [03 How does Next.js implement Partial Prerendering?](issues/03-how-nextjs-implements-ppr.md): Next.js 16.5.0
+  renders twice. The first render fills caches. Next.js aborts the second render after one turn of the Node event
+  loop, so only cached results and work that finishes in microtasks go into the static shell. Request functions such
+  as `cookies()` return a promise that never resolves. For each request, Next.js renders the whole RSC payload again
+  and reuses the cached results that it stored with the postponed state.
 - [13 How do `prerender` and `resume` behave for a component rendered into a `<div>` inside a larger page?](issues/13-prerender-and-resume-inside-a-rails-page.md):
   it works the same as for a full document, and the resume output can arrive anywhere after the static shell. Two
   components on one page collide on ids unless each gets its own `identifierPrefix`, and that prefix is fixed in the
