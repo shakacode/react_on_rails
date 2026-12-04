@@ -1,7 +1,7 @@
 # 04 Which concrete page is the reference that every decision is checked against?
 
 Type: prototype
-Status: open
+Status: claimed
 Blocked by: none
 
 ## Question
