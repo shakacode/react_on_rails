@@ -2,7 +2,7 @@
 
 Type: grilling
 Status: open
-Blocked by: 08, 10
+Blocked by: 08, 10, 18
 
 ## Question
 
@@ -34,11 +34,28 @@ What React needs (from [ticket 01](01-react-prerender-and-resume-apis.md) and
   `resume` only.
 - The postponed state is final only after the static shell has been read to the end.
 
+Limits of these facts, found later in a real browser (from the ticket
+[Can the components in a static shell be hydrated selectively while a large component is still downloading?](15-selective-hydration-with-a-static-shell.md)):
+
+- **Byte-equal** holds only when React writes every finished Suspense boundary in place. React moves a finished
+  boundary out of the root's markup when the bytes written in place would pass 12800 with it. The two outputs then
+  have the same structure, but the boundary ids `B:0` and `B:1` change places. Hydration was not affected.
+- **Where a large finished boundary sits.** Its HTML is in the stored static shell, in a hidden `<div>` after the
+  root's markup.
+- **"Anywhere after the static shell"** holds only when the static shell is not empty. When the static shell is
+  empty, the resume output is the whole markup of the root. Written after `</html>`, it left the wrapper `<div>`
+  empty, and React rendered the component again in the browser and reported an error. Written inside the wrapper
+  `<div>`, it was hydrated without an error.
+- The ticket
+  [Where does the script that starts hydration sit for a component rendered with PPR?](18-position-of-the-script-that-starts-hydration.md)
+  decides whether that script is part of the stored static shell or is written by Rails.
+
 ## The answer must say
 
 - The request that starts the partial prerender, and what the Node renderer sends back.
 - The request that starts the resume, and how the postponed state reaches the Node renderer.
 - Which process holds the stored static shell during a request.
 - How Rails writes the static shell into the wrapper `<div>`, and where Rails writes the resume output.
+- Where Rails writes the resume output when the stored static shell is empty.
 - What happens when the browser closes the connection during the resume.
 - Whether the protocol between Rails and the Node renderer needs a new version.

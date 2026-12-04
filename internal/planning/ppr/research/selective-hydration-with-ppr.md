@@ -1791,8 +1791,8 @@ document, and the markers are the same. [source]
 - **Other browsers.** Only Chromium 145 (headless) was run. The results depend on how a browser hands partly
   received HTML to scripts: when an inline script runs, what the DOM holds at that moment, and when animation
   frames run. The Firefox and WebKit builds for Playwright 1.58.2 are not installed on this machine. To determine:
-  install them and run `BROWSER=firefox node run.js collect . 5` (the driver has that switch; WebKit needs one more
-  line).
+  install them and run `BROWSER=firefox node run.js collect . 5` and `BROWSER=webkit node run.js collect . 5`. The
+  driver passes that name to Playwright. `trace.js` and `events.js` use Chromium only.
 - **React's production build.** All times are from the development build, which is slower. The 150 ms to hydrate C
   and the 250 ms to render C on the client would be smaller. Whether an outcome changes was not checked. To
   determine: build `client.jsx` with `process.env.NODE_ENV` set to `"production"`, run the server with

@@ -71,6 +71,9 @@ a separate effort afterwards.
 - Cases that the reference page does not have: a component that fetches its own data, a part that reads
   `railsContext`, and a part that waits without React Server Components. No ticket checks these cases yet. See
   [04 Which concrete page is the reference that every decision is checked against?](issues/04-reference-page.md).
+- Hydration cases that no ticket has run or planned: a response that passes through compression or a proxy that
+  buffers, nested Suspense boundaries, stylesheets and images inside a Suspense boundary, and a click on a fallback.
+  See the last section of `research/selective-hydration-with-ppr.md`.
 - Assembling the spec and cutting it into ordered implementation slices.
 
 ## Out of scope
