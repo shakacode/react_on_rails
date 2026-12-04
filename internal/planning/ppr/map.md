@@ -44,6 +44,10 @@ a separate effort afterwards.
   loop, so only cached results and work that finishes in microtasks go into the static shell. Request functions such
   as `cookies()` return a promise that never resolves. For each request, Next.js renders the whole RSC payload again
   and reuses the cached results that it stored with the postponed state.
+- [04 Which concrete page is the reference that every decision is checked against?](issues/04-reference-page.md):
+  Abanoub chose a blog post page in the Pro test app, at `GET /ppr_reference_pages/:id`. It holds three components and
+  five copies. One component uses React Server Components and async props. The two others use normal props only. The
+  request-dependent parts read the current user from a cookie. The code is throwaway and is not committed.
 - [13 How do `prerender` and `resume` behave for a component rendered into a `<div>` inside a larger page?](issues/13-prerender-and-resume-inside-a-rails-page.md):
   it works the same as for a full document, and the resume output can arrive anywhere after the static shell. Two
   components on one page collide on ids unless each gets its own `identifierPrefix`, and that prefix is fixed in the
@@ -59,6 +63,9 @@ a separate effort afterwards.
 - Which React versions the spec targets, given the two React 19.3.1 defects found in ticket 01, and how older React
   versions are detected.
 - Whether the feature ships marked experimental.
+- Cases that the reference page does not have: a component that fetches its own data, a part that reads
+  `railsContext`, and a part that waits without React Server Components. No ticket checks these cases yet. See
+  [04 Which concrete page is the reference that every decision is checked against?](issues/04-reference-page.md).
 - Assembling the spec and cutting it into ordered implementation slices.
 
 ## Out of scope
