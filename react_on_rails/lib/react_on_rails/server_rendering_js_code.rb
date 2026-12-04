@@ -36,6 +36,12 @@ module ReactOnRails
       def render(props_string, rails_context, redux_stores, react_component_name, render_options)
         <<-JS
         (function() {
+          // A pooled JS context (for example mini_racer) keeps console.history between calls, and an earlier
+          // render's promise callbacks may have logged to it after that render returned. Clear it before this
+          // render, so it replays only what it logs itself, including the output of its Redux stores.
+          if (typeof console !== 'undefined') {
+            console.history = [];
+          }
           var railsContext = #{rails_context};
         #{redux_stores}
           var props = #{props_string};
