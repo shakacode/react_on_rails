@@ -24,7 +24,7 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 ### [Unreleased]
 
-### [17.3.0.rc.0] - 2026-11-27
+### [17.3.0] - 2026-12-03
 
 #### Security
 
@@ -3829,8 +3829,8 @@ such as:
 
 - Fix several generator-related issues.
 
-[unreleased]: https://github.com/shakacode/react_on_rails/compare/v17.3.0.rc.0...main
-[17.3.0.rc.0]: https://github.com/shakacode/react_on_rails/compare/v17.2.1...v17.3.0.rc.0
+[unreleased]: https://github.com/shakacode/react_on_rails/compare/v17.3.0...main
+[17.3.0]: https://github.com/shakacode/react_on_rails/compare/v17.2.1...v17.3.0
 [17.2.1]: https://github.com/shakacode/react_on_rails/compare/v17.2.0...v17.2.1
 [17.2.0]: https://github.com/shakacode/react_on_rails/compare/v17.1.0...v17.2.0
 [17.1.0]: https://github.com/shakacode/react_on_rails/compare/v17.0.1...v17.1.0
