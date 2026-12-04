@@ -18,6 +18,15 @@ a separate effort afterwards.
 - **Writing:** plain technical terms, no metaphors and no invented names. Use the terms in `GLOSSARY.md`.
 - **Agreed constraint (2026-12-03): explicit opt-in.** PPR is enabled for a component only when the developer asks
   for it explicitly. This fixes no helper name and no option; those are decided in a later ticket.
+- **Agreed constraint (2026-12-04): Pro only.** PPR is designed for React on Rails Pro, the commercial package in
+  `react_on_rails_pro/` and `packages/react-on-rails-pro*/`. Streaming exists only in Pro, and PPR uses the same
+  streaming code.
+- **Agreed constraint (2026-12-04): two repositories.** The spec covers this repository and
+  `shakacode/react_on_rails_rsc`, the repository of the `react-on-rails-rsc` package. Ticket 02 found that the package
+  does not export what PPR needs for React Server Components.
+- **Agreed constraint (2026-12-04): no deadline.** No date limits the spec.
+- **Agreed term (2026-12-04): partial prerender.** The render that runs ahead of the request is named "partial
+  prerender". See `GLOSSARY.md`.
 - **Fact: React 19.2 or newer.** React versions before 19.2 do not export `resume`, so PPR cannot work on them. See
   `research/main-rendering-survey.md`, section 6.
 
@@ -37,8 +46,8 @@ a separate effort afterwards.
 
 ## Not yet specified
 
-- Interactions with existing features: CSP nonces, DOM ids, console replay, RSC payload embedding, client disconnect,
-  the `cached_*` helpers, async props.
+- Interactions with existing features: CSP nonces, console replay, RSC payload embedding, client disconnect, the
+  `cached_*` helpers, async props. (DOM ids are ticket 14.)
 - Failure handling: a failed first render, a failed resume, and a postponed state that no longer matches the deployed
   bundle.
 - Testing approach, and what the Pro test app needs.
@@ -52,3 +61,5 @@ a separate effort afterwards.
 - Cleaning up the old PPR material: the old branches, pull requests and issues, and the PPR files that are still on
   `main`. They were deleted on this branch only. Removing them elsewhere is Abanoub's call and not part of this effort.
 - Writing production code.
+- The open-source package (`react_on_rails/` and `packages/react-on-rails/`). PPR is designed for Pro only.
+- Demo apps and customer apps. The spec covers this repository and `shakacode/react_on_rails_rsc` only.

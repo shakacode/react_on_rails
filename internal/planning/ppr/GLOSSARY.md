@@ -10,6 +10,11 @@ Rendering the request-independent part of a page once, ahead of the request, and
 sending that stored part first and rendering only the request-dependent parts.
 _Avoid_: partial pre-rendering, static generation, component caching
 
+**Partial prerender**:
+The render that runs once, ahead of the request. It produces the static shell and the postponed state.
+_Avoid_: prerender (React on Rails already uses the option `prerender: true` for any render on the server; write
+`prerender` only to name React's function), first render, shell render, PPR (PPR names the whole feature)
+
 **Static shell**:
 The HTML of everything that did not wait on request-time data when the page was rendered ahead of the request, with
 Suspense fallbacks standing in for the parts that did.
