@@ -52,6 +52,11 @@ a separate effort afterwards.
   it works the same as for a full document, and the resume output can arrive anywhere after the static shell. Two
   components on one page collide on ids unless each gets its own `identifierPrefix`, and that prefix is fixed in the
   stored static shell.
+- [15 Can the components in a static shell be hydrated selectively while a large component is still downloading?](issues/15-selective-hydration-with-a-static-shell.md):
+  yes, when the large component is in its own Suspense boundary or its own root, and the script that starts hydration
+  runs before its bytes arrive. No, when it is outside every Suspense boundary. A static shell plus resume output
+  behaved like `renderToPipeableStream` output in Chromium, except that the resume output of an empty static shell
+  must go inside the root's container.
 
 ## Not yet specified
 
