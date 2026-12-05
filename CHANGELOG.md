@@ -24,7 +24,7 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 ### [Unreleased]
 
-### [17.3.0] - 2026-12-03
+### [17.3.0] - 2026-12-04
 
 #### Security
 
