@@ -1,9 +1,9 @@
 # Security Policy
 
-- **Last reviewed:** 2026-09-29
+- **Last reviewed:** 2026-12-04
 - **Review owner:** React on Rails maintainers
 - **Initial triage owner:** ShakaCode; [@justin808](https://github.com/justin808) is the current primary maintainer and initial triage contact for both the OSS packages and `react_on_rails_pro`.
-- **Next review due:** 2027-09-29
+- **Next review due:** 2027-12-04
 
 ## Supported Versions
 
@@ -24,7 +24,7 @@ restates the same policy with the specific version numbers in effect today.
 | Version line                                                              | Security support                                                                                                                                                                                      |
 | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Latest minor of the current major (e.g., `17.1.x` while `17.1` is latest) | Full security support. Fixes are released as a patch on this line.                                                                                                                                    |
-| Previous minor of the current major (e.g., `17.0.x`)                      | Backports for **High / Critical** severity (CVSS ≥ 7.0) for **six months** after the next minor's first stable release.                                                                               |
+| Previous minor of the current major (e.g., `17.0.x`)                      | Backports for **High / Critical** severity (CVSS ≥ 7.0) for **six months** after the next minor's first stable release, ending early if a newer minor ships first.                                    |
 | Previous major (e.g., `16.x`) — only the latest minor of that major       | Backports for **Critical** severity (CVSS ≥ 9.0) for **six months** after the first stable release of the new major.                                                                                  |
 | All other releases                                                        | Not supported. Reports are still triaged; if the issue also affects a supported line, the fix lands there and the recommended remediation for unsupported releases is to upgrade to a supported line. |
 
@@ -50,15 +50,14 @@ maintainer commitment, not a ceiling on maintainer behavior.
 
 As of the **Last reviewed** date at the top of this file:
 
-| Status             | OSS gem & npm | Pro gem, Pro npm, Pro node renderer | Until                                                  |
-| ------------------ | ------------- | ----------------------------------- | ------------------------------------------------------ |
-| Full support       | `17.1.x`      | `17.1.x`                            | Replaced when stable `17.2.0` ships.                   |
-| High/Critical only | `17.0.x`      | `17.0.x`                            | 2027-03-19 (six months after stable `17.1.0` shipped). |
-| Critical only      | `16.6.x`      | `16.6.x`                            | 2027-01-17 (six months after stable `17.0.0` shipped). |
+| Status             | OSS gem & npm | Pro gem, Pro npm, Pro node renderer | Until                                                                                                            |
+| ------------------ | ------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Full support       | `17.3.x`      | `17.3.x`                            | Replaced when the next stable minor or major ships.                                                              |
+| High/Critical only | `17.2.x`      | `17.2.x`                            | 2027-06-04 (six months after stable `17.3.0` shipped), or earlier if the next stable minor or major ships first. |
+| Critical only      | `16.6.x`      | `16.6.x`                            | 2027-01-17 (six months after stable `17.0.0` shipped).                                                           |
 
-`17.2.0.rc.0` is being prepared; it does not shift the stable support window. When stable `17.2.0` ships,
-`17.2.x` receives full support and `17.1.x` receives High/Critical backports for six months from that release date.
-`17.0.x` then leaves the supported window. The `16.6.x` Critical-only deadline remains 2027-01-17.
+`17.1.x` left the supported window when stable `17.3.0` shipped, before its six months after stable `17.2.0`
+(2027-04-13) ran out. `17.0.x` left the window the same way when stable `17.2.0` shipped. The `16.6.x` Critical-only deadline remains 2027-01-17.
 
 When a new minor or major ships, the rows shift accordingly; maintainers update this section as part of the release
 checklist in [internal/contributor-info/releasing.md](internal/contributor-info/releasing.md).
