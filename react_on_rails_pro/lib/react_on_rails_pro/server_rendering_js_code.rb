@@ -138,29 +138,13 @@ module ReactOnRailsPro
           else
             "'serverRenderReactComponent'"
           end
-        streaming_params = if rsc_support_enabled && render_options.streaming?
-                             config = ReactOnRailsPro.configuration
-                             react_client_manifest_file = config.react_client_manifest_file
-                             react_server_client_manifest_file = config.react_server_client_manifest_file
-                             <<-JS
-                                railsContext.reactClientManifestFileName = #{react_client_manifest_file.to_json};
-                                railsContext.reactServerClientManifestFileName = #{react_server_client_manifest_file.to_json};
-                             JS
-                           elsif render_options.streaming?
-                             # These keys are part of the streaming renderer contract, but non-RSC builds do not
-                             # produce RSC manifests. Empty names avoid a failed filesystem lookup on the shell path.
-                             <<-JS
-                                railsContext.reactClientManifestFileName = "";
-                                railsContext.reactServerClientManifestFileName = "";
-                             JS
-                           else
-                             ""
-                           end
+        streaming_params = streaming_params_js(rsc_support_enabled, render_options)
 
         # This function is called with specific componentName and props when generateRSCPayload is invoked
         # In that case, it replaces the empty () with ('componentName', props) in the rendering request
         <<-JS
         (function(componentName = #{react_component_name.to_json}, props = undefined) {
+          #{ReactOnRails::ServerRenderingJsCode::CLEAR_CONSOLE_HISTORY_JS}
           var railsContext = #{rails_context};
           #{streaming_params}
           #{generate_rsc_payload_js_function(render_options, artifacts:)}
@@ -183,6 +167,27 @@ module ReactOnRailsPro
       end
 
       private
+
+      def streaming_params_js(rsc_support_enabled, render_options)
+        if rsc_support_enabled && render_options.streaming?
+          config = ReactOnRailsPro.configuration
+          react_client_manifest_file = config.react_client_manifest_file
+          react_server_client_manifest_file = config.react_server_client_manifest_file
+          <<-JS
+            railsContext.reactClientManifestFileName = #{react_client_manifest_file.to_json};
+            railsContext.reactServerClientManifestFileName = #{react_server_client_manifest_file.to_json};
+          JS
+        elsif render_options.streaming?
+          # These keys are part of the streaming renderer contract, but non-RSC builds do not
+          # produce RSC manifests. Empty names avoid a failed filesystem lookup on the shell path.
+          <<-JS
+            railsContext.reactClientManifestFileName = "";
+            railsContext.reactServerClientManifestFileName = "";
+          JS
+        else
+          ""
+        end
+      end
 
       def rendering_artifact_context(render_options)
         [

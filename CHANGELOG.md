@@ -39,6 +39,14 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 #### Fixed
 
+- **`react_component` prerenders no longer replay console output logged after an earlier render returned**: With
+  an ExecJS runtime that keeps its JavaScript context between calls and runs promise callbacks after a call (such as
+  `mini_racer`), console output from an earlier render's promise callbacks was replayed by the next prerender,
+  possibly for another request. Both React on Rails and React on Rails Pro (`server_renderer = "ExecJS"`) now clear
+  the console history at the start of the generated render JS, before `ssr_pre_hook_js` and Redux store
+  initialization, so output logged by the current render is still replayed.
+  Fixes [Issue 5374](https://github.com/shakacode/react_on_rails/issues/5374).
+
 - **`server_render_js` no longer replays console output from earlier calls**: With an ExecJS runtime that
   keeps its JavaScript context between calls (such as `mini_racer`), each `server_render_js` call replayed the
   console output of earlier calls, including error messages and stack traces, into its own response and the
