@@ -432,6 +432,20 @@ RSpec.describe ReactOnRailsPro::ServerRenderingJsCode do
         expect(result["consoleReplayScript"]).to eq(expected_replay)
       end
 
+      it "runs ssr_pre_hook_js declaring a lexical console binding while still clearing stale history" do
+        allow(ReactOnRailsPro.configuration).to receive(:ssr_pre_hook_js)
+          .and_return("const console = { log: function() {} }; console.log('local only');")
+        late_callback = 'console.log("late promise callback"); "null"'
+
+        first_result, _, second_result = shared_js_context.call(
+          "runInOneContext",
+          [pro_render_code("First"), late_callback, pro_render_code("Second")]
+        )
+
+        expect(first_result["consoleReplayScript"]).to eq("[SERVER] First rendered")
+        expect(second_result["consoleReplayScript"]).to eq("[SERVER] Second rendered")
+      end
+
       it "evaluates safely when console is undefined" do
         bare_context = ExecJS.compile(<<~JS)
           var ReactOnRails = {

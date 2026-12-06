@@ -141,27 +141,31 @@ module ReactOnRailsPro
         streaming_params = streaming_params_js(rsc_support_enabled, render_options)
 
         # This function is called with specific componentName and props when generateRSCPayload is invoked
-        # In that case, it replaces the empty () with ('componentName', props) in the rendering request
+        # In that case, it replaces the empty () with ('componentName', props) in the rendering request.
+        # Clearing console.history in the outer scope keeps it outside any lexical `console` binding
+        # declared by `ssr_pre_hook_js` (avoiding a TDZ ReferenceError) while keeping the trailing `})()`.
         <<-JS
         (function(componentName = #{react_component_name.to_json}, props = undefined) {
           #{ReactOnRails::ServerRenderingJsCode::CLEAR_CONSOLE_HISTORY_JS}
-          var railsContext = #{rails_context};
-          #{streaming_params}
-          #{generate_rsc_payload_js_function(render_options, artifacts:)}
-          #{ssr_pre_hook_js}
-          #{redux_stores}
-          var usedProps = typeof props === 'undefined' ? #{props_string} : props;
-          #{async_props_setup_js(render_options)}
-          return ReactOnRails[#{render_function_name}]({
-            name: componentName,
-            domNodeId: #{render_options.dom_id.to_json},
-            props: usedProps,
-            trace: #{render_options.trace},
-            railsContext: railsContext,
-            throwJsErrors: #{ReactOnRailsPro.configuration.throw_js_errors},
-            renderingReturnsPromises: #{ReactOnRailsPro.configuration.rendering_returns_promises},
-            generateRSCPayload: typeof generateRSCPayload !== 'undefined' ? generateRSCPayload : undefined,
-          });
+          return (function() {
+            var railsContext = #{rails_context};
+            #{streaming_params}
+            #{generate_rsc_payload_js_function(render_options, artifacts:)}
+            #{ssr_pre_hook_js}
+            #{redux_stores}
+            var usedProps = typeof props === 'undefined' ? #{props_string} : props;
+            #{async_props_setup_js(render_options)}
+            return ReactOnRails[#{render_function_name}]({
+              name: componentName,
+              domNodeId: #{render_options.dom_id.to_json},
+              props: usedProps,
+              trace: #{render_options.trace},
+              railsContext: railsContext,
+              throwJsErrors: #{ReactOnRailsPro.configuration.throw_js_errors},
+              renderingReturnsPromises: #{ReactOnRailsPro.configuration.rendering_returns_promises},
+              generateRSCPayload: typeof generateRSCPayload !== 'undefined' ? generateRSCPayload : undefined,
+            });
+          })();
         })()
         JS
       end
