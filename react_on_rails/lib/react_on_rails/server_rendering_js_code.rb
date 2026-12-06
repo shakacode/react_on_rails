@@ -2,6 +2,12 @@
 
 module ReactOnRails
   module ServerRenderingJsCode
+    # A pooled JS context (for example mini_racer) keeps console.history between calls, and an earlier
+    # render's promise callbacks may have logged to it after that render returned. Clearing it at the start
+    # of the render wrapper keeps each prerender replaying only what it logs itself (including hooks and
+    # Redux stores). On the Pro Node renderer, console.history has a no-op setter so this is harmless.
+    CLEAR_CONSOLE_HISTORY_JS = "if (typeof console !== 'undefined') { console.history = []; }"
+
     class << self
       def js_code_renderer
         @js_code_renderer ||= if ReactOnRails::Utils.react_on_rails_pro?
@@ -36,6 +42,7 @@ module ReactOnRails
       def render(props_string, rails_context, redux_stores, react_component_name, render_options)
         <<-JS
         (function() {
+          #{CLEAR_CONSOLE_HISTORY_JS}
           var railsContext = #{rails_context};
         #{redux_stores}
           var props = #{props_string};
