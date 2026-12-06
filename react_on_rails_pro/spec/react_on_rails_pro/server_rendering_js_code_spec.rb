@@ -382,7 +382,11 @@ RSpec.describe ReactOnRailsPro::ServerRenderingJsCode do
                 var consoleReplayScript = console.history.map(function(entry) {
                   return entry.arguments.join(' ');
                 }).join('\\n');
-                return JSON.stringify({ html: '<div></div>', consoleReplayScript: consoleReplayScript });
+                return JSON.stringify({
+                  html: '<div></div>',
+                  props: options.props,
+                  consoleReplayScript: consoleReplayScript
+                });
               } finally {
                 console.history = [];
               }
@@ -444,6 +448,19 @@ RSpec.describe ReactOnRailsPro::ServerRenderingJsCode do
 
         expect(first_result["consoleReplayScript"]).to eq("[SERVER] First rendered")
         expect(second_result["consoleReplayScript"]).to eq("[SERVER] Second rendered")
+      end
+
+      it "preserves child props and arguments when generateRSCPayload rewrites the trailing invocation" do
+        allow(ReactOnRailsPro.configuration).to receive(:ssr_pre_hook_js)
+          .and_return("var props; console.log('args:' + arguments.length);")
+        parent_code = described_class.render('{"source":"parent"}', "{}", default_redux_stores, "Parent",
+                                             render_options)
+        child_code = parent_code.sub(/\(\s*\)\s*\z/, '("Child", {"source":"child"})')
+
+        (result,) = shared_js_context.call("runInOneContext", [child_code])
+
+        expect(result["props"]).to eq({ "source" => "child" })
+        expect(result["consoleReplayScript"]).to eq("[SERVER] args:2\n[SERVER] Child rendered")
       end
 
       it "evaluates safely when console is undefined" do

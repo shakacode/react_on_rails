@@ -142,12 +142,13 @@ module ReactOnRailsPro
 
         # This function is called with specific componentName and props when generateRSCPayload is invoked
         # In that case, it replaces the empty () with ('componentName', props) in the rendering request.
-        # Clearing console.history in the outer scope keeps it outside any lexical `console` binding
-        # declared by `ssr_pre_hook_js` (avoiding a TDZ ReferenceError) while keeping the trailing `})()`.
+        # Clearing console.history in an outer IIFE that returns the parameterized render function keeps
+        # the clear outside any lexical `console` binding in `ssr_pre_hook_js` (avoiding a TDZ ReferenceError)
+        # while preserving the hook's parameter/arguments scope and the trailing `()` for RSC rewriting.
         <<-JS
-        (function(componentName = #{react_component_name.to_json}, props = undefined) {
+        (function() {
           #{ReactOnRails::ServerRenderingJsCode::CLEAR_CONSOLE_HISTORY_JS}
-          return (function() {
+          return function(componentName = #{react_component_name.to_json}, props = undefined) {
             var railsContext = #{rails_context};
             #{streaming_params}
             #{generate_rsc_payload_js_function(render_options, artifacts:)}
@@ -165,8 +166,8 @@ module ReactOnRailsPro
               renderingReturnsPromises: #{ReactOnRailsPro.configuration.rendering_returns_promises},
               generateRSCPayload: typeof generateRSCPayload !== 'undefined' ? generateRSCPayload : undefined,
             });
-          })();
-        })()
+          };
+        })()()
         JS
       end
 
