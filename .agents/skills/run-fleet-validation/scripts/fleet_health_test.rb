@@ -18,7 +18,7 @@ class FleetHealthTest < Minitest::Test
   RC_PLAN = File.expand_path("../../../../internal/contributor-info/rc-testing-plan.md", __dir__)
   RELEASE_RUNBOOK = File.expand_path("../../../../internal/contributor-info/release-verification-runbook.md", __dir__)
   MANIFEST = File.expand_path("../../../../internal/contributor-info/demo-fleet.yml", __dir__)
-  RUBY_SETUP_SHA = "9eb537ca036ebaed86729dcb9309076e4c5c3b74"
+  RUBY_SETUP_SHA = "145243922b4465b78e04dd66294782c7de45901f"
 
   def setup
     fixture = YAML.safe_load_file(FIXTURE, aliases: false)
