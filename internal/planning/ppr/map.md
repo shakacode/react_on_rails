@@ -57,6 +57,12 @@ a separate effort afterwards.
   runs before its bytes arrive. No, when it is outside every Suspense boundary. A static shell plus resume output
   behaved like `renderToPipeableStream` output in Chromium, except that the resume output of an empty static shell
   must go inside the root's container.
+- [16 On `main`, when does a streamed component with a large finished Suspense boundary become interactive?](issues/16-hydration-of-a-streamed-component-on-main.md):
+  after the last byte of the large part, in Chromium, Firefox and WebKit. Rails writes the JSON props tag and the
+  inline script that starts hydration after the hidden `<div>` of the large part. Hydration starts at the later of
+  two moments: that tag is parsed, and the client bundle is running. When the large part comes in a later chunk, the
+  small parts are interactive while it arrives. One exception was measured in WebKit: client bundle files that had
+  loaded before the first byte of `<body>` arrived ran only after the whole page was parsed.
 
 ## Not yet specified
 
