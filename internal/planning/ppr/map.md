@@ -63,6 +63,12 @@ a separate effort afterwards.
   two moments: that tag is parsed, and the client bundle is running. When the large part comes in a later chunk, the
   small parts are interactive while it arrives. One exception was measured in WebKit: client bundle files that had
   loaded before the first byte of `<body>` arrived ran only after the whole page was parsed.
+- [17 Do the hydration results for a static shell hold in Firefox and WebKit, and with React's production build?](issues/17-hydration-results-in-other-browsers-and-production-build.md):
+  yes for the question of ticket 15. In all 22 cases the small components became interactive before or after the
+  last byte of the large component as in Chromium, in Firefox and WebKit and with both builds of React. The
+  production build changed no outcome, only the text of errors and the times. Two orders of commits depend on the
+  browser: when the resume output never arrives, Firefox and WebKit commit the boundaries that React renders in the
+  browser before the hydrated ones, and two separate roots whose content arrives together have no fixed order.
 
 ## Not yet specified
 

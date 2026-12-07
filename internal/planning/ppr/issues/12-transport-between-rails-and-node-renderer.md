@@ -23,6 +23,11 @@ How streaming works on `main` (see `research/main-rendering-survey.md`, section 
 - **What Rails does with the frames.** Rails puts the first chunk into the wrapper `<div>` of the component. Rails
   writes the whole page first and writes every remaining chunk after the page
   (`react_on_rails_pro/lib/react_on_rails_pro/concerns/stream.rb:282-286` on `main` at commit `6898d6cdf`).
+- **When Rails writes the first byte (measured in the ticket
+  [On `main`, when does a streamed component with a large finished Suspense boundary become interactive?](16-hydration-of-a-streamed-component-on-main.md)).**
+  For a page with one streamed component, Rails wrote the first byte about 110 ms after the request, after the first
+  chunk from the Node renderer had arrived. Rails sent the page from `<!DOCTYPE html>` to `</html>` as one HTTP
+  chunk. It did not send `<head>` earlier. A later chunk of the component followed as a second HTTP chunk.
 
 What React needs (from [ticket 01](01-react-prerender-and-resume-apis.md) and
 [ticket 13](13-prerender-and-resume-inside-a-rails-page.md)):
