@@ -14,6 +14,7 @@ here is made fresh.
 | `issues/NN-<slug>.md` | One file per decision ticket, numbered from `01`                                                    |
 | `research/<name>.md`  | Findings that tickets cite                                                                          |
 | `GLOSSARY.md`         | PPR terms, created when the first term is settled                                                   |
+| `local/`              | Notes for one person or one machine, and experiment code. Git ignores this directory                |
 
 Architecture decision records, if any are needed, go in `internal/adr/` with the next free number.
 

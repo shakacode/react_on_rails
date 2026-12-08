@@ -13,9 +13,13 @@ a separate effort afterwards.
   React Server Components.
 - **Workspace:** this directory. `README.md` documents the layout and the ticket file format. Work is committed on
   the branch `claude/ppr-fresh-start-f5b5ce`.
+- **Local notes:** git ignores the directory `local/`. When the file `local/NOTES.md` exists, read it at the start of
+  a session. It holds instructions for one person or one machine. Do not copy its content into a tracked file.
 - **Old PPR material is not read.** That covers plans, analysis documents, experiments, issues, pull requests and
   branches, in this repository and in every other ShakaCode repository.
 - **Writing:** plain technical terms, no metaphors and no invented names. Use the terms in `GLOSSARY.md`.
+- **Placeholders in the research notes.** `/path/to/react_on_rails` is the root of the repository. `/tmp/scratchpad`
+  is the scratch directory in which the scripts of a research ticket ran.
 - **Agreed constraint (2026-12-03): explicit opt-in.** PPR is enabled for a component only when the developer asks
   for it explicitly. This fixes no helper name and no option; those are decided in a later ticket.
 - **Agreed constraint (2026-12-04): Pro only.** PPR is designed for React on Rails Pro, the commercial package in
@@ -29,6 +33,9 @@ a separate effort afterwards.
   prerender". See `GLOSSARY.md`.
 - **Fact: React 19.2 or newer.** React versions before 19.2 do not export `resume`, so PPR cannot work on them. See
   `research/main-rendering-survey.md`, section 6.
+- **Experiment code is not committed (2026-12-08).** That covers a throwaway page in a test app, a test server and a
+  test driver. The ticket or the research note says what the code did and gives the results. The files stay in the
+  git-ignored directory `local/`.
 
 ## Decisions so far
 
