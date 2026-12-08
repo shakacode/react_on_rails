@@ -37,6 +37,10 @@ limits where the results can be stored.
 - The store, and whether Rails or the Node renderer reads it.
 - The parts of the key.
 - Whether the static shell and the postponed state are stored as one entry or as two entries.
+- Whether the data that the resume reuses from the partial prerender is stored in the same entry as the postponed
+  state. [Ticket 07](07-data-in-partial-prerender-and-resume.md) decides which data that is. Abanoub said on 2026-12-08
+  that it should be saved with the postponed state. Next.js stores its `use cache` results in the same string as the
+  postponed state (`research/nextjs-ppr.md`, section 6, "Format of the postponed state").
 - The events that make an entry invalid, including a deploy that changes the bundle.
 - What a request gets when the entry is invalid.
 - Whether the existing cache tags apply to the entry.

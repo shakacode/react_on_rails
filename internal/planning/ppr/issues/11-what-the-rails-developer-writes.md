@@ -24,10 +24,18 @@ write in the React component?
 - **No marking function in React.** React has no function that marks a part as request-dependent. See
   [ticket 01](01-react-prerender-and-resume-apis.md). [Ticket 06](06-rule-that-ends-the-partial-prerender.md) decides
   the rule, and the rule decides whether the component code needs a marking.
+- **The form of an async prop on `main`.** `emit.call(prop_name, prop_value)` takes a value
+  (`react_on_rails_pro/lib/react_on_rails_pro/async_props_emitter.rb:94`). Ruby computes the value before `call` runs.
+  So in push mode Rails runs the query of every async prop, also when no component reads the prop.
+- **Abanoub's proposal (2026-12-08).** The view gives an async prop as a block, not as a value. Rails then calls the
+  block only when the value is needed, for example only in the partial prerender, also in push mode. On 2026-12-04 he
+  gave `emit("user", REQUEST)` as one possible form for a request-dependent async prop.
 
 ## The answer must say
 
 - The view code for the reference page from [ticket 04](04-reference-page.md): the helper name and each option.
 - The component code for the reference page, including any marking of request-dependent parts.
+- The form of an async prop in the view: a value as on `main`, or a block. If a block: when Rails calls it in the
+  partial prerender and in the resume, in push mode and in pull mode.
 - What the developer sees when the code breaks a rule, for example a Suspense boundary as the top element.
 - The candidates that were compared, and the reason for the choice.

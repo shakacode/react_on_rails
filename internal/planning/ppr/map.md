@@ -48,6 +48,13 @@ a separate effort afterwards.
   Abanoub chose a blog post page in the Pro test app, at `GET /ppr_reference_pages/:id`. It holds three components and
   five copies. One component uses React Server Components and async props. The two others use normal props only. The
   request-dependent parts read the current user from a cookie. The code is throwaway and is not committed.
+- [06 What rule ends the partial prerender, and so decides which parts are left for the resume?](issues/06-rule-that-ends-the-partial-prerender.md):
+  the partial prerender has two renders, as in Next.js, and `unstable_cache` takes the place of `use cache`. Render 1
+  fills the `unstable_cache` entries and has a time limit. React on Rails aborts render 2 one macrotask after its
+  start. A part waits for the request through a function that React on Rails provides, or through an async prop that
+  the Rails view declares as request-dependent. During the partial prerender, an async prop gives its value only
+  inside `unstable_cache`. A mistake throws an error in development and is logged in production. PPR does not cover a
+  client component that the Rails view renders directly.
 - [13 How do `prerender` and `resume` behave for a component rendered into a `<div>` inside a larger page?](issues/13-prerender-and-resume-inside-a-rails-page.md):
   it works the same as for a full document, and the resume output can arrive anywhere after the static shell. Two
   components on one page collide on ids unless each gets its own `identifierPrefix`, and that prefix is fixed in the

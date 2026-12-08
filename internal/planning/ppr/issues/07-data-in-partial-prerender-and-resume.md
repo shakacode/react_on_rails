@@ -37,6 +37,16 @@ What happens when content differs (from [ticket 02](02-rsc-prerender-and-resume.
 
 [Ticket 03](03-how-nextjs-implements-ppr.md) records what Next.js allows and how Next.js passes request data.
 
+From the ticket
+[What rule ends the partial prerender, and so decides which parts are left for the resume?](06-rule-that-ends-the-partial-prerender.md):
+
+- During the partial prerender, an async prop gives its value only inside an `unstable_cache` function. Outside, the
+  promise never finishes. The section "Notes for other tickets" of that ticket lists more points for this ticket.
+- **Abanoub's statement (2026-12-08).** An async prop that Rails provided during the partial prerender should not be
+  computed again in the resume. It should be saved with the postponed state.
+- Next.js stores the `use cache` results inside the postponed state, and the resume reads them from there
+  (`research/nextjs-ppr.md`, section 5, "The cache record that carries static parts to the resume").
+
 ## The answer must say
 
 - Which props the component gets in the partial prerender.
@@ -45,3 +55,5 @@ What happens when content differs (from [ticket 02](02-rsc-prerender-and-resume.
 - Which props and which `railsContext` the component gets in the resume, and by which path.
 - What happens when a prop that the static shell used has another value at the resume.
 - Whether async props can feed the resumed parts.
+- Whether an async prop that the partial prerender used is computed again in the resume. If it is not: what is saved
+  with the postponed state, the value of the prop or the `unstable_cache` entry made from it.
