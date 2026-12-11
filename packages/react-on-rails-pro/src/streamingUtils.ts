@@ -191,6 +191,28 @@ const bufferStream = (stream: Readable, { isolateFlightConsole }: StreamDelivery
 export type StreamDeliveryOptions = {
   // Set for RSC payload streams, whose development Flight build captures consumer console calls.
   isolateFlightConsole?: boolean;
+  // Set for the HTML stream of a streamed component: the content of React's bootstrap script.
+  bootstrapScriptMarker?: string;
+};
+
+// React writes its bootstrap script right after the root's markup. The marker is new for every render, so the
+// stream transform finds that script and nothing else.
+export const createBootstrapScriptMarker = () =>
+  `/*react-on-rails-pro:${Math.random().toString(36).slice(2)}*/`;
+
+// Returns the bytes before React's bootstrap script and the bytes after it. Returns undefined when the content
+// has no such script, for example the error page of a shell error.
+const splitAtBootstrapScript = (content: Buffer, marker: string) => {
+  const scriptEnd = Buffer.from(`>${marker}</script>`);
+  const scriptEndIndex = content.indexOf(scriptEnd);
+  if (scriptEndIndex === -1) return undefined;
+
+  // React 18 to 19.1 write `<script>` or `<script nonce="...">`; React 19.2 and later also add an `id`.
+  const scriptStartIndex = content.lastIndexOf('<script', scriptEndIndex);
+  return {
+    rootMarkup: content.subarray(0, scriptStartIndex),
+    rest: content.subarray(scriptEndIndex + scriptEnd.length),
+  };
 };
 
 export const transformRenderStreamChunksToResultObject = (
@@ -199,6 +221,21 @@ export const transformRenderStreamChunksToResultObject = (
 ) => {
   const consoleHistory = console.history;
   let previouslyReplayedConsoleMessages = 0;
+  let isFirstChunk = true;
+
+  const pushChunk = (stream: Readable, contentBuf: Buffer, consoleReplayScript: string) => {
+    const metadataObj = buildRenderMetadata(consoleReplayScript, renderState);
+    metadataObj.payloadType = 'string';
+    const metadataJson = JSON.stringify(metadataObj);
+    const header = `${metadataJson}\t${contentBuf.length.toString(16).padStart(8, '0')}\n`;
+    stream.push(Buffer.concat([Buffer.from(header), contentBuf]));
+
+    // Reset the render state to ensure that the error is not carried over to the next chunk
+    // eslint-disable-next-line no-param-reassign
+    renderState.error = undefined;
+    // eslint-disable-next-line no-param-reassign
+    renderState.hasErrors = false;
+  };
 
   const transformStream = new PassThrough({
     transform(chunk: Buffer | string, _, callback) {
@@ -213,17 +250,22 @@ export const transformRenderStreamChunksToResultObject = (
       previouslyReplayedConsoleMessages = consoleHistory?.length || 0;
 
       const contentBuf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf-8');
-      const metadataObj = buildRenderMetadata(consoleReplayScript, renderState);
-      metadataObj.payloadType = 'string';
-      const metadataJson = JSON.stringify(metadataObj);
-      const header = `${metadataJson}\t${contentBuf.length.toString(16).padStart(8, '0')}\n`;
-      this.push(Buffer.concat([Buffer.from(header), contentBuf]));
-
-      // Reset the render state to ensure that the error is not carried over to the next chunk
-      // eslint-disable-next-line no-param-reassign
-      renderState.error = undefined;
-      // eslint-disable-next-line no-param-reassign
-      renderState.hasErrors = false;
+      // React writes its bootstrap script in the first write cycle, and one write cycle arrives as one chunk.
+      // Send the root's markup alone, so Rails writes the props tag and the hydration script right after it.
+      // The rest of the write cycle and its console replay script go in the next chunk.
+      const split =
+        isFirstChunk && deliveryOptions.bootstrapScriptMarker
+          ? splitAtBootstrapScript(contentBuf, deliveryOptions.bootstrapScriptMarker)
+          : undefined;
+      isFirstChunk = false;
+      if (split) {
+        pushChunk(this, split.rootMarkup, '');
+        if (split.rest.length > 0 || consoleReplayScript) {
+          pushChunk(this, split.rest, consoleReplayScript);
+        }
+      } else {
+        pushChunk(this, contentBuf, consoleReplayScript);
+      }
 
       callback();
     },

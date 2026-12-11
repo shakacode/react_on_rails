@@ -29,6 +29,7 @@ import injectRSCPayload from './injectRSCPayload.ts';
 import { getRSCClientManifestStylesheetHrefs } from './cache/manifestStylesheets.ts';
 import { isRSCRouteSSRFalseBailoutError } from './RSCRouteSSRFalseBailoutError.ts';
 import {
+  createBootstrapScriptMarker,
   streamServerRenderedComponent,
   StreamingTrackers,
   transformRenderStreamChunksToResultObject,
@@ -57,6 +58,7 @@ const streamRenderReactComponent = (
     hasErrors: false,
     isShellReady: false,
   };
+  const bootstrapScriptMarker = createBootstrapScriptMarker();
 
   const {
     readableStream,
@@ -67,7 +69,7 @@ const streamRenderReactComponent = (
     endStream,
     onConsumerAbort,
     isConsumerAborted,
-  } = transformRenderStreamChunksToResultObject(renderState);
+  } = transformRenderStreamChunksToResultObject(renderState, { bootstrapScriptMarker });
   let sawRSCRouteSSRFalseBailout = false;
   let sawUnexpectedRenderError = false;
 
@@ -285,6 +287,7 @@ const streamRenderReactComponent = (
         },
         identifierPrefix: domNodeId,
         nonce: sanitizeNonce(railsContext.cspNonce),
+        bootstrapScriptContent: bootstrapScriptMarker,
       });
 
       // If the consumer disconnects before the render finishes, abort the in-flight React render and

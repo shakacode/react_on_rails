@@ -17,6 +17,8 @@
  * https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE.md
  */
 
+import { PassThrough } from 'stream';
+import { text } from 'stream/consumers';
 import * as React from 'react';
 import * as PropTypes from 'prop-types';
 import { renderToPipeableStream } from 'react-on-rails/ReactDOMServer';
@@ -1481,5 +1483,120 @@ describe('streamServerRenderedReactComponent', () => {
     expect(chunks.length).toBeGreaterThan(0);
     expect(chunks[0].html).toContain('String from Promise');
     expect(chunks[0].hasErrors).toBe(false);
+  });
+
+  describe('a component with a large part that React has finished in the first write cycle', () => {
+    // About 100 bytes of HTML per row, so the part is larger than React's progressiveChunkSize (12800 bytes).
+    // React then writes it into a hidden <div> after the root's markup, in the same write cycle.
+    const LargePart = () => (
+      <ul>
+        {Array.from({ length: 200 }, (_, index) => (
+          <li key={index}>{`row ${index} ${'x'.repeat(80)}`}</li>
+        ))}
+      </ul>
+    );
+    const SmallAndLargeParts = () => (
+      <main>
+        <button type="button">Small part</button>
+        <React.Suspense fallback={<p>Loading the large part...</p>}>
+          <LargePart />
+        </React.Suspense>
+      </main>
+    );
+
+    const streamComponent = (name, component) => {
+      ReactOnRails.register({ [name]: component });
+      return collectStreamResult(
+        streamServerRenderedReactComponent({
+          name,
+          domNodeId: 'earlyDomId',
+          trace: false,
+          props: {},
+          throwJsErrors: false,
+          railsContext: testingRailsContext,
+        }),
+      );
+    };
+
+    // The Node renderer records the console calls of a render in console.history. This does the same.
+    const withRecordedConsoleLogs = async (callback) => {
+      const originalHistory = console.history;
+      console.history = [];
+      const logSpy = jest.spyOn(console, 'log').mockImplementation((...args) => {
+        console.history.push({ level: 'log', arguments: args });
+      });
+      try {
+        return await callback();
+      } finally {
+        logSpy.mockRestore();
+        console.history = originalHistory;
+      }
+    };
+
+    it("sends the root's markup alone in the first chunk", async () => {
+      const { chunks } = await streamComponent('SmallAndLargeParts', SmallAndLargeParts);
+
+      expect(chunks).toHaveLength(2);
+      expect(chunks[0].html).toContain('Small part');
+      expect(chunks[0].html).not.toContain('row 0 ');
+      expect(chunks[1].html).toMatch(/^<div hidden id="earlyDomIdS:0">/);
+    });
+
+    it("removes only React's bootstrap script from React's HTML", async () => {
+      const { chunks } = await streamComponent('SmallAndLargeParts', SmallAndLargeParts);
+      const htmlWithoutBootstrapScript = await new Promise((resolve, reject) => {
+        const { pipe } = renderToPipeableStream(<SmallAndLargeParts />, {
+          identifierPrefix: 'earlyDomId',
+          nonce: testingRailsContext.cspNonce,
+          onShellReady: () => resolve(text(pipe(new PassThrough()))),
+          onShellError: reject,
+        });
+      });
+
+      expect(chunks.map((chunk) => chunk.html).join('')).toBe(htmlWithoutBootstrapScript);
+    });
+
+    it('keeps the error on the first chunk and sends the console replay script with the second', async () => {
+      const BrokenPart = () => {
+        console.log('logged before the error');
+        throw new Error('Error in a Suspense boundary');
+      };
+      const BrokenAndLargeParts = () => (
+        <>
+          <React.Suspense fallback={<p>Loading the broken part...</p>}>
+            <BrokenPart />
+          </React.Suspense>
+          <SmallAndLargeParts />
+        </>
+      );
+
+      const { chunks } = await withRecordedConsoleLogs(() =>
+        streamComponent('BrokenAndLargeParts', BrokenAndLargeParts),
+      );
+
+      expect(chunks).toHaveLength(2);
+      expect(chunks[0]).toMatchObject({ hasErrors: true, consoleReplayScript: '' });
+      expect(chunks[1].hasErrors).toBe(false);
+      expect(chunks[1].consoleReplayScript).toContain('logged before the error');
+    });
+
+    it("sends the console replay script in its own chunk when nothing follows the root's markup", async () => {
+      const SmallPartThatLogs = () => {
+        console.log('logged while rendering');
+        return <button type="button">Small part</button>;
+      };
+
+      const { chunks } = await withRecordedConsoleLogs(() =>
+        streamComponent('SmallPartThatLogs', SmallPartThatLogs),
+      );
+
+      expect(chunks).toHaveLength(2);
+      expect(chunks[0]).toMatchObject({
+        html: '<button type="button">Small part</button>',
+        consoleReplayScript: '',
+      });
+      expect(chunks[1].html).toBe('');
+      expect(chunks[1].consoleReplayScript).toContain('logged while rendering');
+    });
   });
 });
