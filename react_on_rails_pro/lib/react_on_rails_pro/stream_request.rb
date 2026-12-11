@@ -41,6 +41,10 @@ module ReactOnRailsPro
       false
     end
 
+    def skip_waiting_for_tasks
+      @component.skip_waiting_for_tasks if @component.respond_to?(:skip_waiting_for_tasks)
+    end
+
     # Add a prepend action
     def prepend
       @actions << ->(chunk, position) { position == :first ? "#{yield}#{chunk}" : chunk }
@@ -132,6 +136,8 @@ module ReactOnRailsPro
       held_chunks = []
       @stream.each_chunk do |chunk|
         held_chunks << chunk if held_chunks.any? || @error_chunk_test.call(chunk)
+        # This stream will raise, so it must not wait for the async-props tasks after the renderer's last chunk.
+        @stream.skip_waiting_for_tasks if held_chunks.one?
         yield chunk if held_chunks.empty?
       end
       @raise_error.call(held_chunks) if held_chunks.any?
@@ -152,6 +158,11 @@ module ReactOnRailsPro
 
     def http_status_recorded? = @status_recorded
 
+    # After the renderer's last chunk, stop the async-props tasks at once instead of waiting for them.
+    def skip_waiting_for_tasks
+      @skip_waiting_for_tasks = true
+    end
+
     def initialize(first_chunk_warn_callback: nil, pull_enabled: false, &request_block)
       @request_executor = request_block
       @first_chunk_warn_callback = first_chunk_warn_callback
@@ -159,6 +170,7 @@ module ReactOnRailsPro
       @emitter = nil
       @status = nil
       @status_recorded = false
+      @skip_waiting_for_tasks = false
     end
 
     private_class_method :new
@@ -221,7 +233,7 @@ module ReactOnRailsPro
           stop_tasks(tasks)
         end
 
-        tasks.each(&:wait)
+        tasks.each(&:wait) unless @skip_waiting_for_tasks
       ensure
         tasks.each(&:stop)
       end
