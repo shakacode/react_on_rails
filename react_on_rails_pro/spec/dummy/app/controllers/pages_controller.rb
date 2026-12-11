@@ -472,6 +472,7 @@ class PagesController < ApplicationController # rubocop:disable Metrics/ClassLen
     @early_hydration_component_name = component_name
     # 200 rows are about 20 kB. Browser timing runs pass more, for example ?rows=3950 for about 385 kB.
     @early_hydration_rows = params.fetch(:rows, 200).to_i.clamp(1, 10_000)
+    @early_hydration_with_error = params[:with_error].present?
     stream_view_containing_react_components(template:)
   end
 

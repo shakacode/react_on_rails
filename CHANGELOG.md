@@ -34,7 +34,10 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   script before the large part. On a test page with a 386 kB large part sent at 100 kB/s, a click on the small part
   worked after about 0.3 to 0.4 s instead of about 4.3 s, in Chromium, Firefox and WebKit. Rails can now receive one
   more chunk per streamed component, and the `on_complete` callback of `buffered_stream_react_component` gets it too.
-  [PR 5385](https://github.com/shakacode/react_on_rails/pull/5385) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
+  When Rails raises `ReactOnRails::PrerenderError` for a render error in a streamed chunk, it now first reads the
+  rest of the stream without writing it to the page, so the console messages of every chunk reach the Rails log and
+  the error message. Before, it raised at the chunk with the error and lost the console messages of later chunks.
+  [PR 5385](https://github.com/shakacode/react_on_rails/pull/5385) and [PR 5387](https://github.com/shakacode/react_on_rails/pull/5387) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
 
 - The browser can start hydrating server-rendered React components without serializing their entire DOM subtree.
   This applies to React on Rails, React on Rails Pro, and React Server Components.

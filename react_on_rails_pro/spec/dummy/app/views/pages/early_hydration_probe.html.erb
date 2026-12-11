@@ -16,5 +16,5 @@ https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE
 <p>Streams one component with a small part and a large part that React has finished in the first write cycle.
 Used by <code>spec/requests/early_hydration_of_streamed_component_spec.rb</code>.</p>
 <%= stream_react_component(@early_hydration_component_name,
-    props: { rows: @early_hydration_rows },
+    props: { rows: @early_hydration_rows, withError: @early_hydration_with_error },
     prerender: true) %>
