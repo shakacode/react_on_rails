@@ -1939,6 +1939,51 @@ class FleetHealthTest < Minitest::Test
     assert_equal limit, pull_request_lookups(client)
   end
 
+  def test_review_app_does_not_look_up_runs_rejected_by_cheaper_checks
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    other_base = merged_pull_request_run(
+      repo,
+      "pull_requests" => [{
+        "head" => { "ref" => "feature/review-app", "sha" => "c" * 40 },
+        "base" => { "ref" => "release/17.0.0" }
+      }]
+    )
+    rejected_runs = {
+      "run is not bound to a pull request targeting main" => other_base,
+      "event is not pull_request" => merged_pull_request_run(repo, "event" => "workflow_dispatch"),
+      "run age exceeds" => merged_pull_request_run(repo, "run_started_at" => "2026-04-01T10:00:00Z")
+    }
+
+    rejected_runs.each do |reason, run|
+      client = commit_lookup_client(repo, [run], { "c" * 40 => [commit_pull_request(repo)] })
+      status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+      assert_equal "unknown", status.fetch("status"), reason
+      assert_includes status.fetch("evidence"), reason
+      assert_equal 0, pull_request_lookups(client), reason
+    end
+  end
+
+  def test_review_app_full_commit_lookup_page_without_a_match_stops_selection
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    newer = merged_pull_request_run(repo, "conclusion" => "failure", "run_started_at" => "2026-07-18T11:00:00Z")
+    older_valid = valid_review_run("html_url" => "https://example.invalid/older-valid")
+    page_size = FleetValidation::PublicGitHubProbe::COMMIT_PULLS_PAGE_SIZE
+    unrelated = Array.new(page_size) do |index|
+      commit_pull_request(repo, "number" => index + 1, "base" => { "ref" => "release/#{index}" })
+    end
+    client = commit_lookup_client(repo, [newer, older_valid], { "c" * 40 => unrelated })
+
+    status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+    assert_equal "unknown", status.fetch("status")
+    assert_includes status.fetch("evidence"), "pull request lookup filled one page of #{page_size} without a match"
+    assert_includes status.fetch("evidence"), "review-app run selection is incomplete"
+    refute_includes status.fetch("evidence"), "older-valid"
+  end
+
   def test_shared_smoke_reports_incomplete_discovery_when_all_workflow_reads_fail
     repo = "sanitized/demo"
     head = "a" * 40

@@ -219,6 +219,7 @@ module FleetValidation
     MAX_PAGES = 20
     # Distinct head SHAs looked up per review-app workflow before selection stops as incomplete.
     MAX_PULL_REQUEST_LOOKUPS = 20
+    COMMIT_PULLS_PAGE_SIZE = 100
 
     def initialize(client:, max_default_age_days:)
       @client = client
@@ -552,14 +553,19 @@ module FleetValidation
     end
 
     # Returns [evidence, rejection, incomplete]. GitHub empties a run's pull_requests once its
-    # pull request closes, so a run with no default-branch entry is bound through the public
+    # pull request closes, so a run with an empty list is bound through the public
     # commit-to-pull-request lookup. That binding needs a same-repository pull request into the
     # default branch that is open or merged and whose head branch and SHA equal the run's.
-    # A failed or exhausted lookup marks selection incomplete so an older run cannot stand in.
+    # A failed, exhausted, or truncated lookup marks selection incomplete so an older run cannot
+    # stand in.
     def review_run_pull_request(repo, run, default_branch:, lookups:)
-      embedded = Array(run["pull_requests"]).find do |candidate|
+      listed = Array(run["pull_requests"])
+      embedded = listed.find do |candidate|
         candidate.is_a?(Hash) && candidate.dig("base", "ref") == default_branch
       end
+      # A run that still lists only pull requests into other branches is not default-branch evidence.
+      return [nil, "run is not bound to a pull request targeting #{default_branch}", false] if !embedded && listed.any?
+
       if embedded
         error = pull_request_head_error(run, embedded, "the pull request")
         return [nil, error, false] if error
@@ -573,14 +579,21 @@ module FleetValidation
       result = commit_pull_requests(repo, run.fetch("head_sha"), lookups)
       return [nil, result.fetch("error"), true] if result.key?("error")
 
-      into_default = result.fetch("pulls").select do |candidate|
+      pulls = result.fetch("pulls")
+      into_default = pulls.select do |candidate|
         candidate.is_a?(Hash) && candidate.dig("base", "ref") == default_branch
       end
-      return [nil, "commit lookup found no pull request into #{default_branch}", false] if into_default.empty?
-
       errors = into_default.map { |candidate| commit_pull_request_error(repo, run, candidate) }
       match_index = errors.index(nil)
-      return [nil, errors.first, false] unless match_index
+      unless match_index
+        # The lookup reads one page, so a full page without a match may hide the matching pull request.
+        if pulls.length >= COMMIT_PULLS_PAGE_SIZE
+          return [nil, "pull request lookup filled one page of #{COMMIT_PULLS_PAGE_SIZE} without a match", true]
+        end
+        return [nil, "commit lookup found no pull request into #{default_branch}", false] if into_default.empty?
+
+        return [nil, errors.first, false]
+      end
 
       match = into_default.fetch(match_index)
       state = present_string?(match["merged_at"]) ? "merged" : "open"
@@ -593,7 +606,7 @@ module FleetValidation
         return { "error" => "pull request lookup limit of #{MAX_PULL_REQUEST_LOOKUPS} reached" }
       end
 
-      pulls = @client.get("/repos/#{repo}/commits/#{sha}/pulls?per_page=100")
+      pulls = @client.get("/repos/#{repo}/commits/#{sha}/pulls?per_page=#{COMMIT_PULLS_PAGE_SIZE}")
       lookups[sha] = if pulls.is_a?(Array)
                        { "pulls" => pulls }
                      else
