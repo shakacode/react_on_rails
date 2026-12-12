@@ -1854,6 +1854,15 @@ class FleetHealthTest < Minitest::Test
       assert_equal "unknown", status.fetch("status"), reason
       assert_includes status.fetch("evidence"), reason
     end
+
+    # GitHub sends a null head.repo once a fork is deleted; that is a definite fork mismatch.
+    deleted_fork = [pull_request.merge("head" => pull_request.fetch("head").merge("repo" => nil))]
+    client = commit_lookup_client(repo, [merged_pull_request_run(repo)], { "c" * 40 => deleted_fork })
+    status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+    assert_equal "unknown", status.fetch("status")
+    assert_includes status.fetch("evidence"), "commit-lookup pull request #171 head is not in #{repo}"
+    refute_includes status.fetch("evidence"), "review-app run selection is incomplete"
   end
 
   def test_review_app_bot_run_is_rejected_before_any_commit_lookup
@@ -1883,7 +1892,10 @@ class FleetHealthTest < Minitest::Test
     malformed_pulls = [
       [{}],
       [commit_pull_request(repo, "base" => { "repo" => { "full_name" => repo } })],
-      [commit_pull_request(repo, "head" => { "ref" => "feature/review-app", "repo" => { "full_name" => repo } })]
+      [commit_pull_request(repo, "head" => { "ref" => "feature/review-app", "repo" => { "full_name" => repo } })],
+      [commit_pull_request(repo).except("merged_at")],
+      [commit_pull_request(repo, "base" => { "ref" => "main" })],
+      [commit_pull_request(repo, "head" => { "ref" => "feature/review-app", "sha" => "c" * 40 })]
     ]
     cases = failures.to_a + malformed_pulls.map { |pulls| ["pull request lookup returned a malformed entry", pulls] }
 
@@ -1979,7 +1991,7 @@ class FleetHealthTest < Minitest::Test
     older_valid = valid_review_run("html_url" => "https://example.invalid/older-valid")
     page_size = FleetValidation::PublicGitHubProbe::COMMIT_PULLS_PAGE_SIZE
     unrelated = Array.new(page_size) do |index|
-      commit_pull_request(repo, "number" => index + 1, "base" => { "ref" => "release/#{index}" })
+      commit_pull_request(repo, "number" => index + 1, "base" => { "ref" => "release/#{index}", "repo" => { "full_name" => repo } })
     end
     client = commit_lookup_client(repo, [newer, older_valid], { "c" * 40 => unrelated })
 

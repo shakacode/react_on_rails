@@ -619,10 +619,17 @@ module FleetValidation
       lookups[sha] = { "error" => "pull request lookup failed: #{e.class}#{status}" }
     end
 
-    # GitHub's pull request schema always sets these; head.repo may be null for a deleted fork.
+    # Every field the matcher reads must be present, so each rejection is a real mismatch and never
+    # a missing value. GitHub's schema always sends these; merged_at is null until a merge, and
+    # head.repo is null for a deleted fork.
     def commit_pull_request_shape?(pull)
-      pull.is_a?(Hash) &&
-        [pull.dig("base", "ref"), pull.dig("head", "ref"), pull.dig("head", "sha")].all? { |value| present_string?(value) }
+      return false unless pull.is_a?(Hash) && pull["base"].is_a?(Hash) && pull["head"].is_a?(Hash)
+
+      head_repo = pull["head"]["repo"]
+      [pull["state"], pull["base"]["ref"], pull.dig("base", "repo", "full_name"),
+       pull["head"]["ref"], pull["head"]["sha"]].all? { |value| present_string?(value) } &&
+        pull.key?("merged_at") && pull["head"].key?("repo") &&
+        (head_repo.nil? || present_string?(head_repo.is_a?(Hash) && head_repo["full_name"]))
     end
 
     def commit_pull_request_error(repo, run, pull_request)
