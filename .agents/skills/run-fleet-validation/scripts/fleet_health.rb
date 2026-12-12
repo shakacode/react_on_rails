@@ -607,10 +607,12 @@ module FleetValidation
       end
 
       pulls = @client.get("/repos/#{repo}/commits/#{sha}/pulls?per_page=#{COMMIT_PULLS_PAGE_SIZE}")
-      lookups[sha] = if pulls.is_a?(Array)
-                       { "pulls" => pulls }
-                     else
+      lookups[sha] = if !pulls.is_a?(Array)
                        { "error" => "pull request lookup returned #{pulls.class}" }
+                     elsif !pulls.all?(Hash)
+                       { "error" => "pull request lookup returned a non-object entry" }
+                     else
+                       { "pulls" => pulls }
                      end
     rescue StandardError => e
       status = " (HTTP #{e.status})" if e.respond_to?(:status)
