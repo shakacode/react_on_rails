@@ -1878,10 +1878,16 @@ class FleetHealthTest < Minitest::Test
       "pull request lookup failed: FleetValidation::PublicHTTPResponseError" =>
         FleetValidation::PublicHTTPResponseError.new(403, "rate limited"),
       "pull request lookup returned Hash" => { "message" => "not a list" },
-      "pull request lookup returned a non-object entry" => [nil]
+      "pull request lookup returned a malformed entry" => [nil]
     }
+    malformed_pulls = [
+      [{}],
+      [commit_pull_request(repo, "base" => { "repo" => { "full_name" => repo } })],
+      [commit_pull_request(repo, "head" => { "ref" => "feature/review-app", "repo" => { "full_name" => repo } })]
+    ]
+    cases = failures.to_a + malformed_pulls.map { |pulls| ["pull request lookup returned a malformed entry", pulls] }
 
-    failures.each do |reason, response|
+    cases.each do |reason, response|
       client = commit_lookup_client(repo, [newer, older_valid], { "c" * 40 => response })
       status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
 
