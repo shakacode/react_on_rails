@@ -1877,7 +1877,8 @@ class FleetHealthTest < Minitest::Test
     failures = {
       "pull request lookup failed: FleetValidation::PublicHTTPResponseError" =>
         FleetValidation::PublicHTTPResponseError.new(403, "rate limited"),
-      "pull request lookup returned Hash" => { "message" => "not a list" }
+      "pull request lookup returned Hash" => { "message" => "not a list" },
+      "pull request lookup returned a non-object entry" => [nil]
     }
 
     failures.each do |reason, response|
