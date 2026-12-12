@@ -609,14 +609,20 @@ module FleetValidation
       pulls = @client.get("/repos/#{repo}/commits/#{sha}/pulls?per_page=#{COMMIT_PULLS_PAGE_SIZE}")
       lookups[sha] = if !pulls.is_a?(Array)
                        { "error" => "pull request lookup returned #{pulls.class}" }
-                     elsif !pulls.all?(Hash)
-                       { "error" => "pull request lookup returned a non-object entry" }
+                     elsif !pulls.all? { |pull| commit_pull_request_shape?(pull) }
+                       { "error" => "pull request lookup returned a malformed entry" }
                      else
                        { "pulls" => pulls }
                      end
     rescue StandardError => e
       status = " (HTTP #{e.status})" if e.respond_to?(:status)
       lookups[sha] = { "error" => "pull request lookup failed: #{e.class}#{status}" }
+    end
+
+    # GitHub's pull request schema always sets these; head.repo may be null for a deleted fork.
+    def commit_pull_request_shape?(pull)
+      pull.is_a?(Hash) &&
+        [pull.dig("base", "ref"), pull.dig("head", "ref"), pull.dig("head", "sha")].all? { |value| present_string?(value) }
     end
 
     def commit_pull_request_error(repo, run, pull_request)
