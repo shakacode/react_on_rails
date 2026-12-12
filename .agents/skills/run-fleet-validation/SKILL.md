@@ -76,8 +76,12 @@ root identity fails closed. npm prereleases use the repository's dot-to-hyphen e
 normalization. CI remains exact-default-head. Reusable-smoke evidence requires a successful
 exact-head execution of the workflow that actually calls the shared contract; required commands
 must be nonblank and required stages must all succeed. PR-only review-app capability uses the exact
-`standing_health.review_app_workflow` public path and a recent `pull_request` run whose base branch,
-head branch, and head SHA agree with its public PR metadata. Staging, cleanup, delete, help, and
+`standing_health.review_app_workflow` public path and the newest recent human `pull_request` run
+whose base branch, head branch, and head SHA agree with its public PR metadata. GitHub drops the
+PR link from runs once a PR closes, so a run without one is matched through the public
+commit-to-PR lookup: only an open or merged same-repository PR into the default branch whose head
+branch and SHA equal the run's counts, which makes a merged PR's final-head run valid evidence.
+A failed or exhausted lookup leaves the status unknown. Staging, cleanup, delete, help, and
 promotion workflows never substitute for that path. GitHub archival of an active target is
 surfaced as blocking manifest drift. Active public targets block on missing, stale, failed, or
 unknown required evidence.
