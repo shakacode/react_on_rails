@@ -250,8 +250,10 @@ relationships; mixed direct versions block and missing root identity fails close
 prereleases use ecosystem-normalized hyphen notation. Default CI stays bound to the public default
 head. Smoke passes only after the workflow containing the shared smoke contract succeeds for that
 exact head, with nonblank required commands and every required stage successful. PR-only
-review-app capability uses the exact `standing_health.review_app_workflow` public path and a recent
-`pull_request` run whose base branch, head branch, and head SHA agree with its PR metadata. Staging,
+review-app capability uses the exact `standing_health.review_app_workflow` public path and the newest
+recent human `pull_request` run whose base branch, head branch, and head SHA agree with its PR
+metadata. A run whose PR link GitHub dropped after the PR closed is matched through the public
+commit-to-PR lookup, so a merged PR's final-head run counts; a failed or capped lookup leaves it unknown. Staging,
 cleanup, delete, help, and promotion workflows never substitute for that path. GitHub archival of
 an active target blocks as manifest drift. Dependabot requires one enabled weekly root entry per
 required ecosystem; separate disabled, non-root, or differently scheduled entries cannot combine
