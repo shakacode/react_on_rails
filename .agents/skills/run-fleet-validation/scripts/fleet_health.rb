@@ -217,6 +217,8 @@ module FleetValidation
     DEPENDABOT_PATHS = %w[.github/dependabot.yml .github/dependabot.yaml].freeze
     REPOSITORY_WORKFLOW_PATH = %r{\A\.github/workflows/[^/]+\.ya?ml\z}
     MAX_PAGES = 20
+    # Distinct head SHAs looked up per review-app workflow before selection stops as incomplete.
+    MAX_PULL_REQUEST_LOOKUPS = 20
 
     def initialize(client:, max_default_age_days:)
       @client = client
@@ -471,11 +473,21 @@ module FleetValidation
         "workflow_runs"
       )
       run = nil
+      pull_request_evidence = nil
+      incomplete = false
       rejections = []
+      lookups = {}
       runs.each_with_index do |candidate, index|
-        identity_error = review_run_identity_error(candidate, default_branch:, observed_at:)
+        identity_error = review_run_identity_error(candidate, observed_at:)
+        unless identity_error
+          pull_request_evidence, identity_error, incomplete = review_run_pull_request(
+            repo, candidate, default_branch:, lookups:
+          )
+        end
         if identity_error
           rejections << "run[#{index}]: #{identity_error}"
+          break if incomplete
+
           next
         end
 
@@ -483,7 +495,10 @@ module FleetValidation
         break
       end
       unless run
-        evidence = if rejections.empty?
+        evidence = if incomplete
+                     "#{workflow_evidence}; review-app run selection is incomplete; " \
+                       "rejected candidates: #{rejections.join(', ')}"
+                   elsif rejections.empty?
                      "#{workflow_evidence}; no public workflow run targeting #{default_branch}"
                    else
                      "#{workflow_evidence}; no identity-valid public workflow run targeting #{default_branch}; " \
@@ -497,6 +512,7 @@ module FleetValidation
         run["html_url"],
         ("event=#{run['event']}" if run["event"]),
         ("actor=#{run.dig('actor', 'login')}" if run.dig("actor", "login")),
+        pull_request_evidence,
         ("head_branch=#{run['head_branch']}" if run["head_branch"]),
         ("head_sha=#{run['head_sha']}" if run["head_sha"]),
         ("run_started_at=#{run['run_started_at']}" if run["run_started_at"]),
@@ -510,7 +526,9 @@ module FleetValidation
       evidence_status("unknown", "#{workflow_evidence}; workflow run unavailable: #{e.class}")
     end
 
-    def review_run_identity_error(run, default_branch:, observed_at:)
+    # Checks that need no request. Binding a run to its pull request comes after these pass,
+    # so bot, non-PR, malformed, and stale runs never cost a commit lookup.
+    def review_run_identity_error(run, observed_at:)
       actor = run["actor"]
       unless actor.is_a?(Hash) && present_string?(actor["login"]) && present_string?(actor["type"])
         return "run actor identity is unavailable"
@@ -518,18 +536,8 @@ module FleetValidation
       return "run actor is a bot" if actor["type"] == "Bot" || actor["login"].end_with?("[bot]")
 
       return "event is not pull_request" unless run["event"] == "pull_request"
-
-      pull_request = Array(run["pull_requests"]).find do |candidate|
-        candidate.dig("base", "ref") == default_branch
-      end
-      return "run is not bound to a pull request targeting #{default_branch}" unless pull_request
-      unless present_string?(run["head_branch"]) && run["head_branch"] == pull_request.dig("head", "ref")
-        return "head branch does not match the pull request"
-      end
-      unless run["head_sha"].to_s.match?(/\A[0-9a-f]{40}\z/) &&
-             run["head_sha"] == pull_request.dig("head", "sha")
-        return "head SHA does not match the pull request"
-      end
+      return "run head branch is unavailable" unless present_string?(run["head_branch"])
+      return "run head SHA is invalid" unless run["head_sha"].to_s.match?(/\A[0-9a-f]{40}\z/)
 
       started_at = Time.iso8601(run["run_started_at"].to_s)
       age_seconds = Time.iso8601(observed_at) - started_at
@@ -541,6 +549,81 @@ module FleetValidation
       nil
     rescue ArgumentError
       "run start or observation time is invalid"
+    end
+
+    # Returns [evidence, rejection, incomplete]. GitHub empties a run's pull_requests once its
+    # pull request closes, so a run with no default-branch entry is bound through the public
+    # commit-to-pull-request lookup. That binding needs a same-repository pull request into the
+    # default branch that is open or merged and whose head branch and SHA equal the run's.
+    # A failed or exhausted lookup marks selection incomplete so an older run cannot stand in.
+    def review_run_pull_request(repo, run, default_branch:, lookups:)
+      embedded = Array(run["pull_requests"]).find do |candidate|
+        candidate.is_a?(Hash) && candidate.dig("base", "ref") == default_branch
+      end
+      if embedded
+        error = pull_request_head_error(run, embedded, "the pull request")
+        return [nil, error, false] if error
+
+        return [("pull_request=##{embedded['number']}" if embedded["number"]), nil, false]
+      end
+      unless same_repository?(run.dig("head_repository", "full_name"), repo)
+        return [nil, "run head repository is not #{repo}", false]
+      end
+
+      result = commit_pull_requests(repo, run.fetch("head_sha"), lookups)
+      return [nil, result.fetch("error"), true] if result.key?("error")
+
+      into_default = result.fetch("pulls").select do |candidate|
+        candidate.is_a?(Hash) && candidate.dig("base", "ref") == default_branch
+      end
+      return [nil, "commit lookup found no pull request into #{default_branch}", false] if into_default.empty?
+
+      errors = into_default.map { |candidate| commit_pull_request_error(repo, run, candidate) }
+      match_index = errors.index(nil)
+      return [nil, errors.first, false] unless match_index
+
+      match = into_default.fetch(match_index)
+      state = present_string?(match["merged_at"]) ? "merged" : "open"
+      ["pull_request=##{match['number']} (#{state}; bound by commit lookup)", nil, false]
+    end
+
+    def commit_pull_requests(repo, sha, lookups)
+      return lookups.fetch(sha) if lookups.key?(sha)
+      if lookups.length >= MAX_PULL_REQUEST_LOOKUPS
+        return { "error" => "pull request lookup limit of #{MAX_PULL_REQUEST_LOOKUPS} reached" }
+      end
+
+      pulls = @client.get("/repos/#{repo}/commits/#{sha}/pulls?per_page=100")
+      lookups[sha] = if pulls.is_a?(Array)
+                       { "pulls" => pulls }
+                     else
+                       { "error" => "pull request lookup returned #{pulls.class}" }
+                     end
+    rescue StandardError => e
+      status = " (HTTP #{e.status})" if e.respond_to?(:status)
+      lookups[sha] = { "error" => "pull request lookup failed: #{e.class}#{status}" }
+    end
+
+    def commit_pull_request_error(repo, run, pull_request)
+      label = "commit-lookup pull request ##{pull_request['number']}"
+      return "#{label} base is not in #{repo}" unless same_repository?(pull_request.dig("base", "repo", "full_name"), repo)
+      return "#{label} head is not in #{repo}" unless same_repository?(pull_request.dig("head", "repo", "full_name"), repo)
+      unless pull_request["state"] == "open" || present_string?(pull_request["merged_at"])
+        return "#{label} was closed without merging"
+      end
+
+      pull_request_head_error(run, pull_request, label)
+    end
+
+    def pull_request_head_error(run, pull_request, label)
+      return "head branch does not match #{label}" unless run["head_branch"] == pull_request.dig("head", "ref")
+      return "head SHA does not match #{label}" unless run["head_sha"] == pull_request.dig("head", "sha")
+
+      nil
+    end
+
+    def same_repository?(name, repo)
+      present_string?(name) && name.casecmp?(repo)
     end
 
     def dependabot_status(repo, head, packages)
