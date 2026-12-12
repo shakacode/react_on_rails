@@ -1895,12 +1895,18 @@ class FleetHealthTest < Minitest::Test
       [commit_pull_request(repo, "head" => { "ref" => "feature/review-app", "repo" => { "full_name" => repo } })],
       [commit_pull_request(repo).except("merged_at")],
       [commit_pull_request(repo, "base" => { "ref" => "main" })],
-      [commit_pull_request(repo, "head" => { "ref" => "feature/review-app", "sha" => "c" * 40 })]
+      [commit_pull_request(repo, "head" => { "ref" => "feature/review-app", "sha" => "c" * 40 })],
+      [commit_pull_request(repo, "merged_at" => false)],
+      [commit_pull_request(repo, "merged_at" => "yesterday")],
+      [commit_pull_request(repo).except("number")],
+      [commit_pull_request(repo, "state" => "unknown")]
     ]
     cases = failures.to_a + malformed_pulls.map { |pulls| ["pull request lookup returned a malformed entry", pulls] }
+    cases << ["run head repository is unavailable", [commit_pull_request(repo)]]
 
     cases.each do |reason, response|
-      client = commit_lookup_client(repo, [newer, older_valid], { "c" * 40 => response })
+      runs = [reason.start_with?("run head") ? newer.except("head_repository") : newer, older_valid]
+      client = commit_lookup_client(repo, runs, { "c" * 40 => response })
       status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
 
       assert_equal "unknown", status.fetch("status"), reason

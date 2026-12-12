@@ -556,8 +556,8 @@ module FleetValidation
     # pull request closes, so a run with an empty list is bound through the public
     # commit-to-pull-request lookup. That binding needs a same-repository pull request into the
     # default branch that is open or merged and whose head branch and SHA equal the run's.
-    # A failed, exhausted, or truncated lookup marks selection incomplete so an older run cannot
-    # stand in.
+    # A failed, exhausted, truncated, or malformed lookup marks selection incomplete so an older
+    # run cannot stand in.
     def review_run_pull_request(repo, run, default_branch:, lookups:)
       listed = Array(run["pull_requests"])
       embedded = listed.find do |candidate|
@@ -572,32 +572,30 @@ module FleetValidation
 
         return [("pull_request=##{embedded['number']}" if embedded["number"]), nil, false]
       end
-      unless same_repository?(run.dig("head_repository", "full_name"), repo)
-        return [nil, "run head repository is not #{repo}", false]
-      end
+
+      head_repository = repository_name(run, "head_repository")
+      return [nil, "run head repository is unavailable", true] if head_repository == :malformed
+      return [nil, "run head repository is not #{repo}", false] unless same_repository?(head_repository, repo)
 
       result = commit_pull_requests(repo, run.fetch("head_sha"), lookups)
       return [nil, result.fetch("error"), true] if result.key?("error")
 
       pulls = result.fetch("pulls")
-      into_default = pulls.select do |candidate|
-        candidate.is_a?(Hash) && candidate.dig("base", "ref") == default_branch
-      end
-      errors = into_default.map { |candidate| commit_pull_request_error(repo, run, candidate) }
-      match_index = errors.index(nil)
-      unless match_index
-        # The lookup reads one page, so a full page without a match may hide the matching pull request.
-        if pulls.length >= COMMIT_PULLS_PAGE_SIZE
-          return [nil, "pull request lookup filled one page of #{COMMIT_PULLS_PAGE_SIZE} without a match", true]
-        end
-        return [nil, "commit lookup found no pull request into #{default_branch}", false] if into_default.empty?
+      verdicts = pulls.map { |pull| commit_pull_request_verdict(repo, run, default_branch, pull) }
+      match = verdicts.find { |verdict| verdict.first == :match }
+      return ["pull_request=##{match[1]} (#{match[2]}; bound by commit lookup)", nil, false] if match
 
-        return [nil, errors.first, false]
+      malformed = verdicts.find { |verdict| verdict.first == :malformed }
+      return [nil, "pull request lookup returned a malformed entry: #{malformed[1]}", true] if malformed
+      # The lookup reads one page, so a full page without a match may hide the matching pull request.
+      if pulls.length >= COMMIT_PULLS_PAGE_SIZE
+        return [nil, "pull request lookup filled one page of #{COMMIT_PULLS_PAGE_SIZE} without a match", true]
       end
 
-      match = into_default.fetch(match_index)
-      state = present_string?(match["merged_at"]) ? "merged" : "open"
-      ["pull_request=##{match['number']} (#{state}; bound by commit lookup)", nil, false]
+      mismatch = verdicts.find { |verdict| verdict.first == :mismatch }
+      return [nil, mismatch[1], false] if mismatch
+
+      [nil, "commit lookup found no pull request into #{default_branch}", false]
     end
 
     def commit_pull_requests(repo, sha, lookups)
@@ -607,40 +605,76 @@ module FleetValidation
       end
 
       pulls = @client.get("/repos/#{repo}/commits/#{sha}/pulls?per_page=#{COMMIT_PULLS_PAGE_SIZE}")
-      lookups[sha] = if !pulls.is_a?(Array)
-                       { "error" => "pull request lookup returned #{pulls.class}" }
-                     elsif !pulls.all? { |pull| commit_pull_request_shape?(pull) }
-                       { "error" => "pull request lookup returned a malformed entry" }
-                     else
+      lookups[sha] = if pulls.is_a?(Array)
                        { "pulls" => pulls }
+                     else
+                       { "error" => "pull request lookup returned #{pulls.class}" }
                      end
     rescue StandardError => e
       status = " (HTTP #{e.status})" if e.respond_to?(:status)
       lookups[sha] = { "error" => "pull request lookup failed: #{e.class}#{status}" }
     end
 
-    # Every field the matcher reads must be present, so each rejection is a real mismatch and never
-    # a missing value. GitHub's schema always sends these; merged_at is null until a merge, and
-    # head.repo is null for a deleted fork.
-    def commit_pull_request_shape?(pull)
-      return false unless pull.is_a?(Hash) && pull["base"].is_a?(Hash) && pull["head"].is_a?(Hash)
+    # Returns [:match, number, state], [:mismatch, reason], [:other_base], or [:malformed, field].
+    # A field counts as a mismatch only when it is present, well-typed, and differs. A missing or
+    # mistyped field is malformed, because it cannot prove the pull request is not the run's.
+    def commit_pull_request_verdict(repo, run, default_branch, pull)
+      return [:malformed, "entry"] unless pull.is_a?(Hash) && pull["base"].is_a?(Hash) && pull["head"].is_a?(Hash)
 
-      head_repo = pull["head"]["repo"]
-      [pull["state"], pull["base"]["ref"], pull.dig("base", "repo", "full_name"),
-       pull["head"]["ref"], pull["head"]["sha"]].all? { |value| present_string?(value) } &&
-        pull.key?("merged_at") && pull["head"].key?("repo") &&
-        (head_repo.nil? || present_string?(head_repo.is_a?(Hash) && head_repo["full_name"]))
+      base_ref = pull["base"]["ref"]
+      return [:malformed, "base.ref"] unless present_string?(base_ref)
+      return [:other_base] unless base_ref == default_branch
+
+      number = pull["number"]
+      return [:malformed, "number"] unless number.is_a?(Integer)
+
+      label = "commit-lookup pull request ##{number}"
+      base_repository = repository_name(pull["base"], "repo")
+      return [:malformed, "base.repo"] unless present_string?(base_repository)
+      return [:mismatch, "#{label} base is not in #{repo}"] unless same_repository?(base_repository, repo)
+
+      head_repository = repository_name(pull["head"], "repo")
+      return [:malformed, "head.repo"] if head_repository == :malformed
+      return [:mismatch, "#{label} head is not in #{repo}"] unless same_repository?(head_repository, repo)
+
+      state = pull_request_state(pull)
+      return [:malformed, "state or merged_at"] unless state
+      return [:mismatch, "#{label} was closed without merging"] if state == "closed"
+
+      head_ref = pull["head"]["ref"]
+      head_sha = pull["head"]["sha"]
+      return [:malformed, "head.ref"] unless present_string?(head_ref)
+      return [:malformed, "head.sha"] unless head_sha.is_a?(String) && head_sha.match?(/\A[0-9a-f]{40}\z/)
+      return [:mismatch, "head branch does not match #{label}"] unless run["head_branch"] == head_ref
+      return [:mismatch, "head SHA does not match #{label}"] unless run["head_sha"] == head_sha
+
+      [:match, number, state]
     end
 
-    def commit_pull_request_error(repo, run, pull_request)
-      label = "commit-lookup pull request ##{pull_request['number']}"
-      return "#{label} base is not in #{repo}" unless same_repository?(pull_request.dig("base", "repo", "full_name"), repo)
-      return "#{label} head is not in #{repo}" unless same_repository?(pull_request.dig("head", "repo", "full_name"), repo)
-      unless pull_request["state"] == "open" || present_string?(pull_request["merged_at"])
-        return "#{label} was closed without merging"
-      end
+    # "open", "merged", or "closed" (closed without merging); nil when the fields cannot say which.
+    def pull_request_state(pull)
+      return nil unless %w[open closed].include?(pull["state"]) && pull.key?("merged_at")
 
-      pull_request_head_error(run, pull_request, label)
+      merged_at = pull["merged_at"]
+      return pull["state"] if merged_at.nil?
+      return nil unless merged_at.is_a?(String)
+
+      Time.iso8601(merged_at)
+      "merged"
+    rescue ArgumentError
+      nil
+    end
+
+    # The full_name under container[key], nil when the key holds null (a deleted fork), or
+    # :malformed when the key is missing or holds anything else.
+    def repository_name(container, key)
+      return :malformed unless container.key?(key)
+
+      repository = container[key]
+      return nil if repository.nil?
+      return :malformed unless repository.is_a?(Hash) && present_string?(repository["full_name"])
+
+      repository["full_name"]
     end
 
     def pull_request_head_error(run, pull_request, label)
