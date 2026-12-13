@@ -2075,6 +2075,37 @@ class FleetHealthTest < Minitest::Test
     end
   end
 
+  def test_review_app_non_list_pull_requests_stops_selection_but_a_missing_key_uses_the_lookup
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    older_valid = valid_review_run("head_sha" => "e" * 40, "html_url" => "https://example.invalid/older-valid",
+                                   "pull_requests" => [{
+                                     "head" => { "ref" => "feature/review-app", "sha" => "e" * 40 },
+                                     "base" => { "ref" => "main" }
+                                   }])
+
+    [{}, "x"].each do |value|
+      newer = merged_pull_request_run(repo, "conclusion" => "failure", "run_started_at" => "2026-07-18T11:00:00Z",
+                                            "pull_requests" => value)
+      client = commit_lookup_client(repo, [newer, older_valid], { "c" * 40 => [commit_pull_request(repo)] })
+      status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+      assert_equal "unknown", status.fetch("status"), value.inspect
+      assert_includes status.fetch("evidence"), "run[0]: run pull_requests is not a list"
+      assert_includes status.fetch("evidence"), "review-app run selection is incomplete"
+      refute_includes status.fetch("evidence"), "older-valid"
+      assert_equal 0, pull_request_lookups(client)
+    end
+
+    missing = merged_pull_request_run(repo).except("pull_requests")
+    client = commit_lookup_client(repo, [missing], { "c" * 40 => [commit_pull_request(repo)] })
+    status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+    assert_equal "passed", status.fetch("status")
+    assert_includes status.fetch("evidence"), "pull_request=#171 (merged; bound by commit lookup)"
+    assert_equal 1, pull_request_lookups(client)
+  end
+
   def test_review_app_malformed_listed_pull_request_entry_stops_selection
     target = @contract.targets.first
     repo = target.fetch("name")

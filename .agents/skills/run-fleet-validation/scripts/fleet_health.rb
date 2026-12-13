@@ -559,7 +559,12 @@ module FleetValidation
     # A malformed listed entry, an ambiguous binding, or a failed, exhausted, truncated, or
     # malformed lookup marks selection incomplete so an older run cannot stand in.
     def review_run_pull_request(repo, run, default_branch:, lookups:)
-      listed = Array(run["pull_requests"])
+      # A pull_requests value that is not a list cannot show which pull requests the run names.
+      if run.key?("pull_requests") && !run["pull_requests"].is_a?(Array)
+        return [nil, "run pull_requests is not a list", true]
+      end
+
+      listed = run.fetch("pull_requests", [])
       # An entry that cannot show its base branch can neither bind nor rule out this run.
       return [nil, "run lists a malformed pull request entry", true] unless listed.all? { |entry| base_ref(entry) }
 
