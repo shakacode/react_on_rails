@@ -81,7 +81,9 @@ whose base branch, head branch, and head SHA agree with its public PR metadata. 
 PR link from runs once a PR closes, so a run without one is matched through the public
 commit-to-PR lookup: only an open or merged same-repository PR into the default branch whose head
 branch and SHA equal the run's counts, which makes a merged PR's final-head run valid evidence.
-A failed or exhausted lookup leaves the status unknown. Staging, cleanup, delete, help, and
+A failed, capped, truncated, or malformed lookup, a malformed PR entry on the run, or a run whose
+only listed PRs target other branches while its commit matches a default-branch PR leaves the
+status unknown, so an older run never stands in. Staging, cleanup, delete, help, and
 promotion workflows never substitute for that path. GitHub archival of an active target is
 surfaced as blocking manifest drift. Active public targets block on missing, stale, failed, or
 unknown required evidence.

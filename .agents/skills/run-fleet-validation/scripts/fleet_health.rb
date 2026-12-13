@@ -553,31 +553,53 @@ module FleetValidation
     end
 
     # Returns [evidence, rejection, incomplete]. GitHub empties a run's pull_requests once its
-    # pull request closes, so a run with an empty list is bound through the public
-    # commit-to-pull-request lookup. That binding needs a same-repository pull request into the
-    # default branch that is open or merged and whose head branch and SHA equal the run's.
-    # A malformed listed entry, or a failed, exhausted, truncated, or malformed lookup, marks
-    # selection incomplete so an older run cannot stand in.
+    # pull request closes, so a run without a listed default-branch pull request is bound through
+    # the public commit-to-pull-request lookup. That binding needs a same-repository pull request
+    # into the default branch that is open or merged and whose head branch and SHA equal the run's.
+    # A malformed listed entry, an ambiguous binding, or a failed, exhausted, truncated, or
+    # malformed lookup marks selection incomplete so an older run cannot stand in.
     def review_run_pull_request(repo, run, default_branch:, lookups:)
       listed = Array(run["pull_requests"])
       # An entry that cannot show its base branch can neither bind nor rule out this run.
       return [nil, "run lists a malformed pull request entry", true] unless listed.all? { |entry| base_ref(entry) }
 
       embedded = listed.find { |candidate| base_ref(candidate) == default_branch }
-      # A run that still lists only pull requests into other branches is not default-branch evidence.
-      return [nil, "run is not bound to a pull request targeting #{default_branch}", false] if !embedded && listed.any?
-
-      if embedded
-        error = pull_request_head_error(run, embedded, "the pull request")
-        return [nil, error, false] if error
-
-        return [("pull_request=##{embedded['number']}" if embedded["number"]), nil, false]
-      end
+      return embedded_pull_request_binding(repo, run, embedded) if embedded
 
       head_repository = repository_name(run, "head_repository")
       return [nil, "run head repository is unavailable", true] if head_repository == :malformed
       return [nil, "run head repository is not #{repo}", false] unless same_repository?(head_repository, repo)
 
+      evidence, rejection, incomplete = commit_lookup_binding(repo, run, default_branch, lookups)
+      return [evidence, rejection, incomplete] if listed.empty? || incomplete
+      return [nil, "run is not bound to a pull request targeting #{default_branch}", false] unless evidence
+
+      # The run lists only pull requests into other branches, yet its commit also matches a
+      # default-branch pull request. It cannot show which one triggered it, so it decides nothing.
+      [nil, "run lists only pull requests into other branches but its commit matches #{evidence}", true]
+    end
+
+    def embedded_pull_request_binding(repo, run, embedded)
+      head = embedded["head"]
+      unless head.is_a?(Hash) && present_string?(head["ref"]) && head["sha"].to_s.match?(/\A[0-9a-f]{40}\z/)
+        return [nil, "run lists a malformed pull request entry", true]
+      end
+
+      # GitHub omits fork pull requests from this list, but a run that names another repository is
+      # still rejected as a fork.
+      if run.key?("head_repository")
+        head_repository = repository_name(run, "head_repository")
+        return [nil, "run head repository is unavailable", true] if head_repository == :malformed
+        return [nil, "run head repository is not #{repo}", false] unless same_repository?(head_repository, repo)
+      end
+
+      error = pull_request_head_error(run, embedded, "the pull request")
+      return [nil, error, false] if error
+
+      [("pull_request=##{embedded['number']}" if embedded["number"]), nil, false]
+    end
+
+    def commit_lookup_binding(repo, run, default_branch, lookups)
       result = commit_pull_requests(repo, run.fetch("head_sha"), lookups)
       return [nil, result.fetch("error"), true] if result.key?("error")
 
