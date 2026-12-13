@@ -1990,6 +1990,60 @@ class FleetHealthTest < Minitest::Test
     end
   end
 
+  def test_review_app_malformed_listed_pull_request_entry_stops_selection
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    older_valid = valid_review_run("html_url" => "https://example.invalid/older-valid")
+    listed_entries = [["x"], [nil], [{}], [{ "base" => "main" }]]
+
+    listed_entries.each do |entries|
+      newer = merged_pull_request_run(
+        repo,
+        "conclusion" => "failure",
+        "run_started_at" => "2026-07-18T11:00:00Z",
+        "pull_requests" => entries
+      )
+      client = commit_lookup_client(repo, [newer, older_valid], { "c" * 40 => [] })
+      status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+      assert_equal "unknown", status.fetch("status"), entries.inspect
+      assert_includes status.fetch("evidence"), "run[0]: run lists a malformed pull request entry"
+      assert_includes status.fetch("evidence"), "review-app run selection is incomplete"
+      refute_includes status.fetch("evidence"), "older-valid"
+      assert_equal 0, pull_request_lookups(client)
+    end
+  end
+
+  def test_review_app_lookup_entry_ruled_out_by_a_present_field_is_a_mismatch_despite_missing_fields
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    newer = merged_pull_request_run(repo, "conclusion" => "failure", "run_started_at" => "2026-07-18T11:00:00Z")
+    older_valid = valid_review_run("html_url" => "https://example.invalid/older-valid")
+    pull_request = commit_pull_request(repo)
+    other_branch = pull_request.merge("head" => pull_request.fetch("head").merge("ref" => "feature/other"))
+    other_sha = pull_request.merge("head" => pull_request.fetch("head").merge("sha" => "d" * 40))
+    cases = {
+      "head branch does not match commit-lookup pull request #171" => other_branch.except("merged_at"),
+      "head SHA does not match commit-lookup pull request #unknown" => other_sha.except("number"),
+      "commit-lookup pull request #171 head is not in #{repo}" =>
+        pull_request.merge("head" => { "ref" => "feature/review-app", "repo" => nil })
+    }
+
+    cases.each do |reason, entry|
+      client = commit_lookup_client(repo, [newer, older_valid], { "c" * 40 => [entry] })
+      status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+      assert_equal "passed", status.fetch("status"), reason
+      assert_includes status.fetch("evidence"), "older-valid", reason
+
+      alone = commit_lookup_client(repo, [newer], { "c" * 40 => [entry] })
+      rejected = review_app_status(public_github_probe(client: alone), repo, target, deploy_review_workflow)
+
+      assert_includes rejected.fetch("evidence"), "run[0]: #{reason}"
+      refute_includes rejected.fetch("evidence"), "review-app run selection is incomplete"
+    end
+  end
+
   def test_review_app_full_commit_lookup_page_without_a_match_stops_selection
     target = @contract.targets.first
     repo = target.fetch("name")
@@ -1997,7 +2051,11 @@ class FleetHealthTest < Minitest::Test
     older_valid = valid_review_run("html_url" => "https://example.invalid/older-valid")
     page_size = FleetValidation::PublicGitHubProbe::COMMIT_PULLS_PAGE_SIZE
     unrelated = Array.new(page_size) do |index|
-      commit_pull_request(repo, "number" => index + 1, "base" => { "ref" => "release/#{index}", "repo" => { "full_name" => repo } })
+      commit_pull_request(
+        repo,
+        "number" => index + 1,
+        "base" => { "ref" => "release/#{index}", "repo" => { "full_name" => repo } }
+      )
     end
     client = commit_lookup_client(repo, [newer, older_valid], { "c" * 40 => unrelated })
 

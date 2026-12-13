@@ -556,13 +556,14 @@ module FleetValidation
     # pull request closes, so a run with an empty list is bound through the public
     # commit-to-pull-request lookup. That binding needs a same-repository pull request into the
     # default branch that is open or merged and whose head branch and SHA equal the run's.
-    # A failed, exhausted, truncated, or malformed lookup marks selection incomplete so an older
-    # run cannot stand in.
+    # A malformed listed entry, or a failed, exhausted, truncated, or malformed lookup, marks
+    # selection incomplete so an older run cannot stand in.
     def review_run_pull_request(repo, run, default_branch:, lookups:)
       listed = Array(run["pull_requests"])
-      embedded = listed.find do |candidate|
-        candidate.is_a?(Hash) && candidate.dig("base", "ref") == default_branch
-      end
+      # An entry that cannot show its base branch can neither bind nor rule out this run.
+      return [nil, "run lists a malformed pull request entry", true] unless listed.all? { |entry| base_ref(entry) }
+
+      embedded = listed.find { |candidate| base_ref(candidate) == default_branch }
       # A run that still lists only pull requests into other branches is not default-branch evidence.
       return [nil, "run is not bound to a pull request targeting #{default_branch}", false] if !embedded && listed.any?
 
@@ -615,40 +616,71 @@ module FleetValidation
       lookups[sha] = { "error" => "pull request lookup failed: #{e.class}#{status}" }
     end
 
-    # Returns [:match, number, state], [:mismatch, reason], [:other_base], or [:malformed, field].
-    # A field counts as a mismatch only when it is present, well-typed, and differs. A missing or
-    # mistyped field is malformed, because it cannot prove the pull request is not the run's.
+    # Returns [:match, number, state], [:mismatch, reason], [:other_base], or [:malformed, fields].
+    # Any present, well-typed field that differs from the run rules the entry out as a mismatch.
+    # Only when nothing rules it out does a missing or mistyped field make it malformed, because
+    # that entry might still be the run's pull request.
     def commit_pull_request_verdict(repo, run, default_branch, pull)
-      return [:malformed, "entry"] unless pull.is_a?(Hash) && pull["base"].is_a?(Hash) && pull["head"].is_a?(Hash)
+      return [:malformed, "entry"] unless pull.is_a?(Hash)
 
-      base_ref = pull["base"]["ref"]
-      return [:malformed, "base.ref"] unless present_string?(base_ref)
-      return [:other_base] unless base_ref == default_branch
+      ref = base_ref(pull)
+      return [:other_base] if ref && ref != default_branch
 
+      base = pull["base"].is_a?(Hash) ? pull["base"] : {}
+      head = pull["head"].is_a?(Hash) ? pull["head"] : {}
       number = pull["number"]
-      return [:malformed, "number"] unless number.is_a?(Integer)
+      label = "commit-lookup pull request ##{number.is_a?(Integer) ? number : 'unknown'}"
+      mismatches = []
+      malformed = []
+      malformed << "base.ref" unless ref
+      malformed << "number" unless number.is_a?(Integer)
 
-      label = "commit-lookup pull request ##{number}"
-      base_repository = repository_name(pull["base"], "repo")
-      return [:malformed, "base.repo"] unless present_string?(base_repository)
-      return [:mismatch, "#{label} base is not in #{repo}"] unless same_repository?(base_repository, repo)
+      base_repository = repository_name(base, "repo")
+      if !present_string?(base_repository)
+        malformed << "base.repo"
+      elsif !same_repository?(base_repository, repo)
+        mismatches << "#{label} base is not in #{repo}"
+      end
 
-      head_repository = repository_name(pull["head"], "repo")
-      return [:malformed, "head.repo"] if head_repository == :malformed
-      return [:mismatch, "#{label} head is not in #{repo}"] unless same_repository?(head_repository, repo)
+      head_repository = repository_name(head, "repo")
+      if head_repository == :malformed
+        malformed << "head.repo"
+      elsif !same_repository?(head_repository, repo)
+        mismatches << "#{label} head is not in #{repo}"
+      end
 
       state = pull_request_state(pull)
-      return [:malformed, "state or merged_at"] unless state
-      return [:mismatch, "#{label} was closed without merging"] if state == "closed"
+      if state.nil?
+        malformed << "state or merged_at"
+      elsif state == "closed"
+        mismatches << "#{label} was closed without merging"
+      end
 
-      head_ref = pull["head"]["ref"]
-      head_sha = pull["head"]["sha"]
-      return [:malformed, "head.ref"] unless present_string?(head_ref)
-      return [:malformed, "head.sha"] unless head_sha.is_a?(String) && head_sha.match?(/\A[0-9a-f]{40}\z/)
-      return [:mismatch, "head branch does not match #{label}"] unless run["head_branch"] == head_ref
-      return [:mismatch, "head SHA does not match #{label}"] unless run["head_sha"] == head_sha
+      head_ref = head["ref"]
+      if !present_string?(head_ref)
+        malformed << "head.ref"
+      elsif run["head_branch"] != head_ref
+        mismatches << "head branch does not match #{label}"
+      end
+
+      head_sha = head["sha"]
+      if !(head_sha.is_a?(String) && head_sha.match?(/\A[0-9a-f]{40}\z/))
+        malformed << "head.sha"
+      elsif run["head_sha"] != head_sha
+        mismatches << "head SHA does not match #{label}"
+      end
+
+      return [:mismatch, mismatches.first] if mismatches.any?
+      return [:malformed, malformed.join(", ")] if malformed.any?
 
       [:match, number, state]
+    end
+
+    # The base branch name of a pull request entry, or nil when the entry cannot show one.
+    def base_ref(pull)
+      base = pull["base"] if pull.is_a?(Hash)
+      ref = base["ref"] if base.is_a?(Hash)
+      ref if present_string?(ref)
     end
 
     # "open", "merged", or "closed" (closed without merging); nil when the fields cannot say which.
