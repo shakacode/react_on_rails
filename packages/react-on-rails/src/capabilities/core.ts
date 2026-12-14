@@ -7,9 +7,9 @@ import type {
   Store,
   StoreGenerator,
   ReactOnRailsOptions,
+  ReactOnRailsInternal,
 } from '../types/index.ts';
 import * as Authenticity from '../Authenticity.ts';
-import buildConsoleReplay, { consoleReplay } from '../buildConsoleReplay.ts';
 import reactHydrateOrRender from '../reactHydrateOrRender.ts';
 import createReactOutput from '../createReactOutput.ts';
 import componentRegistrationMetric from '../componentRegistrationMetric.ts';
@@ -44,6 +44,35 @@ export interface Registries {
     clearStoreGenerators: () => void;
     storeGenerators: () => Map<string, StoreGenerator>;
     stores: () => Map<string, Store>;
+  };
+}
+
+function serverOnly(name: string) {
+  return (): never => {
+    throw new Error(`${name} is not available in the client bundle. Import "react-on-rails" server-side.`);
+  };
+}
+
+function proOnly(name: string) {
+  return (): never => {
+    throw new Error(`${name} requires the react-on-rails-pro package.`);
+  };
+}
+
+export function unsupportedMethods() {
+  return {
+    serverRenderReactComponent: serverOnly('serverRenderReactComponent'),
+    handleError: serverOnly('handleError'),
+    prepareRenderResult: serverOnly('prepareRenderResult'),
+    getOrWaitForComponent: proOnly('getOrWaitForComponent'),
+    getOrWaitForStore: proOnly('getOrWaitForStore'),
+    getOrWaitForStoreGenerator: proOnly('getOrWaitForStoreGenerator'),
+    reactOnRailsStoreLoaded: proOnly('reactOnRailsStoreLoaded'),
+    isServerStreamingSupported: proOnly('isServerStreamingSupported'),
+    streamServerRenderedReactComponent: proOnly('streamServerRenderedReactComponent'),
+    serverRenderRSCReactComponent: proOnly('serverRenderRSCReactComponent'),
+    addAsyncPropsCapabilityToComponentProps: proOnly('addAsyncPropsCapabilityToComponentProps'),
+    getOrCreateAsyncPropsManager: proOnly('getOrCreateAsyncPropsManager'),
   };
 }
 
@@ -127,12 +156,14 @@ export function createCoreCapability(registries: Registries) {
       return this.options[key];
     },
 
+    // Browsers have no server console history. Keep both synchronous methods
+    // for compatibility; the server entries supply the replay implementation.
     buildConsoleReplay(): string {
-      return buildConsoleReplay();
+      return '';
     },
 
     getConsoleReplayScript(): string {
-      return consoleReplay();
+      return '';
     },
 
     resetOptions(): void {
@@ -246,80 +277,21 @@ export function createCoreCapability(registries: Registries) {
       );
     },
 
-    // ===================================================================
-    // SSR STUBS — overridden by createSSRCapability() in full/node bundles
-    // ===================================================================
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    serverRenderReactComponent(...args: any[]): any {
-      void args;
-      throw new Error(
-        'serverRenderReactComponent is not available in the client bundle. Import "react-on-rails" server-side.',
-      );
-    },
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    handleError(...args: any[]): any {
-      void args;
-      throw new Error(
-        'handleError is not available in the client bundle. Import "react-on-rails" server-side.',
-      );
-    },
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    prepareRenderResult(...args: any[]): any {
-      void args;
-      throw new Error(
-        'prepareRenderResult is not available in the client bundle. Import "react-on-rails" server-side.',
-      );
-    },
-
-    // ===================================================================
-    // PRO STUBS — overridden by Pro capabilities in react-on-rails-pro
-    // ===================================================================
-
-    getOrWaitForComponent(): Promise<RegisteredComponentEntry> {
-      throw new Error('getOrWaitForComponent requires the react-on-rails-pro package.');
-    },
-
-    getOrWaitForStore(): Promise<Store> {
-      throw new Error('getOrWaitForStore requires the react-on-rails-pro package.');
-    },
-
-    getOrWaitForStoreGenerator(): Promise<StoreGenerator> {
-      throw new Error('getOrWaitForStoreGenerator requires the react-on-rails-pro package.');
-    },
-
-    reactOnRailsStoreLoaded(): Promise<void> {
-      throw new Error('reactOnRailsStoreLoaded requires the react-on-rails-pro package.');
-    },
-
-    isServerStreamingSupported(): boolean {
-      throw new Error('isServerStreamingSupported requires the react-on-rails-pro package.');
-    },
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    streamServerRenderedReactComponent(...args: any[]): any {
-      void args;
-      throw new Error('streamServerRenderedReactComponent requires the react-on-rails-pro package.');
-    },
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    serverRenderRSCReactComponent(...args: any[]): any {
-      void args;
-      throw new Error('serverRenderRSCReactComponent requires the react-on-rails-pro package.');
-    },
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    addAsyncPropsCapabilityToComponentProps(...args: any[]): any {
-      void args;
-      throw new Error('addAsyncPropsCapabilityToComponentProps requires the react-on-rails-pro package.');
-    },
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    getOrCreateAsyncPropsManager(...args: any[]): any {
-      void args;
-      throw new Error('getOrCreateAsyncPropsManager requires the react-on-rails-pro package.');
-    },
+    ...(process.env.NODE_ENV !== 'production' && unsupportedMethods()),
   };
+}
+
+// Only the methods available in production belong in the client declarations.
+export type ClientReactOnRails<T = ReactOnRailsInternal> = Omit<
+  T,
+  keyof ReturnType<typeof unsupportedMethods>
+>;
+
+// A server entry can extend a singleton first initialized by /client. Fill only
+// missing methods so a later import cannot replace streaming or RSC implementations.
+export function withServerDefaults(reactOnRails: ReactOnRailsInternal): ReactOnRailsInternal {
+  for (const [name, method] of Object.entries(unsupportedMethods())) {
+    if (!(name in reactOnRails)) Reflect.set(reactOnRails, name, method);
+  }
+  return reactOnRails;
 }

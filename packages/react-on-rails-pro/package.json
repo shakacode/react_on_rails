@@ -118,6 +118,7 @@
     "@tanstack/react-router": "1.163.3",
     "@tanstack/store": "0.9.1",
     "@types/mock-fs": "^4.13.4",
+    "esbuild": "0.28.1",
     "mock-fs": "^5.5.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",

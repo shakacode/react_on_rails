@@ -13,6 +13,7 @@
  * https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE.md
  */
 
+import { withServerDefaults } from 'react-on-rails/@internal/capabilities/core';
 import { createSSRCapability } from 'react-on-rails/@internal/capabilities/ssr';
 import { createProRSCCapability } from './capabilities/proRSC.ts';
 import createReactOnRailsPro from './createReactOnRailsPro.ts';
@@ -23,4 +24,4 @@ const ReactOnRails = createReactOnRailsPro([createSSRCapability(), createProRSCC
 export * from 'react-on-rails/types';
 export { unstable_cache, registerCacheHandler } from './cache/index.ts'; // eslint-disable-line camelcase -- matches Next.js API naming convention
 export type { CacheHandler, CacheEntry, UnstableCacheOptions } from './cache/index.ts';
-export default ReactOnRails;
+export default withServerDefaults(ReactOnRails);

@@ -26,6 +26,12 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 #### Improved
 
+- The `react-on-rails/client` and `react-on-rails-pro/client` browser bundles skip server console replay code.
+  Unsupported methods are absent in production and in the client TypeScript declarations. Development builds
+  still explain unsupported calls. Use the package root for server rendering and `react-on-rails-pro/client`
+  for async store access in the browser.
+  By [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
 - The browser can start hydrating server-rendered React components without serializing their entire DOM subtree.
   This applies to React on Rails, React on Rails Pro, and React Server Components.
   [PR 5370](https://github.com/shakacode/react_on_rails/pull/5370) by [AbanoubGhadban](https://github.com/AbanoubGhadban).

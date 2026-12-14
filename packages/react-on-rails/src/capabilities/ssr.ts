@@ -1,5 +1,6 @@
 /* eslint-disable import/prefer-default-export -- named export for consistency with capability API */
 
+import serverConsoleReplay from './consoleReplay.ts';
 import type { RenderParams, ErrorOptions, RenderingError } from '../types/index.ts';
 import handleError from '../handleError.ts';
 import serverRenderReactComponent from '../serverRenderReactComponent.ts';
@@ -20,6 +21,7 @@ if (typeof window !== 'undefined') {
  */
 export function createSSRCapability() {
   return {
+    ...serverConsoleReplay,
     handleError(options: ErrorOptions): string | undefined {
       return handleError(options);
     },

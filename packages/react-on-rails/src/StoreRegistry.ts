@@ -140,31 +140,33 @@ This can happen if you are server rendering and either:
     return currentHydratedStores();
   },
 
-  /**
-   * Get a store by name, or wait for it to be registered.
-   * This is a Pro-only feature that requires React on Rails Pro.
-   * @param name
-   * @throws Error indicating this is a Pro-only feature
-   */
-  getOrWaitForStore(name: string): never {
-    throw new Error(
-      `getOrWaitForStore('${name}') is only available with React on Rails Pro. ` +
-        'Please upgrade to React on Rails Pro or use the synchronous getStore() method instead. ' +
-        'See https://pro.reactonrails.com/ for more information.',
-    );
-  },
+  ...(process.env.NODE_ENV !== 'production' && {
+    /**
+     * Get a store by name, or wait for it to be registered.
+     * This is a Pro-only feature that requires React on Rails Pro.
+     * @param name
+     * @throws Error indicating this is a Pro-only feature
+     */
+    getOrWaitForStore(name: string): never {
+      throw new Error(
+        `getOrWaitForStore('${name}') is only available with React on Rails Pro. ` +
+          'Please upgrade to React on Rails Pro or use the synchronous getStore() method instead. ' +
+          'See https://pro.reactonrails.com/ for more information.',
+      );
+    },
 
-  /**
-   * Get a store generator by name, or wait for it to be registered.
-   * This is a Pro-only feature that requires React on Rails Pro.
-   * @param name
-   * @throws Error indicating this is a Pro-only feature
-   */
-  getOrWaitForStoreGenerator(name: string): never {
-    throw new Error(
-      `getOrWaitForStoreGenerator('${name}') is only available with React on Rails Pro. ` +
-        'Please upgrade to React on Rails Pro or use the synchronous getStoreGenerator() method instead. ' +
-        'See https://pro.reactonrails.com/ for more information.',
-    );
-  },
+    /**
+     * Get a store generator by name, or wait for it to be registered.
+     * This is a Pro-only feature that requires React on Rails Pro.
+     * @param name
+     * @throws Error indicating this is a Pro-only feature
+     */
+    getOrWaitForStoreGenerator(name: string): never {
+      throw new Error(
+        `getOrWaitForStoreGenerator('${name}') is only available with React on Rails Pro. ` +
+          'Please upgrade to React on Rails Pro or use the synchronous getStoreGenerator() method instead. ' +
+          'See https://pro.reactonrails.com/ for more information.',
+      );
+    },
+  }),
 };

@@ -13,10 +13,15 @@
  * https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE.md
  */
 
+import type { ClientReactOnRails } from 'react-on-rails/@internal/capabilities/core';
+import type { createProMethodCapability } from './capabilities/proMethods.ts';
 import createReactOnRailsPro from './createReactOnRailsPro.ts';
 
 const currentGlobal = globalThis.ReactOnRails || null;
-const ReactOnRails = createReactOnRailsPro([], currentGlobal);
+const ReactOnRails: ClientReactOnRails & ReturnType<typeof createProMethodCapability> = createReactOnRailsPro(
+  [],
+  currentGlobal,
+);
 
 export * from 'react-on-rails/types';
 export default ReactOnRails;
