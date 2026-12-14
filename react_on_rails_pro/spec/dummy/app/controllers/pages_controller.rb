@@ -164,6 +164,19 @@ class PagesController < ApplicationController # rubocop:disable Metrics/ClassLen
     stream_view_containing_react_components(template: "/pages/rsc_prerender_cache_probe")
   end
 
+  # Streams a component with a small part and a large part that React has finished in the first write cycle.
+  def early_hydration_probe
+    stream_early_hydration_probe("EarlyHydrationProbe")
+  end
+
+  def early_hydration_probe_rsc
+    stream_early_hydration_probe("EarlyHydrationProbeRSC")
+  end
+
+  def cached_early_hydration_probe
+    stream_early_hydration_probe("EarlyHydrationProbe", template: "/pages/cached_early_hydration_probe")
+  end
+
   # React 19.2 <Activity> inside a streamed RSC tree (issue #3883, Phase 2a).
   # artificial_delay slows the hidden tab's server component so E2E can prove
   # visible-tab interactivity while the hidden row is still streaming; clamped
@@ -454,6 +467,13 @@ class PagesController < ApplicationController # rubocop:disable Metrics/ClassLen
   helper_method :read_async_props_from_redis, :read_lazy_props_from_redis
 
   private
+
+  def stream_early_hydration_probe(component_name, template: "/pages/early_hydration_probe")
+    @early_hydration_component_name = component_name
+    # 200 rows are about 20 kB. Browser timing runs pass more, for example ?rows=3950 for about 385 kB.
+    @early_hydration_rows = params.fetch(:rows, 200).to_i.clamp(1, 10_000)
+    stream_view_containing_react_components(template:)
+  end
 
   def posts_page_posts_count
     value = params[:posts_count]

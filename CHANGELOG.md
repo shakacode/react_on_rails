@@ -26,6 +26,16 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 #### Improved
 
+- **[Pro]** **A streamed component can hydrate before a large finished part of its first chunk has arrived**: React
+  writes a finished Suspense boundary larger than 12800 bytes into a hidden `<div>` in the same write cycle as the
+  root's markup. `stream_react_component` wrote the props tag and the hydration script after that whole first chunk,
+  so the browser started hydration only after the large part had arrived. The Node renderer now sends the root's
+  markup as its own first chunk and removes React's bootstrap script, so Rails writes the props tag and the hydration
+  script before the large part. On a test page with a 386 kB large part sent at 100 kB/s, a click on the small part
+  worked after about 0.3 to 0.4 s instead of about 4.3 s, in Chromium, Firefox and WebKit. Rails can now receive one
+  more chunk per streamed component, and the `on_complete` callback of `buffered_stream_react_component` gets it too.
+  [PR 5385](https://github.com/shakacode/react_on_rails/pull/5385) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
 - The browser can start hydrating server-rendered React components without serializing their entire DOM subtree.
   This applies to React on Rails, React on Rails Pro, and React Server Components.
   [PR 5370](https://github.com/shakacode/react_on_rails/pull/5370) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
