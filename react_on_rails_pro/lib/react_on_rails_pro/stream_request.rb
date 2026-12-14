@@ -140,6 +140,13 @@ module ReactOnRailsPro
         @stream.skip_waiting_for_tasks if held_chunks.one?
         yield chunk if held_chunks.empty?
       end
+    rescue StandardError
+      raise if held_chunks.empty?
+
+      # Reading the stream failed after the chunk with the error. Raise the error of that chunk: it is the one to
+      # report. Ruby keeps the read failure as its `cause`.
+      @raise_error.call(held_chunks)
+    else
       @raise_error.call(held_chunks) if held_chunks.any?
     end
   end

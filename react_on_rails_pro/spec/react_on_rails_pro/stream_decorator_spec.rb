@@ -217,4 +217,22 @@ RSpec.describe ReactOnRailsPro::StreamDecorator do
       expect(chunks).to eq(["Chunk1", "Chunk from first rescue block", "Chunk from second rescue block"])
     end
   end
+
+  describe "#raise_at_stream_end" do
+    it "raises the held render error when reading the stream fails after it, with the read failure as its cause" do
+      read_failure = IOError.new("connection lost")
+      allow(mock_component).to receive(:each_chunk)
+        .and_yield({ "html" => "root", "hasErrors" => true })
+        .and_yield({ "html" => "large part" })
+        .and_raise(read_failure)
+      render_error_class = Class.new(StandardError)
+      stream = stream_decorator.raise_at_stream_end(->(chunk) { chunk["hasErrors"] }) do |held_chunks|
+        raise render_error_class, held_chunks.map { |chunk| chunk["html"] }.join("|")
+      end
+
+      expect { stream.each_chunk { nil } }.to raise_error(render_error_class, "root|large part") do |error|
+        expect(error.cause).to equal(read_failure)
+      end
+    end
+  end
 end
