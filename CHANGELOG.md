@@ -31,7 +31,7 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   still explain unsupported calls. TypeScript users of `globalThis.ReactOnRails` should check for optional
   methods before calling them. Use the package root for server rendering and `react-on-rails-pro/client`
   for async store access in the browser.
-  By [AbanoubGhadban](https://github.com/AbanoubGhadban).
+  [PR 5397](https://github.com/shakacode/react_on_rails/pull/5397) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
 
 - The browser can start hydrating server-rendered React components without serializing their entire DOM subtree.
   This applies to React on Rails, React on Rails Pro, and React Server Components.
