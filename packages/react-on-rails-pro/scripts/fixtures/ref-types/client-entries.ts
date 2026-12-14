@@ -13,6 +13,7 @@
  * https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE.md
  */
 
+import 'react-on-rails/context';
 import client, { type ReactOnRails as Client } from 'react-on-rails/client';
 import proClient from 'react-on-rails-pro/client';
 import full from 'react-on-rails';
@@ -33,3 +34,11 @@ void client.serverRenderReactComponent;
 void proClient.streamServerRenderedReactComponent;
 // @ts-expect-error React Server Components render on the server.
 void proClient.serverRenderRSCReactComponent;
+
+// A global may be initialized by either client or a server entry.
+globalThis.ReactOnRails?.getStore('Store');
+globalThis.ReactOnRails?.getOrWaitForStore?.('Store');
+// @ts-expect-error Only the Pro entry guarantees async store access.
+globalThis.ReactOnRails?.getOrWaitForStore('Store');
+// @ts-expect-error A production client may have initialized the global.
+globalThis.ReactOnRails?.isServerStreamingSupported();

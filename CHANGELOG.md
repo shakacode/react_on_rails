@@ -28,7 +28,8 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 - The `react-on-rails/client` and `react-on-rails-pro/client` browser bundles skip server console replay code.
   Unsupported methods are absent in production and in the client TypeScript declarations. Development builds
-  still explain unsupported calls. Use the package root for server rendering and `react-on-rails-pro/client`
+  still explain unsupported calls. TypeScript users of `globalThis.ReactOnRails` should check for optional
+  methods before calling them. Use the package root for server rendering and `react-on-rails-pro/client`
   for async store access in the browser.
   By [AbanoubGhadban](https://github.com/AbanoubGhadban).
 

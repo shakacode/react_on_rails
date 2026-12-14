@@ -1,4 +1,4 @@
-import type { Registries } from './capabilities/core.ts';
+import type { GlobalReactOnRails, Registries } from './capabilities/core.ts';
 import type { ReactOnRailsInternal } from './types/index.ts';
 
 export type { Registries };
@@ -21,7 +21,7 @@ let cachedRegistries: Registries | null = null;
 export default function createReactOnRails(
   capabilities: Partial<ReactOnRailsInternal>[],
   options: {
-    currentGlobal: ReactOnRailsInternal | null;
+    currentGlobal: GlobalReactOnRails | null;
     startup: (() => void) | null;
     registries: Registries;
   },
@@ -58,7 +58,8 @@ This usually means multiple webpack runtimes or mixed core/pro bundles were load
 Fix: Ensure only one ReactOnRails bundle initializes per page, and set optimization.runtimeChunk to "single".`);
     }
     // In development (HMR), accept the pre-existing global and re-cache it.
-    cachedObject = currentGlobal;
+    // Development entries always install stubs for missing capabilities.
+    cachedObject = currentGlobal as ReactOnRailsInternal;
     cachedRegistries = registries;
     return cachedObject;
   }

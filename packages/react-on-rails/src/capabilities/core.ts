@@ -286,3 +286,7 @@ export type ClientReactOnRails<T = ReactOnRailsInternal> = Omit<
   T,
   keyof ReturnType<typeof unsupportedMethods>
 >;
+
+// Any entry can initialize the global. Callers must check for capabilities
+// that only a server or Pro entry installs.
+export type GlobalReactOnRails = ClientReactOnRails & Partial<ReactOnRailsInternal>;
