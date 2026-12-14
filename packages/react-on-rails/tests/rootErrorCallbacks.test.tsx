@@ -118,6 +118,27 @@ describe('root error callbacks with real react-dom (React 19)', () => {
     expect(targetNode.textContent).toBe('client text');
   });
 
+  it('still reports hydration mismatches to the app without development logs in production builds', async () => {
+    setupRailsContext('development');
+    const onRecoverableError = jest.fn();
+    setRootErrorHandlers({ onRecoverableError });
+    ComponentRegistry.register({ MismatchComponent: () => <div>client text</div> });
+    const target = setupComponentDom('MismatchComponent', 'prod-mismatch', '<div>server text</div>');
+
+    const env = jest.replaceProperty(process, 'env', { ...process.env, NODE_ENV: 'production' });
+    try {
+      await act(async () => {
+        renderComponent('prod-mismatch');
+      });
+    } finally {
+      env.restore();
+    }
+
+    expect(target.textContent).toBe('client text');
+    expect(onRecoverableError).toHaveBeenCalledTimes(1);
+    expect(console.error).not.toHaveBeenCalledWith(expect.stringContaining('Recoverable hydration error'));
+  });
+
   it('logs the branded dev-mode hydration message with the guide link in development', async () => {
     setupRailsContext('development');
 

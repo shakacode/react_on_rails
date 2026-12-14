@@ -88,6 +88,26 @@ describe('createReactOnRails validation', () => {
     });
   });
 
+  it('keeps production initialization errors on one line with a searchable cause', () => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env, NODE_ENV: 'production' });
+    try {
+      const createReactOnRails = require('../src/createReactOnRails.ts').default;
+      const initialRegistries = makeRegistries();
+      const initialize = (currentGlobal, registries = initialRegistries) =>
+        createReactOnRails([makeCoreCapability()], { currentGlobal, startup: null, registries });
+
+      expect(() => initialize({})).toThrow(/^.*another bundle.*runtime.*$/);
+      const client = initialize(null);
+      expect(() => initialize(null)).toThrow(/^.*optimization\.runtimeChunk.*single.*$/);
+      expect(() => initialize({})).toThrow(/^.*global object mismatch.*$/);
+      expect(() => initialize(client, makeRegistries())).toThrow(
+        /^Cannot mix react-on-rails .*react-on-rails-pro.*$/,
+      );
+    } finally {
+      env.restore();
+    }
+  });
+
   it('re-caches gracefully in development when HMR resets module state', () => {
     const originalEnv = process.env.NODE_ENV;
     process.env.NODE_ENV = 'development';

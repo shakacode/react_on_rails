@@ -288,7 +288,7 @@ export interface BuildRootErrorCallbackOptionsExtras {
  * would silently swallow errors. Roots therefore keep the handlers they were created with;
  * re-registering affects only roots created afterwards.
  *
- * When hydrating in Rails development mode, a React on Rails-branded hydration-mismatch line
+ * With Rails in development and a non-production JS build, a hydration-mismatch message
  * (component name, dom id, component stack, guide link) is attached in addition to (and before)
  * any user `onRecoverableError`. React's default reporting is preserved: the error itself is
  * still default-reported once — via `defaultReportRecoverableError` here, or by the caller's own
@@ -309,15 +309,18 @@ export function buildRootErrorCallbackOptions(
   const options: RootErrorCallbackOptions = {};
   const { onRecoverableError, onCaughtError, onUncaughtError } = registeredHandlers;
 
-  // Capture once at root creation; the callback does not re-check the Rails env per error.
-  const logDevDefault = hydrating && inDevelopmentEnv();
-  if (logDevDefault || onRecoverableError) {
+  // Select the logger itself so production bundlers can drop its implementation and guide text.
+  const logHydrationError =
+    process.env.NODE_ENV !== 'production' && hydrating && inDevelopmentEnv()
+      ? logDevHydrationError
+      : undefined;
+  if (logHydrationError || onRecoverableError) {
     options.onRecoverableError = (error, errorInfo) => {
-      if (logDevDefault) {
+      if (logHydrationError) {
         if (!defaultReportingHandledInternally) {
           defaultReportRecoverableError(error);
         }
-        logDevHydrationError(context, errorInfo);
+        logHydrationError(context, errorInfo);
       }
       if (onRecoverableError) {
         safeInvoke(onRecoverableError, 'onRecoverableError', error, errorInfo, context);
@@ -337,21 +340,20 @@ export function buildRootErrorCallbackOptions(
     //
     // The owner-stack line is only emitted on React >= 19.1 dev builds (`isOwnerStackSupported()`);
     // otherwise the wrapper just forwards to the app handler unchanged.
-    const enrichDevOwnerStack = inDevelopmentEnv() && isOwnerStackSupported();
+    const logRenderError =
+      process.env.NODE_ENV !== 'production' && inDevelopmentEnv() && isOwnerStackSupported()
+        ? logDevRenderError
+        : undefined;
 
     if (onCaughtError) {
       options.onCaughtError = (error, errorInfo) => {
-        if (enrichDevOwnerStack) {
-          logDevRenderError('onCaughtError', context, errorInfo);
-        }
+        logRenderError?.('onCaughtError', context, errorInfo);
         safeInvoke(onCaughtError, 'onCaughtError', error, errorInfo, context);
       };
     }
     if (onUncaughtError) {
       options.onUncaughtError = (error, errorInfo) => {
-        if (enrichDevOwnerStack) {
-          logDevRenderError('onUncaughtError', context, errorInfo);
-        }
+        logRenderError?.('onUncaughtError', context, errorInfo);
         safeInvoke(onUncaughtError, 'onUncaughtError', error, errorInfo, context);
       };
     }
