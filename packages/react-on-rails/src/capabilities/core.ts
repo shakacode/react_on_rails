@@ -286,12 +286,3 @@ export type ClientReactOnRails<T = ReactOnRailsInternal> = Omit<
   T,
   keyof ReturnType<typeof unsupportedMethods>
 >;
-
-// A server entry can extend a singleton first initialized by /client. Fill only
-// missing methods so a later import cannot replace streaming or RSC implementations.
-export function withServerDefaults(reactOnRails: ReactOnRailsInternal): ReactOnRailsInternal {
-  for (const [name, method] of Object.entries(unsupportedMethods())) {
-    if (!(name in reactOnRails)) Reflect.set(reactOnRails, name, method);
-  }
-  return reactOnRails;
-}

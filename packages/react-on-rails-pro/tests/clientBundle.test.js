@@ -61,10 +61,19 @@ describe.each(['react-on-rails', 'react-on-rails-pro'])('%s/client', (pkg) => {
   });
 });
 
-// The two imports share a singleton. Use a fresh module cache for each order.
-describe.each(['react-on-rails', 'react-on-rails-pro'])('%s server replay', (pkg) => {
+// Each pair shares a singleton. Use a fresh module cache for each order.
+const serverEntries = [
+  { name: 'OSS', pkg: 'react-on-rails' },
+  { name: 'Pro full', pkg: 'react-on-rails-pro', entry: 'react-on-rails-pro/ReactOnRails.full' },
+  { name: 'Pro Node', pkg: 'react-on-rails-pro' },
+];
+if (Number.parseInt(require('react/package.json').version, 10) >= 19) {
+  serverEntries.push({ name: 'Pro RSC', pkg: 'react-on-rails-pro', rsc: true });
+}
+
+describe.each(serverEntries)('$name server replay', ({ pkg, entry = pkg, rsc = false }) => {
   it.each(['client first', 'server first'])('preserves escaped replay with %s', (order) => {
-    const entries = [`${pkg}/client`, pkg];
+    const entries = [`${pkg}/client`, entry];
     if (order === 'server first') entries.reverse();
     const script = `
       import assert from 'node:assert/strict';
@@ -77,14 +86,20 @@ describe.each(['react-on-rails', 'react-on-rails-pro'])('%s server replay', (pkg
       assert.ok(replay.includes('hello'));
       assert.ok(!replay.includes('</script>'));
       assert.ok(first.buildConsoleReplay().includes(replay));
-      // Server entries retain the existing unsupported-method errors.
-      assert.throws(() => first.serverRenderRSCReactComponent(), /requires the react-on-rails-pro package/);
+      assert.equal(first.isRSCBundle, ${rsc});
+      if (${rsc}) {
+        assert.throws(() => first.serverRenderReactComponent(), /not supported in RSC bundle/);
+      } else {
+        assert.throws(() => first.serverRenderRSCReactComponent(), /requires the react-on-rails-pro package/);
+      }
+      if ('${entry}' === 'react-on-rails-pro' && !${rsc}) {
+        assert.equal(typeof first.isServerStreamingSupported(), 'boolean');
+      }
     `;
-    expect(() =>
-      execFileSync(process.execPath, ['--input-type=module', '--eval', script], {
-        cwd: __dirname,
-        env: { ...process.env, NODE_ENV: 'production' },
-      }),
-    ).not.toThrow();
+    const conditions = rsc ? ['--conditions=react-server'] : [];
+    execFileSync(process.execPath, [...conditions, '--input-type=module', '--eval', script], {
+      cwd: __dirname,
+      env: { ...process.env, NODE_ENV: 'production' },
+    });
   });
 });

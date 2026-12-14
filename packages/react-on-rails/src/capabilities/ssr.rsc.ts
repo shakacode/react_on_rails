@@ -1,6 +1,4 @@
-/* eslint-disable import/prefer-default-export -- named export for consistency with capability API */
-
-import serverConsoleReplay from './consoleReplay.ts';
+export { default as withServerDefaults } from './serverDefaults.ts';
 
 /**
  * SSR capability for RSC bundles.
@@ -8,7 +6,6 @@ import serverConsoleReplay from './consoleReplay.ts';
  */
 export function createSSRCapability() {
   return {
-    ...serverConsoleReplay,
     handleError() {
       throw new Error('"handleError" function is not supported in RSC bundle');
     },
