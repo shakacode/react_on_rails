@@ -88,13 +88,24 @@ describe('createReactOnRails validation', () => {
     });
   });
 
-  it('keeps production initialization errors on one line with a searchable cause', () => {
-    const env = jest.replaceProperty(process, 'env', { ...process.env, NODE_ENV: 'production' });
-    try {
+  it.each(['production', 'no process global'])(
+    'keeps initialization errors concise and actionable (%s)',
+    (environment) => {
       const createReactOnRails = require('../src/createReactOnRails.ts').default;
       const initialRegistries = makeRegistries();
-      const initialize = (currentGlobal, registries = initialRegistries) =>
-        createReactOnRails([makeCoreCapability()], { currentGlobal, startup: null, registries });
+      const initialize = (currentGlobal, registries = initialRegistries) => {
+        const original = globalThis.process;
+        if (environment === 'production') {
+          globalThis.process = { env: { NODE_ENV: 'production' } };
+        } else {
+          Reflect.deleteProperty(globalThis, 'process');
+        }
+        try {
+          return createReactOnRails([makeCoreCapability()], { currentGlobal, startup: null, registries });
+        } finally {
+          globalThis.process = original;
+        }
+      };
 
       expect(() => initialize({})).toThrow(/^.*another bundle.*runtime.*$/);
       const client = initialize(null);
@@ -103,10 +114,8 @@ describe('createReactOnRails validation', () => {
       expect(() => initialize(client, makeRegistries())).toThrow(
         /^Cannot mix react-on-rails .*react-on-rails-pro.*$/,
       );
-    } finally {
-      env.restore();
-    }
-  });
+    },
+  );
 
   it('re-caches gracefully in development when HMR resets module state', () => {
     const originalEnv = process.env.NODE_ENV;

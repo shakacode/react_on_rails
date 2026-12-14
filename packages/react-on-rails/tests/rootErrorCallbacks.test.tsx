@@ -118,6 +118,24 @@ describe('root error callbacks with real react-dom (React 19)', () => {
     expect(targetNode.textContent).toBe('client text');
   });
 
+  it('mounts in a browser without a process global or build-time environment substitution', async () => {
+    setupRailsContext('production');
+    ComponentRegistry.register({ ClientOnly: () => <div>mounted</div> });
+    const target = setupComponentDom('ClientOnly', 'client-only');
+
+    await act(async () => {
+      const original = globalThis.process;
+      Reflect.deleteProperty(globalThis, 'process');
+      try {
+        renderComponent('client-only');
+      } finally {
+        globalThis.process = original;
+      }
+    });
+
+    expect(target.textContent).toBe('mounted');
+  });
+
   it('still reports hydration mismatches to the app without development logs in production builds', async () => {
     setupRailsContext('development');
     const onRecoverableError = jest.fn();

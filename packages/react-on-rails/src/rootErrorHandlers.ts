@@ -257,6 +257,18 @@ function logDevRenderError(
   );
 }
 
+function developmentDiagnostics() {
+  try {
+    // Keep the build-time check next to the references so bundlers can remove the loggers.
+    return process.env.NODE_ENV === 'production'
+      ? undefined
+      : { inDevelopmentEnv, isOwnerStackSupported, logDevHydrationError, logDevRenderError };
+  } catch {
+    // Browsers with external React may have neither NODE_ENV substitution nor a process global.
+    return undefined;
+  }
+}
+
 type RootErrorCallbackOptions = Pick<
   ReactHydrateOptions,
   'onRecoverableError' | 'onCaughtError' | 'onUncaughtError'
@@ -309,11 +321,8 @@ export function buildRootErrorCallbackOptions(
   const options: RootErrorCallbackOptions = {};
   const { onRecoverableError, onCaughtError, onUncaughtError } = registeredHandlers;
 
-  // Select the logger itself so production bundlers can drop its implementation and guide text.
-  const logHydrationError =
-    process.env.NODE_ENV !== 'production' && hydrating && inDevelopmentEnv()
-      ? logDevHydrationError
-      : undefined;
+  const dev = developmentDiagnostics();
+  const logHydrationError = hydrating && dev?.inDevelopmentEnv() ? dev.logDevHydrationError : undefined;
   if (logHydrationError || onRecoverableError) {
     options.onRecoverableError = (error, errorInfo) => {
       if (logHydrationError) {
@@ -341,9 +350,7 @@ export function buildRootErrorCallbackOptions(
     // The owner-stack line is only emitted on React >= 19.1 dev builds (`isOwnerStackSupported()`);
     // otherwise the wrapper just forwards to the app handler unchanged.
     const logRenderError =
-      process.env.NODE_ENV !== 'production' && inDevelopmentEnv() && isOwnerStackSupported()
-        ? logDevRenderError
-        : undefined;
+      dev?.inDevelopmentEnv() && dev.isOwnerStackSupported() ? dev.logDevRenderError : undefined;
 
     if (onCaughtError) {
       options.onCaughtError = (error, errorInfo) => {
