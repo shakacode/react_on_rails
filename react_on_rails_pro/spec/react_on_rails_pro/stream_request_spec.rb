@@ -402,6 +402,25 @@ RSpec.describe ReactOnRailsPro::StreamRequest do
       expect(task_stopped).to be true
     end
 
+    it "stops async tasks without waiting for them when a chunk with an error is held" do
+      task_finished = false
+      response = mock_ok_response(to_length_prefixed("root", "hasErrors" => true), to_length_prefixed("large part"))
+      stream = described_class.create do |_send_bundle, tasks|
+        tasks.push(Async::Task.current.async do
+          sleep 1
+          task_finished = true
+        end)
+        response
+      end
+      render_error_class = Class.new(StandardError)
+      stream_with_held_error = stream.raise_at_stream_end(->(chunk) { chunk["hasErrors"] }) do |held_chunks|
+        raise render_error_class, held_chunks.map { |chunk| chunk["html"] }.join("|")
+      end
+
+      expect { stream_with_held_error.each_chunk { nil } }.to raise_error(render_error_class, "root|large part")
+      expect(task_finished).to be(false)
+    end
+
     it "closes pull request queues when unexpected chunk parsing errors abort the stream" do
       emitter = ReactOnRailsPro::AsyncPropsEmitter.new("bundle-12345", StringIO.new, pull_enabled: true)
       response = mock_ok_response("malformed\n")
