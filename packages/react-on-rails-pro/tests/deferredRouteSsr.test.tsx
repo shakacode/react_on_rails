@@ -21,9 +21,9 @@ import { renderToString } from 'react-dom/server';
 import type { RailsContext } from 'react-on-rails/types';
 import {
   clearDefaultRSCProviderFactory,
-  maybeWrapWithDefaultRSCProviderWithStatus,
   setDefaultRSCProviderFactory,
 } from '../src/defaultRSCProviderRegistry.ts';
+import { rscPreparation } from '../src/clientRootPreparation.ts';
 import { createRSCProvider, useRSC } from '../src/RSCProvider.tsx';
 import {
   isRSCRouteSSRFalseBailoutError,
@@ -632,20 +632,26 @@ describe('RSCRoute deferred SSR behavior', () => {
 
     try {
       root = createRoot(container);
-      const defaultProviderRoot = maybeWrapWithDefaultRSCProviderWithStatus(
-        <>
-          <React.Suspense fallback={<div data-testid="first-deferred-fallback">Loading first route...</div>}>
-            <RSCRoute componentName="DeferredRoute" componentProps={{ id: 1 }} ssr={false} />
-          </React.Suspense>
-          <React.Suspense
-            fallback={<div data-testid="second-deferred-fallback">Loading second route...</div>}
-          >
-            <RSCRoute componentName="DeferredRoute" componentProps={{ id: 1 }} ssr={false} />
-          </React.Suspense>
-        </>,
+      const defaultProviderRoot = rscPreparation.prepareWrappedRoot?.({
+        reactElement: (
+          <>
+            <React.Suspense
+              fallback={<div data-testid="first-deferred-fallback">Loading first route...</div>}
+            >
+              <RSCRoute componentName="DeferredRoute" componentProps={{ id: 1 }} ssr={false} />
+            </React.Suspense>
+            <React.Suspense
+              fallback={<div data-testid="second-deferred-fallback">Loading second route...</div>}
+            >
+              <RSCRoute componentName="DeferredRoute" componentProps={{ id: 1 }} ssr={false} />
+            </React.Suspense>
+          </>
+        ),
         railsContext,
-        'default-provider-dedupe-dom-id',
-      ).reactElement;
+        domNodeId: 'default-provider-dedupe-dom-id',
+        shouldHydrate: false,
+      })?.reactElement;
+      expect(defaultProviderRoot).toBeDefined();
 
       await act(async () => {
         root?.render(defaultProviderRoot);
@@ -696,15 +702,19 @@ describe('RSCRoute deferred SSR behavior', () => {
 
     try {
       root = createRoot(container);
-      const defaultProviderRoot = maybeWrapWithDefaultRSCProviderWithStatus(
-        <TestErrorBoundary fallback={(fallbackProps) => <RetryFallback {...fallbackProps} />}>
-          <React.Suspense fallback={<div>Loading default-provider route...</div>}>
-            <RSCRoute componentName="DeferredRoute" componentProps={{ id: 1 }} ssr={false} />
-          </React.Suspense>
-        </TestErrorBoundary>,
+      const defaultProviderRoot = rscPreparation.prepareWrappedRoot?.({
+        reactElement: (
+          <TestErrorBoundary fallback={(fallbackProps) => <RetryFallback {...fallbackProps} />}>
+            <React.Suspense fallback={<div>Loading default-provider route...</div>}>
+              <RSCRoute componentName="DeferredRoute" componentProps={{ id: 1 }} ssr={false} />
+            </React.Suspense>
+          </TestErrorBoundary>
+        ),
         railsContext,
-        'default-provider-dom-id',
-      ).reactElement;
+        domNodeId: 'default-provider-dom-id',
+        shouldHydrate: false,
+      })?.reactElement;
+      expect(defaultProviderRoot).toBeDefined();
 
       await act(async () => {
         root?.render(defaultProviderRoot);
@@ -967,23 +977,20 @@ describe('RSCRoute deferred SSR behavior', () => {
     container.innerHTML = serverHtml;
     document.body.appendChild(container);
 
-    // Exercise the real default-provider factory (the production wrapping logic). Requiring this
-    // module runs its `setDefaultRSCProviderFactory` side effect; asserting `wrappedByDefaultRSCProvider`
-    // below guarantees the factory was actually registered, so the test cannot silently degrade into a
-    // pass if the registration is ever skipped (e.g. a cached no-op require after a prior clear).
     require('../src/registerDefaultRSCProvider.client.tsx');
-    const { reactElement, wrappedByDefaultRSCProvider } = maybeWrapWithDefaultRSCProviderWithStatus(
-      <AppReturningSuspense />,
-      { rscPayloadGenerationUrlPath: '/rsc_payload' } as RailsContext,
-      container.id,
-    );
-    expect(wrappedByDefaultRSCProvider).toBe(true);
+    const prepared = rscPreparation.prepareWrappedRoot?.({
+      reactElement: <AppReturningSuspense />,
+      railsContext: { rscPayloadGenerationUrlPath: '/rsc_payload' } as RailsContext,
+      domNodeId: container.id,
+      shouldHydrate: true,
+    });
+    if (!prepared) throw new Error('Expected a registered default RSC provider');
 
     const recoverableErrors: string[] = [];
     let root: Root | undefined;
     try {
       await act(async () => {
-        root = hydrateRoot(container, reactElement, {
+        root = hydrateRoot(container, prepared.reactElement, {
           onRecoverableError: (error) => {
             recoverableErrors.push(error instanceof Error ? error.message : String(error));
           },

@@ -338,6 +338,28 @@ const verifyConsumer = async (consumerDirectory, { reactVersion, streaming }) =>
     'react-on-rails-rsc unexpectedly appeared in the webpack module graph',
   );
 
+  // Exercise the published browser entry on its own, without any RSC imports.
+  fs.writeFileSync(
+    path.join(consumerDirectory, 'client.mjs'),
+    "import ReactOnRails from 'react-on-rails-pro/client'; ReactOnRails.register({ Greeting: () => null });",
+  );
+  await execWebpack(webpack, {
+    mode: 'production',
+    target: 'web',
+    context: consumerDirectory,
+    entry: './client.mjs',
+    output: { path: path.join(consumerDirectory, 'dist'), filename: 'client.js' },
+  });
+  const client = fs.readFileSync(path.join(consumerDirectory, 'dist/client.js'), 'utf8');
+  assert.ok(
+    !client.includes('data-react-on-rails-rsc-payload'),
+    'Plain Pro client includes RSC hydration code',
+  );
+  assert.ok(
+    !client.includes('REACT_ON_RAILS_RSC_ROUTE_SSR_FALSE_BAILOUT'),
+    'Plain Pro client includes RSC error handling',
+  );
+
   const runtimeOutput = execFileSync(process.execPath, [path.join(consumerDirectory, 'dist/server.cjs')], {
     cwd: consumerDirectory,
     encoding: 'utf8',
