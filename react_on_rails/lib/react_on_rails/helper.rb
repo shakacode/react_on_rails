@@ -1017,6 +1017,18 @@ module ReactOnRails
          end)
     end
 
+    # The renderer can send the console messages of a write cycle in the chunk after the chunk with the error.
+    # So raise only after the whole stream has been read: every chunk then reaches the replay of console messages
+    # to the Rails log, and the error gets the console messages of all held chunks.
+    def raise_streaming_prerender_error_at_stream_end(stream, render_options, js_code)
+      should_raise = ->(chunk) { should_raise_streaming_prerender_error?(chunk, render_options) }
+      stream.raise_at_stream_end(should_raise) do |held_chunks|
+        console_messages = held_chunks.filter_map { |chunk| chunk["consoleReplayScript"].presence }.join("\n")
+        raise_prerender_error(held_chunks.first.merge("consoleReplayScript" => console_messages),
+                              render_options.react_component_name, render_options.props, js_code)
+      end
+    end
+
     # Returns object with values that are NOT html_safe!
     def server_rendered_react_component(render_options)
       return { "html" => "", "consoleReplayScript" => "" } unless render_options.prerender
@@ -1061,13 +1073,7 @@ module ReactOnRails
       end
 
       if render_options.streaming?
-        result.transform do |chunk_json_result|
-          if should_raise_streaming_prerender_error?(chunk_json_result, render_options)
-            raise_prerender_error(chunk_json_result, react_component_name, props, js_code)
-          end
-          # It doesn't make any transformation, it listens and raises error if a chunk has errors
-          chunk_json_result
-        end
+        result = raise_streaming_prerender_error_at_stream_end(result, render_options, js_code)
 
         result.rescue do |err|
           # This error came from the renderer

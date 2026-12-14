@@ -81,4 +81,29 @@ RSpec.describe "Early hydration of a streamed component", :server_rendering do
       expect(ReactOnRailsPro::ServerRenderingPool::NodeRenderingPool).to have_received(:eval_streaming_js).once
     end
   end
+
+  # The renderer sends the error of the first write cycle with the root's markup, and the console messages of that
+  # write cycle in the next chunk. Rails must still log those console messages and put them into the error.
+  context "when a Suspense boundary logs and fails in the first write cycle, and Rails raises on that error" do
+    let(:log) { StringIO.new }
+
+    before do
+      allow(ReactOnRailsPro.configuration).to receive(:raise_non_shell_server_rendering_errors).and_return(true)
+      allow(Rails).to receive(:logger).and_return(ActiveSupport::Logger.new(log))
+      allow(ReactOnRails::PrerenderError).to receive(:new).and_call_original
+    end
+
+    it "writes the console messages of the render to the Rails log and into the error" do
+      logged_message = "EarlyHydrationProbe logged this before its error"
+      get "/early_hydration_probe?with_error=1"
+
+      # ApplicationController rescues the PrerenderError and redirects while the response is not committed yet.
+      # So the redirect shows that Rails raised before it wrote any part of the page.
+      expect(response).to have_http_status(:found)
+      expect(log.string).to include("Caught ReactOnRails::PrerenderError")
+      expect(log.string).to include("[react_on_rails] #{logged_message}")
+      expect(ReactOnRails::PrerenderError).to have_received(:new)
+        .with(hash_including(console_messages: a_string_including(logged_message)))
+    end
+  end
 end

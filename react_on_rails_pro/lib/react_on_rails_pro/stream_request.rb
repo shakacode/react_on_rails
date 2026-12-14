@@ -68,6 +68,13 @@ module ReactOnRailsPro
       self # Return self to allow chaining
     end
 
+    # Returns a new stream that reads this stream to its end before it raises. It passes on the chunks before the
+    # first chunk for which `error_chunk_test` returns true. It holds back that chunk and every chunk after it, and
+    # at the end of the stream it calls the block with them.
+    def raise_at_stream_end(error_chunk_test, &raise_error)
+      StreamDecorator.new(StreamWithHeldError.new(self, error_chunk_test, raise_error))
+    end
+
     def rescue(&block)
       @rescue_blocks << block
       self # Return self to allow chaining
@@ -107,6 +114,27 @@ module ReactOnRailsPro
         rescue_block_index += 1
       end
       raise current_error, cause: current_error.cause if current_error.present?
+    end
+  end
+
+  # The stream that StreamDecorator#raise_at_stream_end returns. It reads the whole inner stream, so every chunk
+  # passes the actions of the inner stream, for example the replay of console messages to the Rails log.
+  class StreamWithHeldError
+    delegate :http_status, :http_status_recorded?, to: :@stream
+
+    def initialize(stream, error_chunk_test, raise_error)
+      @stream = stream
+      @error_chunk_test = error_chunk_test
+      @raise_error = raise_error
+    end
+
+    def each_chunk
+      held_chunks = []
+      @stream.each_chunk do |chunk|
+        held_chunks << chunk if held_chunks.any? || @error_chunk_test.call(chunk)
+        yield chunk if held_chunks.empty?
+      end
+      @raise_error.call(held_chunks) if held_chunks.any?
     end
   end
 
