@@ -36,7 +36,7 @@ import {
 import { consumePrefetchedServerComponent } from './RSCPrefetchStore.ts';
 import type { RSCStreamObserver, RSCStreamState } from './RSCStreamCompletion.ts';
 import { createRSCPayloadKey, hasEmbeddedRSCPayload } from './utils.ts';
-import { rscPreparation } from './clientRootPreparation.ts';
+import { rscPreparation } from './rscPreparation.ts';
 import prepareRSCHydrationRoot, { shouldPrepareRSCHydrationRoot } from './rscHydrationDom.ts';
 
 if (typeof window !== 'undefined') {

@@ -15,11 +15,12 @@
 
 import type { ReactElement } from 'react';
 import type { CreateParams, RailsContext } from 'react-on-rails/types';
-import { supportsHydrate, type ReactHydrateOptions } from 'react-on-rails/reactApis';
+import { supportsHydrate } from 'react-on-rails/reactApis';
 import createReactOutput from 'react-on-rails/createReactOutput';
 import hasServerRenderedContent from 'react-on-rails/@internal/hasServerRenderedContent';
 import { isServerRenderHash } from 'react-on-rails/isServerRenderResult';
 import { buildRootErrorCallbackOptions } from 'react-on-rails/@internal/rootErrorHandlers';
+import { rscPreparation } from './rscPreparation.ts';
 
 type RootInput = Pick<CreateParams, 'componentObj' | 'props' | 'trace'> & {
   name: string;
@@ -28,21 +29,6 @@ type RootInput = Pick<CreateParams, 'componentObj' | 'props' | 'trace'> & {
   railsContext: RailsContext;
   ssrIdentifierPrefix?: string;
 };
-
-type WrappedRootInput = Pick<RootInput, 'domNodeId' | 'railsContext' | 'ssrIdentifierPrefix'> & {
-  componentName?: string;
-  reactElement: ReactElement;
-  shouldHydrate: boolean;
-};
-
-type PreparedRender = { reactElement: ReactElement; renderOptions: ReactHydrateOptions };
-
-// Only browser RSC entries supply these functions. A custom provider needs DOM
-// preparation too, but only the default provider opts into automatic wrapping.
-export const rscPreparation: {
-  prepareDom?: (node: Element, railsContext: RailsContext) => void;
-  prepareWrappedRoot?: (input: WrappedRootInput) => PreparedRender | undefined;
-} = {};
 
 export default function prepareClientRoot(input: RootInput) {
   const { name, componentObj, props, domNode, domNodeId, trace, railsContext, ssrIdentifierPrefix } = input;

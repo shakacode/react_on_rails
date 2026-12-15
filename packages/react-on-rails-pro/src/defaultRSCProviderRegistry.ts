@@ -17,7 +17,7 @@ import type { ReactElement } from 'react';
 import type { RailsContext } from 'react-on-rails/types';
 import { buildRootErrorCallbackOptionsWithInternalRecoverableErrorReporting } from 'react-on-rails/@internal/rootErrorHandlers';
 import { chainRecoverableErrorHandlers } from './handleRecoverableError.client.ts';
-import { rscPreparation } from './clientRootPreparation.ts';
+import { rscPreparation, type WrappedRootInput } from './rscPreparation.ts';
 
 type DefaultRSCProviderFactory = ({
   reactElement,
@@ -55,35 +55,37 @@ export const maybeWrapWithDefaultRSCProviderWithStatus = (
   };
 };
 
-if (typeof window !== 'undefined') {
-  rscPreparation.prepareWrappedRoot = ({
-    componentName,
+const prepareWrappedRoot = ({
+  componentName,
+  railsContext,
+  domNodeId,
+  ssrIdentifierPrefix,
+  reactElement,
+  shouldHydrate,
+}: WrappedRootInput) => {
+  const { reactElement: wrapped, wrappedByDefaultRSCProvider } = maybeWrapWithDefaultRSCProviderWithStatus(
+    reactElement,
     railsContext,
     domNodeId,
-    ssrIdentifierPrefix,
-    reactElement,
-    shouldHydrate,
-  }) => {
-    const { reactElement: wrapped, wrappedByDefaultRSCProvider } = maybeWrapWithDefaultRSCProviderWithStatus(
-      reactElement,
-      railsContext,
-      domNodeId,
-    );
-    if (!wrappedByDefaultRSCProvider) return undefined;
+  );
+  if (!wrappedByDefaultRSCProvider) return undefined;
 
-    const callbacks = buildRootErrorCallbackOptionsWithInternalRecoverableErrorReporting(
-      { componentName, domNodeId: domNodeId || undefined },
-      shouldHydrate,
-    );
-    // Only wrapped hydration filters deliberate ssr=false bailouts and reports
-    // recoverable errors internally before the user's callback.
-    const renderOptions = shouldHydrate
-      ? {
-          ...callbacks,
-          ...(ssrIdentifierPrefix ? { identifierPrefix: ssrIdentifierPrefix } : {}),
-          onRecoverableError: chainRecoverableErrorHandlers(callbacks.onRecoverableError),
-        }
-      : { ...callbacks, identifierPrefix: domNodeId };
-    return { reactElement: wrapped, renderOptions };
-  };
+  const callbacks = buildRootErrorCallbackOptionsWithInternalRecoverableErrorReporting(
+    { componentName, domNodeId: domNodeId || undefined },
+    shouldHydrate,
+  );
+  // Only wrapped hydration filters deliberate ssr=false bailouts and reports
+  // recoverable errors internally before the user's callback.
+  const renderOptions = shouldHydrate
+    ? {
+        ...callbacks,
+        ...(ssrIdentifierPrefix ? { identifierPrefix: ssrIdentifierPrefix } : {}),
+        onRecoverableError: chainRecoverableErrorHandlers(callbacks.onRecoverableError),
+      }
+    : { ...callbacks, identifierPrefix: domNodeId };
+  return { reactElement: wrapped, renderOptions };
+};
+
+if (typeof window !== 'undefined') {
+  rscPreparation.prepareWrappedRoot = prepareWrappedRoot;
 }
