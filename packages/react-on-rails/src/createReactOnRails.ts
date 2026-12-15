@@ -64,7 +64,7 @@ export default function createReactOnRails(
   const { currentGlobal, startup, registries } = options;
 
   // ===================================================================
-  // VALIDATION — preserved from base/client.ts
+  // VALIDATION
   // ===================================================================
 
   // Webpack misconfiguration detection: currentGlobal is null but we have a cached object.
@@ -80,8 +80,7 @@ export default function createReactOnRails(
   // but this module instance hasn't cached anything yet.
   // In development with HMR/fast-refresh, webpack invalidates the module cache
   // (resetting cachedObject to null) while globalThis.ReactOnRails persists from the
-  // previous load. The old base/client.ts code handled this gracefully by returning
-  // the existing global. Only allow this when we can identify a non-production build.
+  // previous load. Reuse that global only when we can identify a non-production build.
   if (currentGlobal !== null && cachedObject === null) {
     if (!developmentOptions()?.allowHotReload) {
       throw new Error(

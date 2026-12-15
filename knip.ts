@@ -94,7 +94,6 @@ const config: KnipConfig = {
       entry: [
         'src/ReactOnRails.full.ts!',
         'src/ReactOnRails.client.ts!',
-        'src/base/full.rsc.ts!',
         'src/capabilities/ssr.rsc.ts!',
         'src/context.ts!',
       ],
