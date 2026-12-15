@@ -68,38 +68,38 @@ describe('registerDefaultRSCProvider/client hydration parity', () => {
   });
 
   it('wraps default-provider roots in Suspense to match server-streamed markup', () => {
-    const { rscPreparation } = require('../src/clientRootPreparation.ts');
+    const { maybeWrapWithDefaultRSCProviderWithStatus } = require('../src/defaultRSCProviderRegistry.ts');
     require('../src/registerDefaultRSCProvider.client.tsx');
     document.body.innerHTML =
       '<div id="TasksApp-react-component-test"><!--$--><section data-testid="tasks-app">Tasks</section><!--/$--></div>';
 
     const appElement = <section data-testid="tasks-app">Tasks</section>;
-    const { reactElement } = rscPreparation.prepareWrappedRoot({
-      reactElement: appElement,
-      railsContext: { rscPayloadGenerationUrlPath: '/rsc_payload' },
-      domNodeId: 'TasksApp-react-component-test',
-      shouldHydrate: true,
-    });
+    const { reactElement, wrappedByDefaultRSCProvider } = maybeWrapWithDefaultRSCProviderWithStatus(
+      appElement,
+      { rscPayloadGenerationUrlPath: '/rsc_payload' },
+      'TasksApp-react-component-test',
+    );
 
+    expect(wrappedByDefaultRSCProvider).toBe(true);
     expect(reactElement.props.children.type).toBe(React.Suspense);
     expect(reactElement.props.children.props.fallback).toBeNull();
     expect(reactElement.props.children.props.children).toBe(appElement);
   });
 
   it('keeps client-resolved RSC routes aligned with ordinary server HTML', () => {
-    const { rscPreparation } = require('../src/clientRootPreparation.ts');
+    const { maybeWrapWithDefaultRSCProviderWithStatus } = require('../src/defaultRSCProviderRegistry.ts');
     require('../src/registerDefaultRSCProvider.client.tsx');
     document.body.innerHTML =
       '<div id="TanStackStarterApp-react-component-test"><div class="container">Server shell</div></div>';
 
     const appElement = <section id="tanstack-starter-server-data">Client route</section>;
-    const { reactElement } = rscPreparation.prepareWrappedRoot({
-      reactElement: appElement,
-      railsContext: { rscPayloadGenerationUrlPath: '/rsc_payload' },
-      domNodeId: 'TanStackStarterApp-react-component-test',
-      shouldHydrate: true,
-    });
+    const { reactElement, wrappedByDefaultRSCProvider } = maybeWrapWithDefaultRSCProviderWithStatus(
+      appElement,
+      { rscPayloadGenerationUrlPath: '/rsc_payload' },
+      'TanStackStarterApp-react-component-test',
+    );
 
+    expect(wrappedByDefaultRSCProvider).toBe(true);
     expect(reactElement.props.children).toBe(appElement);
   });
   it('preserves stream health through the registered lazy HTTP loader without wrapping scalar roots', async () => {
@@ -128,14 +128,13 @@ describe('registerDefaultRSCProvider/client hydration parity', () => {
         }),
       ),
     }));
-    const { rscPreparation } = require('../src/clientRootPreparation.ts');
+    const { maybeWrapWithDefaultRSCProviderWithStatus } = require('../src/defaultRSCProviderRegistry.ts');
     require('../src/registerDefaultRSCProvider.client.tsx');
-    rscPreparation.prepareWrappedRoot({
-      reactElement: <section />,
-      railsContext: { rscPayloadGenerationUrlPath: '/rsc_payload' },
-      domNodeId: 'default-provider-test',
-      shouldHydrate: false,
-    });
+    maybeWrapWithDefaultRSCProviderWithStatus(
+      <section />,
+      { rscPayloadGenerationUrlPath: '/rsc_payload' },
+      'default-provider-test',
+    );
     const { createRSCProvider } = require('../src/RSCProvider.tsx');
     const { getServerComponent } = createRSCProvider.mock.calls[0][0];
     const request = getServerComponent({ componentName: 'Card', enforceRefetch: true }, observe);

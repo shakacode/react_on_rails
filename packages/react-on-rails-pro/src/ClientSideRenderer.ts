@@ -33,7 +33,7 @@ import { isThenable } from 'react-on-rails/@internal/isThenable';
 import { REACT_ON_RAILS_PERFORMANCE_MARKS_QUEUE } from './browserPerformanceMarks.ts';
 import type { RSCPreloadedPayloadGlobals } from './rscPayloadGlobals.ts';
 import { isPageUnloadRegistryError } from './CallbackRegistry.ts';
-import { prepareClientRoot } from './clientRootPreparation.ts';
+import prepareClientRoot from './clientRootPreparation.ts';
 
 import * as StoreRegistry from './StoreRegistry.ts';
 import * as ComponentRegistry from './ComponentRegistry.ts';
@@ -353,6 +353,7 @@ class ComponentRenderer {
         }
 
         const { reactElement, shouldHydrate, renderOptions } = prepareClientRoot({
+          name,
           componentObj,
           props,
           domNode,

@@ -22,6 +22,7 @@ import { isServerRenderHash } from 'react-on-rails/isServerRenderResult';
 import { buildRootErrorCallbackOptions } from 'react-on-rails/@internal/rootErrorHandlers';
 
 type RootInput = Pick<CreateParams, 'componentObj' | 'props' | 'trace'> & {
+  name: string;
   domNode: Element;
   domNodeId: string;
   railsContext: RailsContext;
@@ -43,27 +44,30 @@ export const rscPreparation: {
   prepareWrappedRoot?: (input: WrappedRootInput) => PreparedRender | undefined;
 } = {};
 
-export function prepareClientRoot(input: RootInput) {
-  const { domNode, domNodeId, railsContext, ssrIdentifierPrefix, componentObj } = input;
-  // A streamed initializer can be the only child. Remove it before deciding to hydrate.
+export default function prepareClientRoot(input: RootInput) {
+  const { name, componentObj, props, domNode, domNodeId, trace, railsContext, ssrIdentifierPrefix } = input;
   rscPreparation.prepareDom?.(domNode, railsContext);
+
+  // Hydrate if available and was server rendered
   const shouldHydrate = supportsHydrate && hasServerRenderedContent(domNode);
-  const output = createReactOutput({
+
+  const reactElementOrRouterResult = createReactOutput({
     componentObj,
-    props: input.props,
+    props,
     domNodeId,
-    trace: input.trace,
+    trace,
     railsContext,
     shouldHydrate,
   });
-  if (isServerRenderHash(output)) {
+
+  if (isServerRenderHash(reactElementOrRouterResult)) {
     throw new Error(`\
-You returned a server side type of react-router error: ${JSON.stringify(output)}
+You returned a server side type of react-router error: ${JSON.stringify(reactElementOrRouterResult)}
 You should return a React.Component always for the client side entry point.`);
   }
 
-  const reactElement = output as ReactElement;
-  const componentName = componentObj.name || undefined;
+  const reactElement = reactElementOrRouterResult as ReactElement;
+  const componentName = name || undefined;
   const wrapped = rscPreparation.prepareWrappedRoot?.({
     reactElement,
     railsContext,

@@ -29,7 +29,33 @@ type DefaultRSCProviderFactory = ({
   domNodeId: string;
 }) => ReactElement;
 
+let defaultRSCProviderFactory: DefaultRSCProviderFactory | undefined;
+
 export const setDefaultRSCProviderFactory = (factory: DefaultRSCProviderFactory) => {
+  defaultRSCProviderFactory = factory;
+};
+
+/** @internal Exported only for tests */
+export const clearDefaultRSCProviderFactory = () => {
+  defaultRSCProviderFactory = undefined;
+};
+
+export const maybeWrapWithDefaultRSCProviderWithStatus = (
+  reactElement: ReactElement,
+  railsContext: RailsContext,
+  domNodeId: string,
+): { reactElement: ReactElement; wrappedByDefaultRSCProvider: boolean } => {
+  if (!defaultRSCProviderFactory || !railsContext.rscPayloadGenerationUrlPath) {
+    return { reactElement, wrappedByDefaultRSCProvider: false };
+  }
+
+  return {
+    reactElement: defaultRSCProviderFactory({ reactElement, railsContext, domNodeId }),
+    wrappedByDefaultRSCProvider: true,
+  };
+};
+
+if (typeof window !== 'undefined') {
   rscPreparation.prepareWrappedRoot = ({
     componentName,
     railsContext,
@@ -38,9 +64,13 @@ export const setDefaultRSCProviderFactory = (factory: DefaultRSCProviderFactory)
     reactElement,
     shouldHydrate,
   }) => {
-    if (!railsContext.rscPayloadGenerationUrlPath) return undefined;
+    const { reactElement: wrapped, wrappedByDefaultRSCProvider } = maybeWrapWithDefaultRSCProviderWithStatus(
+      reactElement,
+      railsContext,
+      domNodeId,
+    );
+    if (!wrappedByDefaultRSCProvider) return undefined;
 
-    const wrapped = factory({ reactElement, railsContext, domNodeId });
     const callbacks = buildRootErrorCallbackOptionsWithInternalRecoverableErrorReporting(
       { componentName, domNodeId: domNodeId || undefined },
       shouldHydrate,
@@ -56,9 +86,4 @@ export const setDefaultRSCProviderFactory = (factory: DefaultRSCProviderFactory)
       : { ...callbacks, identifierPrefix: domNodeId };
     return { reactElement: wrapped, renderOptions };
   };
-};
-
-/** @internal Exported only for tests */
-export const clearDefaultRSCProviderFactory = () => {
-  delete rscPreparation.prepareWrappedRoot;
-};
+}
