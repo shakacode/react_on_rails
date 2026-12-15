@@ -70,18 +70,25 @@ export const prepareWrappedRoot = ({
   );
   if (!wrappedByDefaultRSCProvider) return undefined;
 
-  const callbacks = buildRootErrorCallbackOptionsWithInternalRecoverableErrorReporting(
+  const userErrorCallbackOptions = buildRootErrorCallbackOptionsWithInternalRecoverableErrorReporting(
     { componentName, domNodeId: domNodeId || undefined },
     shouldHydrate,
   );
   // Only wrapped hydration filters deliberate ssr=false bailouts and reports
   // recoverable errors internally before the user's callback.
+  const { onRecoverableError: userOnRecoverableError, ...rootErrorCallbackOptions } =
+    userErrorCallbackOptions;
+  const identifierPrefix = shouldHydrate ? ssrIdentifierPrefix : domNodeId;
   const renderOptions = shouldHydrate
     ? {
-        ...callbacks,
-        ...(ssrIdentifierPrefix ? { identifierPrefix: ssrIdentifierPrefix } : {}),
-        onRecoverableError: chainRecoverableErrorHandlers(callbacks.onRecoverableError),
+        ...rootErrorCallbackOptions,
+        ...(identifierPrefix ? { identifierPrefix } : {}),
+        onRecoverableError: chainRecoverableErrorHandlers(userOnRecoverableError),
       }
-    : { ...callbacks, identifierPrefix: domNodeId };
+    : {
+        ...rootErrorCallbackOptions,
+        ...(userOnRecoverableError ? { onRecoverableError: userOnRecoverableError } : {}),
+        identifierPrefix,
+      };
   return { reactElement: wrapped, renderOptions };
 };
