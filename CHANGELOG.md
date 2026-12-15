@@ -30,6 +30,11 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   Components hydration and error handling code only when the app imports an RSC entry point.
   [PR 5396](https://github.com/shakacode/react_on_rails/pull/5396) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
 
+- **Production builds of React on Rails and React on Rails Pro ship less JavaScript.**
+  They omit the extra hydration and owner stack logs and keep startup errors to one line.
+  Applications still receive their registered error callbacks.
+  [PR 5395](https://github.com/shakacode/react_on_rails/pull/5395) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
 - The browser can start hydrating server-rendered React components without serializing their entire DOM subtree.
   This applies to React on Rails, React on Rails Pro, and React Server Components.
   [PR 5370](https://github.com/shakacode/react_on_rails/pull/5370) by [AbanoubGhadban](https://github.com/AbanoubGhadban).

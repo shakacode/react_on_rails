@@ -8,7 +8,7 @@ Rails apps hit a set of systematic causes that JavaScript-only frameworks rarely
 
 ### Development default
 
-When `Rails.env.development?`, React on Rails automatically logs every recoverable hydration error with the component name, the DOM id, the component stack (when React provides one), and a link to this guide:
+When Rails runs in development and you build JavaScript with `NODE_ENV` other than `production`, React on Rails logs every recoverable hydration error. The message includes the component name, the DOM id, the component stack (when React provides one), and a link to this guide.
 
 ```text
 [ReactOnRails] Recoverable hydration error in component "MyComponent" (dom id: "MyComponent-react-component-0"). ...
@@ -71,7 +71,7 @@ Notes:
 - **React version support:** `onRecoverableError` requires React 18+; `onCaughtError`/`onUncaughtError` require React 19. On unsupported React versions, React on Rails still stores the registered handlers so they start working after a React upgrade, but the current runtime cannot invoke them and logs a one-time `console.warn`.
 - **React on Rails Pro:** on RSC/streaming hydration paths, Pro installs an internal `onRecoverableError` for its own bookkeeping. Your callback is chained after it — both always run, and Pro's internal control-flow signals (such as the `RSCRoute` `ssr: false` bailout) are filtered out of both so they never reach your error reporter. The Pro RSC hydration chain already calls `reportError`/`console.error` before your callback, so do not call `reportError(error)` again in that callback on RSC hydrate roots.
 - **Development default scope:** the branded `[ReactOnRails]` guide-link log is only for recoverable hydration errors. `onCaughtError` and `onUncaughtError` still receive the enriched context, but React on Rails does not add a supplemental guide log for those non-hydration paths.
-- **Default reporting for `onRecoverableError`:** registering this callback replaces React's own default `reportError`/`console.error` for that root (standard React semantics). React on Rails re-emits recoverable hydration errors in development so dev overlays keep working on hydrated roots; client-only `createRoot` roots use the standard React callback semantics, so your callback is the reporter. If you rely on separate `window.onerror`-based monitoring, call `reportError(error)` inside your callback or configure your monitoring SDK to capture `window.reportError`. Exception: on React on Rails Pro RSC hydrate roots, Pro already calls `reportError` before your callback, so calling it again there will double-report.
+- **Default reporting for `onRecoverableError`.** Registering this callback replaces React's own default `reportError`/`console.error` for that root. Under the [development conditions above](#development-default), React on Rails also reports recoverable hydration errors so dev overlays keep working. In production builds and on client-only `createRoot` roots, your callback handles reporting. If you rely on `window.onerror`-based monitoring, call `reportError(error)` inside your callback or configure your monitoring SDK to capture `window.reportError`. On React on Rails Pro RSC hydrate roots, Pro already calls `reportError` before your callback, so calling it again there will double-report.
 - **Per-component overrides** are not currently supported; the global registration above is the blessed route.
 
 ### Sentry example (and avoiding double reporting)

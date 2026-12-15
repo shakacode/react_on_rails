@@ -289,6 +289,36 @@ const execWebpack = (webpack, webpackConfig) =>
     });
   });
 
+const verifyClientBundles = async (webpack, consumerDirectory) => {
+  const outputPath = path.join(consumerDirectory, 'dist');
+  const entry = { core: 'react-on-rails/client', pro: 'react-on-rails-pro/client' };
+  await execWebpack(webpack, {
+    mode: 'production',
+    target: 'web',
+    context: consumerDirectory,
+    entry,
+    output: { path: outputPath, filename: '[name].js' },
+    // Only measure the library's diagnostics, independently of the installed React version.
+    externals: { react: 'React', 'react-dom': 'ReactDOM', 'react-dom/client': 'ReactDOMClient' },
+  });
+
+  for (const [name, client] of Object.entries(entry)) {
+    const bundle = fs.readFileSync(path.join(outputPath, `${name}.js`), 'utf8');
+    assert.ok(bundle.includes('onRecoverableError'), `${client} lost error callback support`);
+    for (const text of [
+      'debugging-hydration-mismatches',
+      'Owner stack (the components',
+      'captureOwnerStack',
+      'Another library is interfering',
+      'the packages use incompatible registries',
+      'multiple webpack runtimes',
+      'already initialized, but',
+    ]) {
+      assert.ok(!bundle.includes(text), `${client} shipped development diagnostics: ${text}`);
+    }
+  }
+};
+
 const verifyConsumer = async (consumerDirectory, { reactVersion, streaming }) => {
   const consumerRequire = createRequire(path.join(consumerDirectory, 'package.json'));
   const coreEntry = fs.realpathSync(consumerRequire.resolve('react-on-rails'));
@@ -327,6 +357,7 @@ const verifyConsumer = async (consumerDirectory, { reactVersion, streaming }) =>
   );
 
   const webpack = consumerRequire('webpack');
+  await verifyClientBundles(webpack, consumerDirectory);
   const webpackConfig = consumerRequire('./webpack.config.cjs');
   const stats = await execWebpack(webpack, webpackConfig);
   const moduleNames = collectModuleNames(
