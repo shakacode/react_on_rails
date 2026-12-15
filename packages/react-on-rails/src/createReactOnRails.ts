@@ -7,6 +7,41 @@ export type { Registries };
 let cachedObject: ReactOnRailsInternal | null = null;
 let cachedRegistries: Registries | null = null;
 
+// Production builds can discard the detailed explanations. If a browser has no
+// NODE_ENV substitution or process global, the short errors still identify the cause.
+function developmentOptions() {
+  try {
+    if (process.env.NODE_ENV !== 'production') {
+      return {
+        allowHotReload: true,
+        runtimeChunk: `\
+ReactOnRails was already initialized, but a new initialization was attempted without passing the existing global.
+This usually means Webpack's optimization.runtimeChunk is set to "true" or "multiple" instead of "single".
+
+Fix: Set optimization.runtimeChunk to "single" in your webpack configuration.
+See: https://github.com/shakacode/react_on_rails/issues/1558`,
+        globalMismatch: `\
+ReactOnRails global object mismatch detected.
+The current global ReactOnRails object is different from the one created by this package.
+
+This usually means:
+1. You're mixing react-on-rails (core) with react-on-rails-pro
+2. Another library is interfering with the global ReactOnRails object
+
+Fix: Use only one package (core OR pro) consistently throughout your application.`,
+        mixedRegistries: `\
+Cannot mix react-on-rails (core) with react-on-rails-pro.
+Different registries detected - the packages use incompatible registries.
+
+Fix: Use only react-on-rails OR react-on-rails-pro, not both.`,
+      };
+    }
+  } catch {
+    // No build environment is available.
+  }
+  return undefined;
+}
+
 /**
  * Assembles the ReactOnRails global object from an array of capabilities.
  *
@@ -35,27 +70,22 @@ export default function createReactOnRails(
   // Webpack misconfiguration detection: currentGlobal is null but we have a cached object.
   // This indicates webpack's optimization.runtimeChunk is set to "true" or "multiple".
   if (currentGlobal === null && cachedObject !== null) {
-    throw new Error(`\
-ReactOnRails was already initialized, but a new initialization was attempted without passing the existing global.
-This usually means Webpack's optimization.runtimeChunk is set to "true" or "multiple" instead of "single".
-
-Fix: Set optimization.runtimeChunk to "single" in your webpack configuration.
-See: https://github.com/shakacode/react_on_rails/issues/1558`);
+    throw new Error(
+      developmentOptions()?.runtimeChunk ??
+        "ReactOnRails already initialized. Set optimization.runtimeChunk to 'single'.",
+    );
   }
 
   // Cross-runtime detection: another bundle/runtime already initialized the global,
   // but this module instance hasn't cached anything yet.
   // In development with HMR/fast-refresh, webpack invalidates the module cache
   // (resetting cachedObject to null) while globalThis.ReactOnRails persists from the
-  // previous load. Reuse that global in development. In production, this indicates
-  // multiple runtimes or mixed core/pro bundles.
+  // previous load. Reuse that global only when we can identify a non-production build.
   if (currentGlobal !== null && cachedObject === null) {
-    if (process.env.NODE_ENV === 'production') {
-      throw new Error(`\
-ReactOnRails was already initialized by another bundle or runtime instance.
-This usually means multiple webpack runtimes or mixed core/pro bundles were loaded on the same page.
-
-Fix: Ensure only one ReactOnRails bundle initializes per page, and set optimization.runtimeChunk to "single".`);
+    if (!developmentOptions()?.allowHotReload) {
+      throw new Error(
+        'ReactOnRails was already initialized by another bundle. Use one runtime and one client package.',
+      );
     }
     // In development (HMR), accept the pre-existing global and re-cache it.
     cachedObject = currentGlobal;
@@ -65,15 +95,10 @@ Fix: Ensure only one ReactOnRails bundle initializes per page, and set optimizat
 
   // Global contamination detection: currentGlobal exists but doesn't match cached object.
   if (currentGlobal !== null && cachedObject !== null && currentGlobal !== cachedObject) {
-    throw new Error(`\
-ReactOnRails global object mismatch detected.
-The current global ReactOnRails object is different from the one created by this package.
-
-This usually means:
-1. You're mixing react-on-rails (core) with react-on-rails-pro
-2. Another library is interfering with the global ReactOnRails object
-
-Fix: Use only one package (core OR pro) consistently throughout your application.`);
+    throw new Error(
+      developmentOptions()?.globalMismatch ??
+        'ReactOnRails global object mismatch detected. Check for duplicate packages or reassignment.',
+    );
   }
 
   // Registry mixing detection: different registries indicate core/pro package mixing.
@@ -82,11 +107,9 @@ Fix: Use only one package (core OR pro) consistently throughout your application
       registries.ComponentRegistry !== cachedRegistries.ComponentRegistry ||
       registries.StoreRegistry !== cachedRegistries.StoreRegistry
     ) {
-      throw new Error(`\
-Cannot mix react-on-rails (core) with react-on-rails-pro.
-Different registries detected - the packages use incompatible registries.
-
-Fix: Use only react-on-rails OR react-on-rails-pro, not both.`);
+      throw new Error(
+        developmentOptions()?.mixedRegistries ?? 'Cannot mix react-on-rails (core) with react-on-rails-pro.',
+      );
     }
   }
 
