@@ -118,6 +118,45 @@ describe('root error callbacks with real react-dom (React 19)', () => {
     expect(targetNode.textContent).toBe('client text');
   });
 
+  it('mounts in a browser without a process global or build-time environment substitution', async () => {
+    setupRailsContext('production');
+    ComponentRegistry.register({ ClientOnly: () => <div>mounted</div> });
+    const target = setupComponentDom('ClientOnly', 'client-only');
+
+    await act(async () => {
+      const original = globalThis.process;
+      Reflect.deleteProperty(globalThis, 'process');
+      try {
+        renderComponent('client-only');
+      } finally {
+        globalThis.process = original;
+      }
+    });
+
+    expect(target.textContent).toBe('mounted');
+  });
+
+  it('still reports hydration mismatches to the app without development logs in production builds', async () => {
+    setupRailsContext('development');
+    const onRecoverableError = jest.fn();
+    setRootErrorHandlers({ onRecoverableError });
+    ComponentRegistry.register({ MismatchComponent: () => <div>client text</div> });
+    const target = setupComponentDom('MismatchComponent', 'prod-mismatch', '<div>server text</div>');
+
+    const env = jest.replaceProperty(process, 'env', { ...process.env, NODE_ENV: 'production' });
+    try {
+      await act(async () => {
+        renderComponent('prod-mismatch');
+      });
+    } finally {
+      env.restore();
+    }
+
+    expect(target.textContent).toBe('client text');
+    expect(onRecoverableError).toHaveBeenCalledTimes(1);
+    expect(console.error).not.toHaveBeenCalledWith(expect.stringContaining('Recoverable hydration error'));
+  });
+
   it('logs the branded dev-mode hydration message with the guide link in development', async () => {
     setupRailsContext('development');
 
