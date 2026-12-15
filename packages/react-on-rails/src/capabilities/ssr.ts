@@ -1,9 +1,9 @@
-/* eslint-disable import/prefer-default-export -- named export for consistency with capability API */
-
 import type { RenderParams, ErrorOptions, RenderingError } from '../types/index.ts';
 import handleError from '../handleError.ts';
 import serverRenderReactComponent from '../serverRenderReactComponent.ts';
 import { buildLengthPrefixedResult } from '../serverRenderUtils.ts';
+
+export { default as withServerDefaults } from './serverDefaults.ts';
 
 // Warn about bundle size when included in browser bundles
 if (typeof window !== 'undefined') {

@@ -21,6 +21,11 @@ If you are using [jquery-ujs](https://github.com/rails/jquery-ujs) for AJAX call
 
 The best source of docs is the `interface ReactOnRails` in [types/index.ts](https://github.com/shakacode/react_on_rails/blob/main/packages/react-on-rails/src/types/index.ts). Here's a quick summary, last updated for React on Rails 17.0.
 
+For browser code, import `react-on-rails/client` or `react-on-rails-pro/client`. Production clients omit unsupported
+methods, so calling one raises a JavaScript `TypeError`. Development clients keep methods that throw an explanatory
+error. Use the package root for server rendering. If you access `globalThis.ReactOnRails` directly, check that
+entry-specific methods exist before calling them.
+
 ```js
 /**
  * Main entry point to using the react-on-rails NPM package. This is how Rails will be able to
@@ -73,8 +78,7 @@ getStore(name, (throwIfMissing = true));
  * hydrated. Returns a Promise that resolves with the store instance once
  * available. Use when a non-React piece of code (e.g., a TanStack Router
  * loader or middleware) needs to read the store but cannot guarantee
- * registration order. Throws in the open-source package — requires
- * `react-on-rails-pro`.
+ * registration order. In the browser, use `react-on-rails-pro/client`.
  * @param name - The registered store name
  * @returns Promise<Store>
  */
@@ -83,8 +87,8 @@ getOrWaitForStore(name);
 /**
  * **Pro only.** Get a store generator by name, or wait for it to be
  * registered. Returns a Promise that resolves with the store generator
- * function rather than a hydrated store instance. Throws in the
- * open-source package — requires `react-on-rails-pro`.
+ * function rather than a hydrated store instance. In the browser,
+ * use `react-on-rails-pro/client`.
  * @param name - The registered store generator name
  * @returns Promise<StoreGenerator>
  */
@@ -148,8 +152,8 @@ reactOnRailsComponentLoaded(domId);
 /**
  * **Pro only.** Returns a Promise that resolves when the named Redux store
  * has been registered and hydrated. Use when non-component code (analytics,
- * router loaders, etc.) needs to wait for store availability. Throws in the
- * open-source package — requires `react-on-rails-pro`.
+ * router loaders, etc.) needs to wait for store availability. In the
+ * browser, use `react-on-rails-pro/client`.
  * @param storeName - The registered store name
  */
 reactOnRailsStoreLoaded(storeName);

@@ -1,6 +1,6 @@
 import { createCoreCapability } from './capabilities/core.ts';
 import { createLifecycleCapability } from './capabilities/lifecycle.ts';
-import { createSSRCapability } from './capabilities/ssr.ts';
+import { createSSRCapability, withServerDefaults } from './capabilities/ssr.ts';
 import createReactOnRails from './createReactOnRails.ts';
 import ComponentRegistry from './ComponentRegistry.ts';
 import StoreRegistry from './StoreRegistry.ts';
@@ -19,4 +19,4 @@ const ReactOnRails = createReactOnRails(
 );
 
 export * from './types/index.ts';
-export default ReactOnRails;
+export default withServerDefaults(ReactOnRails);

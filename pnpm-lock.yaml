@@ -275,6 +275,9 @@ importers:
       '@types/mock-fs':
         specifier: ^4.13.4
         version: 4.13.4
+      esbuild:
+        specifier: 0.28.1
+        version: 0.28.1
       ioredis:
         specifier: 5.11.1
         version: 5.11.1
@@ -289,7 +292,7 @@ importers:
         version: 19.3.1(react@19.3.1)
       react-on-rails-rsc:
         specifier: 19.3.2
-        version: 19.3.2(@rspack/core@2.2.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(webpack@5.105.2(@swc/core@1.15.3))
+        version: 19.3.2(@rspack/core@2.2.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(webpack@5.105.2(@swc/core@1.15.3)(esbuild@0.28.1))
 
   packages/react-on-rails-pro-node-renderer:
     dependencies:
@@ -19426,19 +19429,6 @@ snapshots:
     optionalDependencies:
       '@rspack/core': 2.2.1
 
-  react-on-rails-rsc@19.3.2(@rspack/core@2.2.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(webpack@5.105.2(@swc/core@1.15.3)):
-    dependencies:
-      '@babel/parser': 7.29.7
-      acorn-loose: 8.5.2
-      neo-async: 2.6.2
-      react: 19.3.1
-      react-dom: 19.3.1(react@19.3.1)
-      react-server-dom-webpack: 19.3.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(webpack@5.105.2(@swc/core@1.15.3))
-      webpack: 5.105.2(@swc/core@1.15.3)
-      webpack-sources: 3.3.3
-    optionalDependencies:
-      '@rspack/core': 2.2.1
-
   react-proptypes@1.0.0:
     dependencies:
       prop-types: 15.8.1
@@ -19510,15 +19500,6 @@ snapshots:
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
       webpack: 5.105.2(@swc/core@1.15.3)(esbuild@0.28.1)
-      webpack-sources: 3.3.3
-
-  react-server-dom-webpack@19.3.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(webpack@5.105.2(@swc/core@1.15.3)):
-    dependencies:
-      acorn-loose: 8.5.2
-      neo-async: 2.6.2
-      react: 19.3.1
-      react-dom: 19.3.1(react@19.3.1)
-      webpack: 5.105.2(@swc/core@1.15.3)
       webpack-sources: 3.3.3
 
   react@18.3.1:

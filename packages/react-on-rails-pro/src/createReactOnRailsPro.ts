@@ -13,7 +13,7 @@
  * https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE.md
  */
 
-import { createCoreCapability } from 'react-on-rails/@internal/capabilities/core';
+import { createCoreCapability, type GlobalReactOnRails } from 'react-on-rails/@internal/capabilities/core';
 import createReactOnRails from 'react-on-rails/@internal/createReactOnRails';
 import type { ReactOnRailsInternal } from 'react-on-rails/types';
 import * as ProComponentRegistry from './ComponentRegistry.ts';
@@ -30,7 +30,7 @@ import { proClientStartup } from './proClientStartup.ts';
  */
 export default function createReactOnRailsPro(
   additionalCapabilities: Partial<ReactOnRailsInternal>[] = [],
-  currentGlobal: ReactOnRailsInternal | null = null,
+  currentGlobal: GlobalReactOnRails | null = null,
 ): ReactOnRailsInternal {
   const registries = {
     ComponentRegistry: ProComponentRegistry,

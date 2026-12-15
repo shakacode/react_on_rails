@@ -1,4 +1,4 @@
-/* eslint-disable import/prefer-default-export -- named export for consistency with capability API */
+export { default as withServerDefaults } from './serverDefaults.ts';
 
 /**
  * SSR capability for RSC bundles.

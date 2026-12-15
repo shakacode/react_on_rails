@@ -1,8 +1,9 @@
-import type { ReactOnRailsInternal, RailsContext } from './types/index.ts';
+import type { GlobalReactOnRails } from './capabilities/core.ts';
+import type { RailsContext } from './types/index.ts';
 
 declare global {
   /* eslint-disable vars-on-top,no-underscore-dangle */
-  var ReactOnRails: ReactOnRailsInternal | undefined;
+  var ReactOnRails: GlobalReactOnRails | undefined;
   var __REACT_ON_RAILS_EVENT_HANDLERS_RAN_ONCE__: boolean;
   /* eslint-enable vars-on-top,no-underscore-dangle */
 }

@@ -88,6 +88,46 @@ describe('createReactOnRails validation', () => {
     });
   });
 
+  it('rejects an existing global from a separate production runtime', () => {
+    const originalEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const createReactOnRails = require('../src/createReactOnRails.ts').default;
+      expect(() =>
+        createReactOnRails([makeCoreCapability()], {
+          currentGlobal: makeCoreCapability(),
+          startup: null,
+          registries: makeRegistries(),
+        }),
+      ).toThrow(/another bundle or runtime instance/);
+    } finally {
+      process.env.NODE_ENV = originalEnv;
+    }
+  });
+
+  it('restores server replay when development reloads the client as a server entry', () => {
+    const originalEnv = process.env.NODE_ENV;
+    const history = console.history;
+    jest.useFakeTimers();
+    try {
+      process.env.NODE_ENV = 'development';
+      const client = require('../src/ReactOnRails.client.ts').default;
+      console.history = [{ level: 'log', arguments: ['hello</script>'] }];
+      expect(client.getConsoleReplayScript()).toBe('');
+
+      jest.resetModules();
+      const server = require('../src/ReactOnRails.full.ts').default;
+      expect(server).toBe(client);
+      expect(server.getConsoleReplayScript()).toContain('hello');
+      expect(server.getConsoleReplayScript()).not.toContain('</script>');
+      expect(server.buildConsoleReplay()).toContain(server.getConsoleReplayScript());
+    } finally {
+      console.history = history;
+      process.env.NODE_ENV = originalEnv;
+      jest.useRealTimers();
+    }
+  });
+
   it('re-caches gracefully in development when HMR resets module state', () => {
     const originalEnv = process.env.NODE_ENV;
     process.env.NODE_ENV = 'development';
