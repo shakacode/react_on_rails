@@ -15,7 +15,6 @@
 
 /* eslint-disable max-classes-per-file */
 
-import type { ReactElement } from 'react';
 import type {
   RailsContext,
   RegisteredComponent,
@@ -26,24 +25,15 @@ import type {
 } from 'react-on-rails/types';
 
 import { getRailsContext, resetRailsContext } from 'react-on-rails/context';
-import createReactOutput from 'react-on-rails/createReactOutput';
 import { isRendererTeardownResult } from 'react-on-rails/@internal/rendererTeardown';
-import { isServerRenderHash } from 'react-on-rails/isServerRenderResult';
-import { supportsHydrate, supportsRootApi, unmountComponentAtNode } from 'react-on-rails/reactApis';
+import { supportsRootApi, unmountComponentAtNode } from 'react-on-rails/reactApis';
 import reactHydrateOrRender from 'react-on-rails/reactHydrateOrRender';
-import hasServerRenderedContent from 'react-on-rails/@internal/hasServerRenderedContent';
 import { debugTurbolinks } from 'react-on-rails/turbolinksUtils';
-import {
-  buildRootErrorCallbackOptions,
-  buildRootErrorCallbackOptionsWithInternalRecoverableErrorReporting,
-} from 'react-on-rails/@internal/rootErrorHandlers';
 import { isThenable } from 'react-on-rails/@internal/isThenable';
 import { REACT_ON_RAILS_PERFORMANCE_MARKS_QUEUE } from './browserPerformanceMarks.ts';
-import { maybeWrapWithDefaultRSCProviderWithStatus } from './defaultRSCProviderRegistry.ts';
-import { chainRecoverableErrorHandlers } from './handleRecoverableError.client.ts';
 import type { RSCPreloadedPayloadGlobals } from './rscPayloadGlobals.ts';
 import { isPageUnloadRegistryError } from './CallbackRegistry.ts';
-import prepareRSCHydrationRoot, { shouldPrepareRSCHydrationRoot } from './rscHydrationDom.ts';
+import prepareClientRoot from './clientRootPreparation.ts';
 
 import * as StoreRegistry from './StoreRegistry.ts';
 import * as ComponentRegistry from './ComponentRegistry.ts';
@@ -362,72 +352,20 @@ class ComponentRenderer {
           return;
         }
 
-        if (shouldPrepareRSCHydrationRoot(railsContext)) {
-          prepareRSCHydrationRoot(domNode);
-        }
-
-        // Hydrate if available and was server rendered
-        const shouldHydrate = supportsHydrate && hasServerRenderedContent(domNode);
-
-        const reactElementOrRouterResult = createReactOutput({
+        const { reactElement, shouldHydrate, renderOptions } = prepareClientRoot({
+          name,
           componentObj,
           props,
+          domNode,
           domNodeId,
           trace,
           railsContext,
-          shouldHydrate,
+          ssrIdentifierPrefix: this.ssrIdentifierPrefix,
         });
-
-        if (isServerRenderHash(reactElementOrRouterResult)) {
-          throw new Error(`\
-You returned a server side type of react-router error: ${JSON.stringify(reactElementOrRouterResult)}
-You should return a React.Component always for the client side entry point.`);
-        } else {
-          const { reactElement, wrappedByDefaultRSCProvider } = maybeWrapWithDefaultRSCProviderWithStatus(
-            reactElementOrRouterResult as ReactElement,
-            railsContext,
-            domNodeId,
-          );
-          // User-registered root error callbacks (rootErrorHandlers), wrapped with this mount's
-          // component name and dom id. Applied to every root; on the RSC-wrapped hydrate path the
-          // user onRecoverableError is CHAINED after Pro's internal recoverable-error handler so
-          // both run. The dedicated helper keeps the internal default-reporting invariant in one
-          // named place instead of relying on each Pro call site to remember a low-level flag.
-          const buildErrorCallbackOptions =
-            wrappedByDefaultRSCProvider && shouldHydrate
-              ? buildRootErrorCallbackOptionsWithInternalRecoverableErrorReporting
-              : buildRootErrorCallbackOptions;
-          const userErrorCallbackOptions = buildErrorCallbackOptions(
-            { componentName: name || undefined, domNodeId: domNodeId || undefined },
-            shouldHydrate,
-          );
-          let renderOptions: Parameters<typeof reactHydrateOrRender>[3] = {
-            ...userErrorCallbackOptions,
-            ...(shouldHydrate && this.ssrIdentifierPrefix
-              ? { identifierPrefix: this.ssrIdentifierPrefix }
-              : {}),
-          };
-          if (wrappedByDefaultRSCProvider) {
-            const { onRecoverableError: userOnRecoverableError, ...rootErrorCallbackOptions } =
-              userErrorCallbackOptions;
-            const identifierPrefix = shouldHydrate ? this.ssrIdentifierPrefix : domNodeId;
-            renderOptions = shouldHydrate
-              ? {
-                  ...rootErrorCallbackOptions,
-                  ...(identifierPrefix ? { identifierPrefix } : {}),
-                  onRecoverableError: chainRecoverableErrorHandlers(userOnRecoverableError),
-                }
-              : {
-                  ...rootErrorCallbackOptions,
-                  ...(userOnRecoverableError ? { onRecoverableError: userOnRecoverableError } : {}),
-                  identifierPrefix,
-                };
-          }
-          const rootOrElement = reactHydrateOrRender(domNode, reactElement, shouldHydrate, renderOptions);
-          this.state = 'rendered';
-          if (supportsRootApi) {
-            this.root = rootOrElement as Root;
-          }
+        const rootOrElement = reactHydrateOrRender(domNode, reactElement, shouldHydrate, renderOptions);
+        this.state = 'rendered';
+        if (supportsRootApi) {
+          this.root = rootOrElement as Root;
         }
       }
     } catch (e: unknown) {
