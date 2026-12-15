@@ -29,7 +29,7 @@ export default function createReactOnRails(
   const { currentGlobal, startup, registries } = options;
 
   // ===================================================================
-  // VALIDATION — preserved from base/client.ts
+  // VALIDATION
   // ===================================================================
 
   // Webpack misconfiguration detection: currentGlobal is null but we have a cached object.
@@ -47,10 +47,8 @@ See: https://github.com/shakacode/react_on_rails/issues/1558`);
   // but this module instance hasn't cached anything yet.
   // In development with HMR/fast-refresh, webpack invalidates the module cache
   // (resetting cachedObject to null) while globalThis.ReactOnRails persists from the
-  // previous load. The old base/client.ts code handled this gracefully by returning
-  // the existing global. We preserve that behavior in development and only throw in
-  // production where this genuinely indicates misconfiguration (multiple runtimes or
-  // mixed core/pro bundles).
+  // previous load. Reuse that global in development. In production, this indicates
+  // multiple runtimes or mixed core/pro bundles.
   if (currentGlobal !== null && cachedObject === null) {
     if (process.env.NODE_ENV === 'production') {
       throw new Error(`\
