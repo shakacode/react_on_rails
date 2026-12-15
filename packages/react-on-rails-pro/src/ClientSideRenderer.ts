@@ -352,7 +352,7 @@ class ComponentRenderer {
           return;
         }
 
-        const { reactElement, shouldHydrate, renderOptions } = prepareClientRoot.call({
+        const { reactElement, shouldHydrate, renderOptions } = prepareClientRoot({
           name,
           componentObj,
           props,
