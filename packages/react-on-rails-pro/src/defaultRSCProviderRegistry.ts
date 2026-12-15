@@ -15,6 +15,9 @@
 
 import type { ReactElement } from 'react';
 import type { RailsContext } from 'react-on-rails/types';
+import { buildRootErrorCallbackOptionsWithInternalRecoverableErrorReporting } from 'react-on-rails/@internal/rootErrorHandlers';
+import { chainRecoverableErrorHandlers } from './handleRecoverableError.client.ts';
+import type { WrappedRootInput } from './rscPreparation.ts';
 
 type DefaultRSCProviderFactory = ({
   reactElement,
@@ -50,4 +53,35 @@ export const maybeWrapWithDefaultRSCProviderWithStatus = (
     reactElement: defaultRSCProviderFactory({ reactElement, railsContext, domNodeId }),
     wrappedByDefaultRSCProvider: true,
   };
+};
+
+export const prepareWrappedRoot = ({
+  componentName,
+  railsContext,
+  domNodeId,
+  ssrIdentifierPrefix,
+  reactElement,
+  shouldHydrate,
+}: WrappedRootInput) => {
+  const { reactElement: wrapped, wrappedByDefaultRSCProvider } = maybeWrapWithDefaultRSCProviderWithStatus(
+    reactElement,
+    railsContext,
+    domNodeId,
+  );
+  if (!wrappedByDefaultRSCProvider) return undefined;
+
+  const callbacks = buildRootErrorCallbackOptionsWithInternalRecoverableErrorReporting(
+    { componentName, domNodeId: domNodeId || undefined },
+    shouldHydrate,
+  );
+  // Only wrapped hydration filters deliberate ssr=false bailouts and reports
+  // recoverable errors internally before the user's callback.
+  const renderOptions = shouldHydrate
+    ? {
+        ...callbacks,
+        ...(ssrIdentifierPrefix ? { identifierPrefix: ssrIdentifierPrefix } : {}),
+        onRecoverableError: chainRecoverableErrorHandlers(callbacks.onRecoverableError),
+      }
+    : { ...callbacks, identifierPrefix: domNodeId };
+  return { reactElement: wrapped, renderOptions };
 };

@@ -16,17 +16,11 @@
 import type { ReactElement } from 'react';
 import type { CreateParams, RailsContext } from 'react-on-rails/types';
 import { supportsHydrate } from 'react-on-rails/reactApis';
-import type reactHydrateOrRender from 'react-on-rails/reactHydrateOrRender';
 import createReactOutput from 'react-on-rails/createReactOutput';
 import hasServerRenderedContent from 'react-on-rails/@internal/hasServerRenderedContent';
 import { isServerRenderHash } from 'react-on-rails/isServerRenderResult';
-import {
-  buildRootErrorCallbackOptions,
-  buildRootErrorCallbackOptionsWithInternalRecoverableErrorReporting,
-} from 'react-on-rails/@internal/rootErrorHandlers';
-import { maybeWrapWithDefaultRSCProviderWithStatus } from './defaultRSCProviderRegistry.ts';
-import { chainRecoverableErrorHandlers } from './handleRecoverableError.client.ts';
-import prepareRSCHydrationRoot, { shouldPrepareRSCHydrationRoot } from './rscHydrationDom.ts';
+import { buildRootErrorCallbackOptions } from 'react-on-rails/@internal/rootErrorHandlers';
+import { rscPreparation } from './rscPreparation.ts';
 
 type RootInput = Pick<CreateParams, 'componentObj' | 'props' | 'trace'> & {
   name: string;
@@ -38,10 +32,7 @@ type RootInput = Pick<CreateParams, 'componentObj' | 'props' | 'trace'> & {
 
 export default function prepareClientRoot(input: RootInput) {
   const { name, componentObj, props, domNode, domNodeId, trace, railsContext, ssrIdentifierPrefix } = input;
-
-  if (shouldPrepareRSCHydrationRoot(railsContext)) {
-    prepareRSCHydrationRoot(domNode);
-  }
+  rscPreparation.prepareDom?.(domNode, railsContext);
 
   // Hydrate if available and was server rendered
   const shouldHydrate = supportsHydrate && hasServerRenderedContent(domNode);
@@ -59,45 +50,26 @@ export default function prepareClientRoot(input: RootInput) {
     throw new Error(`\
 You returned a server side type of react-router error: ${JSON.stringify(reactElementOrRouterResult)}
 You should return a React.Component always for the client side entry point.`);
-  } else {
-    const { reactElement, wrappedByDefaultRSCProvider } = maybeWrapWithDefaultRSCProviderWithStatus(
-      reactElementOrRouterResult as ReactElement,
-      railsContext,
-      domNodeId,
-    );
-    // User-registered root error callbacks (rootErrorHandlers), wrapped with this mount's
-    // component name and dom id. Applied to every root; on the RSC-wrapped hydrate path the
-    // user onRecoverableError is CHAINED after Pro's internal recoverable-error handler so
-    // both run. The dedicated helper keeps the internal default-reporting invariant in one
-    // named place instead of relying on each Pro call site to remember a low-level flag.
-    const buildErrorCallbackOptions =
-      wrappedByDefaultRSCProvider && shouldHydrate
-        ? buildRootErrorCallbackOptionsWithInternalRecoverableErrorReporting
-        : buildRootErrorCallbackOptions;
-    const userErrorCallbackOptions = buildErrorCallbackOptions(
-      { componentName: name || undefined, domNodeId: domNodeId || undefined },
-      shouldHydrate,
-    );
-    let renderOptions: Parameters<typeof reactHydrateOrRender>[3] = {
-      ...userErrorCallbackOptions,
-      ...(shouldHydrate && ssrIdentifierPrefix ? { identifierPrefix: ssrIdentifierPrefix } : {}),
-    };
-    if (wrappedByDefaultRSCProvider) {
-      const { onRecoverableError: userOnRecoverableError, ...rootErrorCallbackOptions } =
-        userErrorCallbackOptions;
-      const identifierPrefix = shouldHydrate ? ssrIdentifierPrefix : domNodeId;
-      renderOptions = shouldHydrate
-        ? {
-            ...rootErrorCallbackOptions,
-            ...(identifierPrefix ? { identifierPrefix } : {}),
-            onRecoverableError: chainRecoverableErrorHandlers(userOnRecoverableError),
-          }
-        : {
-            ...rootErrorCallbackOptions,
-            ...(userOnRecoverableError ? { onRecoverableError: userOnRecoverableError } : {}),
-            identifierPrefix,
-          };
-    }
-    return { reactElement, shouldHydrate, renderOptions };
   }
+
+  const reactElement = reactElementOrRouterResult as ReactElement;
+  const componentName = name || undefined;
+  const wrapped = rscPreparation.prepareWrappedRoot?.({
+    reactElement,
+    railsContext,
+    domNodeId,
+    componentName,
+    ssrIdentifierPrefix,
+    shouldHydrate,
+  });
+  if (wrapped) return { ...wrapped, shouldHydrate };
+
+  return {
+    reactElement,
+    shouldHydrate,
+    renderOptions: {
+      ...buildRootErrorCallbackOptions({ componentName, domNodeId: domNodeId || undefined }, shouldHydrate),
+      ...(shouldHydrate && ssrIdentifierPrefix ? { identifierPrefix: ssrIdentifierPrefix } : {}),
+    },
+  };
 }
