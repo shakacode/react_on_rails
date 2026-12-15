@@ -16,8 +16,6 @@
 import type { ReactElement } from 'react';
 import type { RailsContext } from 'react-on-rails/types';
 import type { ReactHydrateOptions } from 'react-on-rails/reactApis';
-import { prepareWrappedRoot } from './defaultRSCProviderRegistry.ts';
-import prepareRSCHydrationRoot, { shouldPrepareRSCHydrationRoot } from './rscHydrationDom.ts';
 
 export type WrappedRootInput = {
   domNodeId: string;
@@ -30,12 +28,9 @@ export type WrappedRootInput = {
 
 type PreparedRender = { reactElement: ReactElement; renderOptions: ReactHydrateOptions };
 
+// Only browser RSC entries supply these functions. A custom provider needs DOM
+// preparation too, but only the default provider opts into automatic wrapping.
 export const rscPreparation: {
   prepareDom?: (node: Element, railsContext: RailsContext) => void;
   prepareWrappedRoot?: (input: WrappedRootInput) => PreparedRender | undefined;
-} = {
-  prepareDom(node, railsContext) {
-    if (shouldPrepareRSCHydrationRoot(railsContext)) prepareRSCHydrationRoot(node);
-  },
-  prepareWrappedRoot,
-};
+} = {};

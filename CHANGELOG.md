@@ -26,6 +26,10 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 #### Improved
 
+- **[Pro]** Apps that import only `react-on-rails-pro/client` ship less JavaScript. The browser loads React Server
+  Components hydration and error handling code only when the app imports an RSC entry point.
+  [PR 5396](https://github.com/shakacode/react_on_rails/pull/5396) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
 - **Production builds of React on Rails and React on Rails Pro ship less JavaScript.**
   They omit the extra hydration and owner stack logs and keep startup errors to one line.
   Applications still receive their registered error callbacks.

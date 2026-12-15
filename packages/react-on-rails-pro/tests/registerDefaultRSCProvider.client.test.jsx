@@ -34,6 +34,39 @@ describe('registerDefaultRSCProvider/client hydration parity', () => {
     document.head.innerHTML = '';
   });
 
+  it('prepares a streamed root when the client starts before the RSC pack', async () => {
+    const ReactOnRails = require('../src/ReactOnRails.client.ts').default;
+    const { act } = require('@testing-library/react/pure');
+    const onRecoverableError = jest.fn();
+    ReactOnRails.setOptions({ rootErrorHandlers: { onRecoverableError } });
+    document.body.innerHTML = `
+      <script id="js-react-on-rails-context" type="application/json">{"rorPro":true,"rscPayloadGenerationUrlPath":"/rsc_payload"}</script>
+      <div id="cart"><script data-react-on-rails-rsc-payload="true"></script><!--$--><span>Cart</span><!--/$--></div>
+      <script type="application/json" class="js-react-on-rails-component" data-component-name="Cart" data-dom-id="cart">{}</script>`;
+    const original = document.querySelector('#cart span');
+
+    // A store pack may have started the page sweep while the component pack was still loading.
+    const rendering = ReactOnRails.reactOnRailsPageLoaded();
+    require('../src/registerDefaultRSCProvider.client.tsx');
+    const { useRSC } = require('../src/RSCProvider.tsx');
+    function Cart() {
+      useRSC();
+      return <span>Cart</span>;
+    }
+
+    try {
+      await act(async () => {
+        ReactOnRails.register({ Cart });
+        await rendering;
+      });
+      expect(document.querySelector('#cart script')).toBeNull();
+      expect(document.querySelector('#cart span')).toBe(original);
+      expect(onRecoverableError).not.toHaveBeenCalled();
+    } finally {
+      act(() => require('../src/ClientSideRenderer.ts').unmountAll());
+    }
+  });
+
   it('wraps default-provider roots in Suspense to match server-streamed markup', () => {
     const { maybeWrapWithDefaultRSCProviderWithStatus } = require('../src/defaultRSCProviderRegistry.ts');
     require('../src/registerDefaultRSCProvider.client.tsx');

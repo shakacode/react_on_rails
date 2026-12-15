@@ -17,7 +17,7 @@ import type { ReactElement } from 'react';
 import type { RailsContext } from 'react-on-rails/types';
 import { buildRootErrorCallbackOptionsWithInternalRecoverableErrorReporting } from 'react-on-rails/@internal/rootErrorHandlers';
 import { chainRecoverableErrorHandlers } from './handleRecoverableError.client.ts';
-import type { WrappedRootInput } from './rscPreparation.ts';
+import { rscPreparation, type WrappedRootInput } from './rscPreparation.ts';
 
 type DefaultRSCProviderFactory = ({
   reactElement,
@@ -55,7 +55,7 @@ export const maybeWrapWithDefaultRSCProviderWithStatus = (
   };
 };
 
-export const prepareWrappedRoot = ({
+const prepareWrappedRoot = ({
   componentName,
   railsContext,
   domNodeId,
@@ -92,3 +92,7 @@ export const prepareWrappedRoot = ({
       };
   return { reactElement: wrapped, renderOptions };
 };
+
+if (typeof window !== 'undefined') {
+  rscPreparation.prepareWrappedRoot = prepareWrappedRoot;
+}
