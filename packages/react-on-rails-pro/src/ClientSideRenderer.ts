@@ -284,7 +284,11 @@ class ComponentRenderer {
         if (this.state === 'unmounted') return Promise.resolve();
         return this.render(el, railsContext);
       })
-      .catch(resolvePageUnloadRegistryCancellation);
+      .catch((error: unknown) => {
+        // A renderer dropped by a Turbo 8 page morph keeps its wait, which may time out later.
+        if (this.state === 'unmounted') return;
+        resolvePageUnloadRegistryCancellation(error);
+      });
   }
 
   hasStartedRendering(): boolean {
@@ -500,6 +504,8 @@ class StoreRenderer {
       StoreRegistry.setStore(name, store);
       this.state = 'hydrated';
     } catch (error: unknown) {
+      // A renderer dropped by a Turbo 8 page morph keeps its wait, which may time out later.
+      if (this.state === 'unmounted') return;
       resolvePageUnloadRegistryCancellation(error);
     }
   }
