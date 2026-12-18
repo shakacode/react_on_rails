@@ -20,14 +20,14 @@
  * tests only that version. @tanstack/react-router 1.170.19 changed the private router internals
  * the TanStack Router helper depends on (server load result, not-found flag, route lookup, match
  * stores), so the helper keeps one code path for each side of that change. This lane reruns the
- * TanStack Router suites against real, isolated installs of older routers:
+ * TanStack Router suites against real, isolated installs of these routers:
  *   - 1.139.0  — the oldest supported version;
  *   - 1.163.3  — a version that still normalizes "@" in query strings;
  *   - 1.170.18 — the last version before the 1.170.19 internals change;
  *   - 1.170.19 — the first version after it.
- * Each lane passes its version to jest as JEST_TANSTACK_ROUTER_VERSION, and
- * tests/tanstackRouterRealHydration.test.ts checks that the router it loaded matches that side
- * of the change, so a lane cannot silently test the workspace router instead.
+ * Each lane passes its install and version to jest (JEST_TANSTACK_MODULES and
+ * JEST_TANSTACK_ROUTER_VERSION). tests/tanstackRouterRealHydration.test.ts checks that jest loaded
+ * that exact router from that install, so a lane cannot silently test the workspace router.
  *
  * Pins are exact; override with TANSTACK_ROUTER_GUARD_VERSIONS (comma-separated). An override
  * that names no versions fails the lane rather than passing vacuously, and each version must
@@ -73,10 +73,14 @@ const TANSTACK_SUITES = [
 // The lane installs and runs third-party code without a lockfile, so keep secrets such as the Pro
 // license out of its environment.
 const SECRET_NAME = /SECRET|TOKEN|KEY|PASSWORD|CREDENTIAL|CERT|PASSPHRASE|PEM|PRIVATE|DSN|LICENSE/i;
+// Certificate file paths hold no secret, and pnpm needs them behind a TLS-inspecting proxy.
+const CERTIFICATE_PATHS = new Set(['NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR']);
 // NODE_CONDITIONS would make jest.config.js use its React Server Components mapping, which does
 // not swap the router.
 const environmentWithoutSecrets = Object.fromEntries(
-  Object.entries(process.env).filter(([name]) => !SECRET_NAME.test(name) && name !== 'NODE_CONDITIONS'),
+  Object.entries(process.env).filter(
+    ([name]) => (CERTIFICATE_PATHS.has(name) || !SECRET_NAME.test(name)) && name !== 'NODE_CONDITIONS',
+  ),
 );
 
 const scriptPath = fileURLToPath(import.meta.url);
@@ -93,7 +97,8 @@ const installedPackageVersion = (installedModules, name) => {
 };
 
 // A hoisted node_modules, so the router's own dependencies (router-core, store) sit beside it.
-// A cached install is reused only when its manifest and installed version match exactly.
+// A cached install is reused only when it finished, and its manifest and installed version match
+// exactly.
 const installIsolatedRouter = (installRoot, version) => {
   const installedModules = path.join(installRoot, 'node_modules');
   const consumerManifest = path.join(installRoot, 'package.json');
@@ -103,7 +108,9 @@ const installIsolatedRouter = (installRoot, version) => {
     private: true,
     dependencies: { '@tanstack/react-router': version },
   });
+  const completedMarker = path.join(installRoot, '.install-complete');
   const upToDate =
+    existsSync(completedMarker) &&
     existsSync(consumerManifest) &&
     readFileSync(consumerManifest, 'utf8') === expected &&
     installedPackageVersion(installedModules, 'react-router') === version;
@@ -117,6 +124,7 @@ const installIsolatedRouter = (installRoot, version) => {
       env: { ...environmentWithoutSecrets, CI: 'true' },
       stdio: 'inherit',
     });
+    writeFileSync(completedMarker, '');
   }
   return installedModules;
 };
