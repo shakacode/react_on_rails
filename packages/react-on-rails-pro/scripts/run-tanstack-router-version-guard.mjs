@@ -23,7 +23,11 @@
  * TanStack Router suites against real, isolated installs of older routers:
  *   - 1.139.0  — the oldest supported version;
  *   - 1.163.3  — a version that still normalizes "@" in query strings;
- *   - 1.170.18 — the last version before the 1.170.19 internals change.
+ *   - 1.170.18 — the last version before the 1.170.19 internals change;
+ *   - 1.170.19 — the first version after it.
+ * Each lane passes its version to jest as JEST_TANSTACK_ROUTER_VERSION, and
+ * tests/tanstackRouterRealHydration.test.ts checks that the router it loaded matches that side
+ * of the change, so a lane cannot silently test the workspace router instead.
  *
  * Pins are exact; override with TANSTACK_ROUTER_GUARD_VERSIONS (comma-separated). An override
  * that names no versions fails the lane rather than passing vacuously, and each version must
@@ -35,7 +39,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const GUARD_VERSIONS = (process.env.TANSTACK_ROUTER_GUARD_VERSIONS || '1.139.0,1.163.3,1.170.18')
+const GUARD_VERSIONS = (process.env.TANSTACK_ROUTER_GUARD_VERSIONS || '1.139.0,1.163.3,1.170.18,1.170.19')
   .split(',')
   .map((version) => version.trim())
   .filter(Boolean);
@@ -69,15 +73,17 @@ const TANSTACK_SUITES = [
 // The lane installs and runs third-party code without a lockfile, so keep secrets such as the Pro
 // license out of its environment.
 const SECRET_NAME = /SECRET|TOKEN|KEY|PASSWORD|CREDENTIAL|CERT|PASSPHRASE|PEM|PRIVATE|DSN|LICENSE/i;
+// NODE_CONDITIONS would make jest.config.js use its React Server Components mapping, which does
+// not swap the router.
 const environmentWithoutSecrets = Object.fromEntries(
-  Object.entries(process.env).filter(([name]) => !SECRET_NAME.test(name)),
+  Object.entries(process.env).filter(([name]) => !SECRET_NAME.test(name) && name !== 'NODE_CONDITIONS'),
 );
 
 const scriptPath = fileURLToPath(import.meta.url);
 const packageRoot = path.resolve(path.dirname(scriptPath), '..');
 
-const installedRouterVersion = (installedModules) => {
-  const manifest = path.join(installedModules, '@tanstack', 'react-router', 'package.json');
+const installedPackageVersion = (installedModules, name) => {
+  const manifest = path.join(installedModules, '@tanstack', name, 'package.json');
   if (!existsSync(manifest)) return null;
   try {
     return JSON.parse(readFileSync(manifest, 'utf8')).version;
@@ -100,7 +106,7 @@ const installIsolatedRouter = (installRoot, version) => {
   const upToDate =
     existsSync(consumerManifest) &&
     readFileSync(consumerManifest, 'utf8') === expected &&
-    installedRouterVersion(installedModules) === version;
+    installedPackageVersion(installedModules, 'react-router') === version;
   if (!upToDate) {
     rmSync(installRoot, { recursive: true, force: true });
     mkdirSync(installRoot, { recursive: true });
@@ -121,7 +127,7 @@ for (const version of GUARD_VERSIONS) {
   console.log(`[tanstack-router-guard] Ensuring @tanstack/react-router@${version} in ${installRoot}`);
   const installedModules = installIsolatedRouter(installRoot, version);
 
-  const routerVersion = installedRouterVersion(installedModules);
+  const routerVersion = installedPackageVersion(installedModules, 'react-router');
   if (routerVersion !== version) {
     console.error(
       `[tanstack-router-guard] Expected @tanstack/react-router ${version} in ${installedModules}, ` +
@@ -131,12 +137,17 @@ for (const version of GUARD_VERSIONS) {
   }
 
   console.log(
-    `[tanstack-router-guard] Running the TanStack Router suites against @tanstack/react-router@${version}`,
+    `[tanstack-router-guard] Running the TanStack Router suites against @tanstack/react-router@${version} ` +
+      `(@tanstack/router-core@${installedPackageVersion(installedModules, 'router-core')})`,
   );
   const jest = spawnSync('pnpm', ['exec', 'jest', ...TANSTACK_SUITES, '--runInBand'], {
     cwd: packageRoot,
     stdio: 'inherit',
-    env: { ...environmentWithoutSecrets, JEST_TANSTACK_MODULES: installedModules },
+    env: {
+      ...environmentWithoutSecrets,
+      JEST_TANSTACK_MODULES: installedModules,
+      JEST_TANSTACK_ROUTER_VERSION: version,
+    },
   });
   if (jest.error) throw jest.error;
   if ((jest.status ?? 1) !== 0) {
