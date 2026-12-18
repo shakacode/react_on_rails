@@ -20,7 +20,7 @@ import { isRendererTeardownResult } from './rendererTeardown.ts';
 import { buildRootErrorCallbackOptions } from './rootErrorHandlers.ts';
 import { convertToError } from './errorUtils.ts';
 import { isThenable } from './isThenable.ts';
-import { componentSpecSignature, componentSpecSignatureWithin } from './turbolinksUtils.ts';
+import { componentSpecText, componentSpecTextWithin, sameComponentSpec } from './turbolinksUtils.ts';
 
 const REACT_ON_RAILS_STORE_ATTRIBUTE = 'data-js-react-on-rails-store';
 // Emitted by generate_component_script in lib/react_on_rails/pro_helper.rb
@@ -474,7 +474,7 @@ function renderElement(el: Element, railsContext: RailsContext): void {
         renderedRoots.delete(domNodeId);
       }
 
-      renderedSpecs.set(domNode, componentSpecSignature(el));
+      renderedSpecs.set(domNode, componentSpecText(el));
       const componentObj = ComponentRegistry.get(name);
       const delegation = delegateToRenderer(componentObj, props, railsContext, domNodeId, trace);
       if (delegation.delegated) {
@@ -704,6 +704,14 @@ export function unmountDetachedComponents(domNodeIds: string[]): void {
 }
 
 /**
+ * Unmount every mounted component whose DOM node is no longer in the document, such as the components a
+ * Turbo 8 page morph removed.
+ */
+export function unmountAllDetachedComponents(): void {
+  unmountDetachedComponents(Array.from(renderedRoots.keys()));
+}
+
+/**
  * Called when a Turbo 8 morph is about to morph `container` into `newContainer`. Returns true when
  * `container` holds a mounted component and the new page renders the same component with the same
  * props there: the component stays mounted and the morph must leave its container alone, since
@@ -716,8 +724,8 @@ export function keepMountedComponentThroughMorph(container: Element, newContaine
   const entry = domNodeId ? renderedRoots.get(domNodeId) : undefined;
   if (!entry || entry.domNode !== container) return false;
 
-  const newSpec = componentSpecSignatureWithin(newContainer.getRootNode(), domNodeId);
-  if (newSpec !== null && newSpec === renderedSpecs.get(container)) return true;
+  const newSpec = componentSpecTextWithin(newContainer.getRootNode(), domNodeId);
+  if (sameComponentSpec(newSpec, renderedSpecs.get(container))) return true;
 
   try {
     teardownEntry(entry, domNodeId);

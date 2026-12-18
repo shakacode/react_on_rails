@@ -81,31 +81,44 @@ function canonicalJson(value: unknown): string {
 }
 
 /**
- * Identifies what a component spec (the `.js-react-on-rails-component` script the view helper emits) renders:
- * the component name and its props. A Turbo morph keeps a mounted component only when this is unchanged.
- * Props compare by value, so JSON that differs only in whitespace or key order counts as the same.
+ * What a component spec (the `.js-react-on-rails-component` script the view helper emits) renders: the
+ * component name and its props, as text. Compare two with `sameComponentSpec`.
  */
-export function componentSpecSignature(spec: Element): string {
-  const propsText = spec.textContent ?? '';
-  let props = propsText;
+export function componentSpecText(spec: Element): string {
+  return `${spec.getAttribute('data-component-name') ?? ''}\n${spec.textContent ?? ''}`;
+}
+
+function canonicalSpecText(specText: string): string {
+  const separator = specText.indexOf('\n');
+  const props = specText.slice(separator + 1);
   try {
-    props = canonicalJson(JSON.parse(propsText));
+    return `${specText.slice(0, separator)}\n${canonicalJson(JSON.parse(props))}`;
   } catch {
     // Not valid JSON: compare the text as is.
+    return specText;
   }
-  return `${spec.getAttribute('data-component-name') ?? ''}\n${props}`;
 }
 
 /**
- * The signature of the spec for `domNodeId` inside `root`, such as the detached page or frame a Turbo morph
+ * True when two spec texts render the same component with the same props. A Turbo morph keeps a mounted
+ * component only then. Props compare by value, so JSON that differs only in whitespace or key order counts
+ * as the same. The props are parsed only when the texts differ, which is rare for a kept component.
+ */
+export function sameComponentSpec(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (a == null || b == null) return false;
+  return a === b || canonicalSpecText(a) === canonicalSpecText(b);
+}
+
+/**
+ * The text of the spec for `domNodeId` inside `root`, such as the detached page or frame a Turbo morph
  * is applying; null when `root` has none.
  */
-export function componentSpecSignatureWithin(root: Node, domNodeId: string): string | null {
+export function componentSpecTextWithin(root: Node, domNodeId: string): string | null {
   if (!(root instanceof Element || root instanceof Document || root instanceof DocumentFragment)) return null;
   // Compare attribute values directly so valid DOM ids do not need CSS-selector escaping.
   const specs = root.querySelectorAll('.js-react-on-rails-component');
   for (let index = 0; index < specs.length; index += 1) {
-    if (specs[index].getAttribute('data-dom-id') === domNodeId) return componentSpecSignature(specs[index]);
+    if (specs[index].getAttribute('data-dom-id') === domNodeId) return componentSpecText(specs[index]);
   }
   return null;
 }
