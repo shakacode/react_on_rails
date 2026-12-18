@@ -123,6 +123,8 @@ export default class CallbackRegistry<T> {
 
   resetTimeout(): void {
     this.timedout = false;
+    // The earlier load's timer must not expire during the morph; the next page load starts a new one.
+    this.clearPendingTimeout();
   }
 
   set(name: string, item: T): void {

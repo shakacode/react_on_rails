@@ -229,6 +229,34 @@ describe('proClientStartup Turbo Frame listeners', () => {
     expect(teardowns.get('removed')).toHaveBeenCalledTimes(1);
   });
 
+  it('does not keep a component that failed to render through a page morph, so the sweep retries it', async () => {
+    let failNextRender = true;
+    ComponentRegistry.register({
+      FlakyComponent: ((_props, _railsContext, domNodeId) => {
+        if (failNextRender) {
+          failNextRender = false;
+          throw new Error('first render fails');
+        }
+        const teardown = jest.fn();
+        if (domNodeId) teardowns.set(domNodeId, teardown);
+        return { teardown };
+      }) as RendererFunction,
+    });
+    const flakySpec = appendComponentDom(document.body, 'flaky');
+    flakySpec.setAttribute('data-component-name', 'FlakyComponent');
+    await expect(renderOrHydrateComponent(flakySpec)).rejects.toThrow();
+    const newPage = document.createElement('body');
+    appendComponentDom(newPage, 'flaky').setAttribute('data-component-name', 'FlakyComponent');
+
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
+    const flaky = document.getElementById('flaky') as Element;
+    expect(dispatchBeforeMorphElement(flaky, newPage.querySelector('[id="flaky"]') as Element)).toBe(true);
+    dispatchPageEvent('turbo:morph');
+
+    await renderOrHydrateComponent(flakySpec);
+    expect(teardowns.has('flaky')).toBe(true);
+  });
+
   it('ignores morph events when turbo is not enabled', async () => {
     await renderOrHydrateComponent(appendComponentDom(document.body, 'kept'));
     const newPage = document.createElement('body');

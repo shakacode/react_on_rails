@@ -148,4 +148,32 @@ describe('CallbackRegistry', () => {
     registry.set('AddedByMorph', 'added-by-morph');
     await expect(morphWait).resolves.toBe('added-by-morph');
   });
+
+  it('stops the running timeout on resetRegistryTimeouts, so it cannot expire during a page morph', async () => {
+    jest.useFakeTimers();
+    const railsContext = document.createElement('div');
+    railsContext.id = 'js-react-on-rails-context';
+    railsContext.textContent = JSON.stringify({
+      componentRegistryTimeout: 5,
+      serverSide: false,
+      rorPro: true,
+    });
+    document.body.appendChild(railsContext);
+    const { resetRegistryTimeouts } =
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+      require('../src/CallbackRegistry.ts') as typeof import('../src/CallbackRegistry.ts');
+    const registry = new CallbackRegistry<string>('component');
+    registry.getOrWaitForItem('Registered').catch(() => {});
+    registry.set('Registered', 'registered');
+    mockPageLoadedCallbacks.forEach((callback) => {
+      void callback();
+    });
+
+    // The morph starts before the timeout expires, and the app pauses the render past it.
+    resetRegistryTimeouts();
+    jest.advanceTimersByTime(10);
+    const morphWait = registry.getOrWaitForItem('AddedByMorph');
+    registry.set('AddedByMorph', 'added-by-morph');
+    await expect(morphWait).resolves.toBe('added-by-morph');
+  });
 });
