@@ -30,8 +30,8 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   Sentry SDK 11, so installing it no longer produces peer dependency conflicts. Messages, errors, and tracing spans
   are reported as before. Sentry SDK 11 reports Fastify route errors through its default `fastifyIntegration`, so
   `init({ fastify: true })` is optional there. Sentry SDK 11 requires Node.js 20.19.0+, 22.12.0+, or 23.2.0+.
-  Apps that also use the renderer's OpenTelemetry integration with Fastify instrumentation must remove Sentry's
-  `Fastify` integration, or the renderer fails at startup. The docs show how.
+  **Action required for upgraders:** apps that also use the renderer's OpenTelemetry integration with Fastify
+  instrumentation must remove Sentry's `Fastify` integration, or the renderer fails at startup. The docs show how.
   Fixes [Issue 5129](https://github.com/shakacode/react_on_rails/issues/5129).
   [PR PENDING](https://github.com/shakacode/react_on_rails/pull/PENDING) by [justin808](https://github.com/justin808).
 
