@@ -14,9 +14,13 @@
  */
 
 /* eslint-disable @typescript-eslint/no-deprecated */
-import { captureException, captureMessage, startTransaction } from '@sentry/node';
+import * as Sentry from '@sentry/node';
+// Type-only: our `@sentry/node` devDependency is the newest major, which no longer has `startTransaction`.
+import type * as SentryV7 from 'sentry-node-v7';
 import { CaptureContext, TransactionContext } from '@sentry/types';
 import { addErrorNotifier, addMessageNotifier, message, setupTracing } from './api.js';
+
+const { captureException, captureMessage, startTransaction } = Sentry as unknown as typeof SentryV7;
 
 declare module '../shared/tracing.js' {
   interface TracingContext {

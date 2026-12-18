@@ -145,6 +145,8 @@ const config: KnipConfig = {
         '@opentelemetry/sdk-trace-node',
         '@opentelemetry/semantic-conventions',
         '@sentry/*',
+        // Older Sentry majors under test, loaded through jest.requireActual
+        'sentry-node-v10',
         // Jest reporter used in CI
         'jest-junit',
       ],
