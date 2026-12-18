@@ -18,10 +18,6 @@
   "directories": {
     "doc": "docs"
   },
-  "// for devDependencies": [
-    "Using Sentry version over 7 here will break sentry6 integration type-check and tests.",
-    "If you need it later, you'll have to do some tricks to depend on two separate versions of @sentry/node."
-  ],
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.17.3",
     "@babel/core": "^7.29.6",
@@ -149,8 +145,6 @@
       "react_on_rails_pro_dummy>react-dom": "19.3.1",
       "react_on_rails_pro_dummy>react-on-rails-rsc": "19.3.2",
       "react_on_rails_pro_dummy>react-server-dom-webpack": "19.3.1",
-      "sentry-testkit>body-parser": "npm:empty-npm-package@1.0.0",
-      "sentry-testkit>express": "npm:empty-npm-package@1.0.0",
       "lodash@>=4.0.0 <=4.17.22": ">=4.17.23 <5",
       "qs@>=6.7.0 <=6.14.1": ">=6.14.2 <7",
       "bn.js@>=5.0.0 <5.2.3": ">=5.2.3 <6",
