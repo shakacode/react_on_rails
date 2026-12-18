@@ -19,12 +19,15 @@
 
 // Server render, then browser hydration, both through the real TanStack Router RouterProvider.
 // These are the outcomes whose router internals changed in @tanstack/react-router 1.170.19.
-// scripts/run-tanstack-router-version-guard.mjs reruns this file on routers older than 1.170.19.
+// scripts/run-tanstack-router-version-guard.mjs reruns this file on other router versions, on both
+// sides of that change.
 //
 // Why the "development" export condition: `@tanstack/router-core/isServer` then exports `undefined`,
 // so each router follows its own `isServer` option. One jsdom test can then run a real server-side
 // load (`isServer: true`) and a real browser hydration (`isServer: false`).
 
+import { readFileSync } from 'fs';
+import * as path from 'path';
 import * as React from 'react';
 import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
@@ -296,10 +299,19 @@ describe('tanstack-router: server render and hydration through the real RouterPr
     window.history.replaceState(null, '', '/');
   });
 
-  // scripts/run-tanstack-router-version-guard.mjs sets JEST_TANSTACK_ROUTER_VERSION. The workspace
-  // install (no variable) is 1.170.19 or later.
-  it('loads the router side of the 1.170.19 internals change that this run targets', () => {
+  // scripts/run-tanstack-router-version-guard.mjs sets JEST_TANSTACK_MODULES and
+  // JEST_TANSTACK_ROUTER_VERSION. The workspace install (no variables) is 1.170.19 or later.
+  it('loads the router version that this run targets', () => {
     const lane = process.env.JEST_TANSTACK_ROUTER_VERSION;
+    const isolatedModules = process.env.JEST_TANSTACK_MODULES;
+    if (lane && isolatedModules) {
+      const routerDir = path.join(isolatedModules, '@tanstack', 'react-router');
+      expect(require.resolve('@tanstack/react-router').startsWith(`${routerDir}${path.sep}`)).toBe(true);
+      const manifest = JSON.parse(readFileSync(path.join(routerDir, 'package.json'), 'utf8')) as {
+        version: string;
+      };
+      expect(manifest.version).toBe(lane);
+    }
     const [major, minor, patch] = (lane ?? '1.170.19').split('.').map(Number);
     const beforeChange = major === 1 && (minor < 170 || (minor === 170 && patch < 19));
     const router = buildRouter(false, () => ({ n: 1 })) as TanStackRouter & { looseRoutesById?: unknown };
