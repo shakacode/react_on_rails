@@ -310,6 +310,22 @@ describe('proClientStartup Turbo Frame listeners', () => {
     expect(StoreRegistry.getStore('RetriedStore', false)).toEqual({ name: 'retried store' });
   });
 
+  it('lets a renderer a page morph dropped end quietly when its wait fails later', async () => {
+    const waitingSpec = appendComponentDom(document.body, 'dropped');
+    waitingSpec.setAttribute('data-store-dependencies', '["NeverHydrated"]');
+    const droppedRender = renderOrHydrateComponent(waitingSpec);
+    dispatchPageEvent('turbo:before-render', {
+      renderMethod: 'morph',
+      newBody: document.createElement('body'),
+    });
+    (document.getElementById('dropped') as Element).remove();
+    dispatchPageEvent('turbo:morph');
+
+    // The wait the dropped renderer still holds fails, as a registry timeout would fail it.
+    StoreRegistry.clearHydratedStores();
+    await expect(droppedRender).resolves.toBeUndefined();
+  });
+
   it('ignores morph events when turbo is not enabled', async () => {
     await renderOrHydrateComponent(appendComponentDom(document.body, 'kept'));
     const newPage = document.createElement('body');
