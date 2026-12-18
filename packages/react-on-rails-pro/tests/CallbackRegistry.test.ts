@@ -117,90 +117,63 @@ describe('CallbackRegistry', () => {
   });
 
   // Issue #5232: a Turbo 8 page morph loads the page again without unloading it.
-  it('lets a timed-out registry wait again after resetRegistryTimeouts, without a page unload', async () => {
-    jest.useFakeTimers();
-    const railsContext = document.createElement('div');
-    railsContext.id = 'js-react-on-rails-context';
-    railsContext.textContent = JSON.stringify({
-      componentRegistryTimeout: 5,
-      serverSide: false,
-      rorPro: true,
-    });
-    document.body.appendChild(railsContext);
-    const { resetRegistryTimeouts } =
+  describe('resetRegistriesForPageMorph', () => {
+    let resetRegistriesForPageMorph: () => void;
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      const railsContext = document.createElement('div');
+      railsContext.id = 'js-react-on-rails-context';
+      railsContext.textContent = JSON.stringify({
+        componentRegistryTimeout: 5,
+        serverSide: false,
+        rorPro: true,
+      });
+      document.body.appendChild(railsContext);
       // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-      require('../src/CallbackRegistry.ts') as typeof import('../src/CallbackRegistry.ts');
-    const registry = new CallbackRegistry<string>('component');
-
-    const firstWait = registry.getOrWaitForItem('MissingBeforeMorph');
-    mockPageLoadedCallbacks.forEach((callback) => {
-      void callback();
-    });
-    jest.advanceTimersByTime(5);
-    await expect(firstWait).rejects.toThrow(
-      /Could not find component registered with name MissingBeforeMorph/,
-    );
-    // Still timed out: a later wait fails at once.
-    await expect(registry.getOrWaitForItem('AddedByMorph')).rejects.toThrow(/AddedByMorph/);
-
-    resetRegistryTimeouts();
-    const morphWait = registry.getOrWaitForItem('AddedByMorph');
-    registry.set('AddedByMorph', 'added-by-morph');
-    await expect(morphWait).resolves.toBe('added-by-morph');
-  });
-
-  it('stops the running timeout on resetRegistryTimeouts, so it cannot expire during a page morph', async () => {
-    jest.useFakeTimers();
-    const railsContext = document.createElement('div');
-    railsContext.id = 'js-react-on-rails-context';
-    railsContext.textContent = JSON.stringify({
-      componentRegistryTimeout: 5,
-      serverSide: false,
-      rorPro: true,
-    });
-    document.body.appendChild(railsContext);
-    const { resetRegistryTimeouts } =
-      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-      require('../src/CallbackRegistry.ts') as typeof import('../src/CallbackRegistry.ts');
-    const registry = new CallbackRegistry<string>('component');
-    registry.getOrWaitForItem('Registered').catch(() => {});
-    registry.set('Registered', 'registered');
-    mockPageLoadedCallbacks.forEach((callback) => {
-      void callback();
+      ({ resetRegistriesForPageMorph } =
+        require('../src/CallbackRegistry.ts') as typeof import('../src/CallbackRegistry.ts'));
     });
 
-    // The morph starts before the timeout expires, and the app pauses the render past it.
-    resetRegistryTimeouts();
-    jest.advanceTimersByTime(10);
-    const morphWait = registry.getOrWaitForItem('AddedByMorph');
-    registry.set('AddedByMorph', 'added-by-morph');
-    await expect(morphWait).resolves.toBe('added-by-morph');
-  });
+    const runPageLoaded = () => {
+      mockPageLoadedCallbacks.forEach((callback) => {
+        void callback();
+      });
+    };
 
-  it('gives each page load a new window to register, even when the registry timed out after the last unload', async () => {
-    jest.useFakeTimers();
-    const railsContext = document.createElement('div');
-    railsContext.id = 'js-react-on-rails-context';
-    railsContext.textContent = JSON.stringify({
-      componentRegistryTimeout: 5,
-      serverSide: false,
-      rorPro: true,
-    });
-    document.body.appendChild(railsContext);
-    const registry = new CallbackRegistry<string>('component');
-    const firstWait = registry.getOrWaitForItem('MissingOnFirstLoad');
-    mockPageLoadedCallbacks.forEach((callback) => {
-      void callback();
-    });
-    jest.advanceTimersByTime(5);
-    await expect(firstWait).rejects.toThrow(/MissingOnFirstLoad/);
+    it('lets a timed-out registry wait again', async () => {
+      const registry = new CallbackRegistry<string>('component');
+      const firstWait = registry.getOrWaitForItem('MissingBeforeMorph');
+      runPageLoaded();
+      jest.advanceTimersByTime(5);
+      await expect(firstWait).rejects.toThrow(
+        /Could not find component registered with name MissingBeforeMorph/,
+      );
 
-    // A Turbo 8 page morph loads the page again without unloading it.
-    mockPageLoadedCallbacks.forEach((callback) => {
-      void callback();
+      resetRegistriesForPageMorph();
+      const morphWait = registry.getOrWaitForItem('AddedByMorph');
+      registry.set('AddedByMorph', 'added-by-morph');
+      await expect(morphWait).resolves.toBe('added-by-morph');
     });
-    const morphWait = registry.getOrWaitForItem('AddedByMorph');
-    registry.set('AddedByMorph', 'added-by-morph');
-    await expect(morphWait).resolves.toBe('added-by-morph');
+
+    it('ends pending waits as a page unload does and times nothing out until the next page load', async () => {
+      const registry = new CallbackRegistry<string>('component');
+      const pendingWait = registry.getOrWaitForItem('PendingAtMorph');
+      runPageLoaded();
+
+      resetRegistriesForPageMorph();
+      await expect(pendingWait).rejects.toMatchObject({ name: 'ReactOnRailsProPageUnloadRegistryError' });
+      // The app pauses the morph render past the timeout, while a new wait starts.
+      const pausedWait = registry.getOrWaitForItem('WaitedDuringPause');
+      jest.advanceTimersByTime(10);
+      runPageLoaded();
+      registry.set('WaitedDuringPause', 'waited');
+      await expect(pausedWait).resolves.toBe('waited');
+
+      // The page load that follows the morph times out again.
+      const lateWait = registry.getOrWaitForItem('NeverRegistered');
+      jest.advanceTimersByTime(5);
+      await expect(lateWait).rejects.toThrow(/NeverRegistered/);
+    });
   });
 });

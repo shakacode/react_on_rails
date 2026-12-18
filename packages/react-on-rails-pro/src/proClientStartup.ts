@@ -26,6 +26,7 @@ import {
 } from 'react-on-rails/turbolinksUtils';
 import {
   clearRSCPreloadedPayloadGlobals,
+  dropUnfinishedRenderers,
   renderOrHydrateCompleteComponents,
   hydrateCompleteStores,
   hydrateStoresWithin,
@@ -37,7 +38,7 @@ import {
   unmountDetachedComponents,
 } from './ClientSideRenderer.ts';
 import { reactOnRailsPageLoaded } from './capabilities/proLifecycle.ts';
-import { resetRegistryTimeouts } from './CallbackRegistry.ts';
+import { resetRegistriesForPageMorph } from './CallbackRegistry.ts';
 
 function reactOnRailsPageUnloaded(): void {
   debugTurbolinks('reactOnRailsPageUnloaded [PRO]');
@@ -65,10 +66,7 @@ function turboFrameTarget(event: Event): Element | null {
 
 function onTurboBeforeFrameRender(event: Event): void {
   const frame = turboFrameTarget(event);
-  if (!frame) return;
-  componentIdsBeforeFrameRender.set(frame, mountedComponentIdsWithin(frame));
-  // The frame's new components and stores get their own window to register, as a page load's do.
-  resetRegistryTimeouts();
+  if (frame) componentIdsBeforeFrameRender.set(frame, mountedComponentIdsWithin(frame));
 }
 
 function onTurboFrameRender(event: Event): void {
@@ -113,10 +111,12 @@ function onTurboBeforeRender(event: Event): void {
   if (!turboInstalled()) return;
   pageMorphNewBody = turboMorphRenderNewBody(event);
   if (!pageMorphNewBody) return;
-  // A page unload clears the embedded RSC payloads and lets the registries wait again after a timeout;
-  // a page morph does not unload, so do both here, before the new page's scripts run.
+  // A page morph does not unload the page, so reset here, before the new page's scripts run, what an
+  // unload would: the embedded RSC payloads, the registries' waits and timeouts, and the renderers that
+  // have not finished. Rendered components and hydrated stores stay.
   clearRSCPreloadedPayloadGlobals();
-  resetRegistryTimeouts();
+  resetRegistriesForPageMorph();
+  dropUnfinishedRenderers();
 }
 
 // Unmount the components a page morph removed: on turbo:morph, right after Turbo's own morph, and on a
