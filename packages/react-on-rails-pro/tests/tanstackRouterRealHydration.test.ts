@@ -184,7 +184,12 @@ async function serverRender(pathname: string): Promise<ServerRenderResult> {
   } as unknown as RailsContext)) as ServerRenderResult;
 }
 
-const textOf = (html: string) => html.replace(/<!--.*?-->/g, '').replace(/<[^>]+>/g, '');
+// The text a browser shows for server-rendered markup (comments and tags dropped).
+const textOf = (html: string) => {
+  const element = document.createElement('div');
+  element.innerHTML = html;
+  return element.textContent ?? '';
+};
 
 interface Outcome {
   httpResponse: ServerRenderResult['httpResponse'];
