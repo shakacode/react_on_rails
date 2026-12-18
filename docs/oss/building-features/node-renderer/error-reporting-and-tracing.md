@@ -20,8 +20,13 @@ It should initialize the services according to your requirements and then enable
    require('react-on-rails-pro-node-renderer/integrations/sentry').init();
    ```
 
-   - Use `react-on-rails-pro-node-renderer/integrations/sentry6` instead of `.../sentry` for versions of Sentry SDK older than 7.63.0.
-   - For Sentry SDK v8+ you can use `.init({ fastify: true })` to capture additional Fastify-related information.
+   - The `.../sentry` integration supports Sentry SDK 7.63.0 through 11.x.
+     Use `react-on-rails-pro-node-renderer/integrations/sentry6` instead for versions of Sentry SDK older than 7.63.0.
+   - For Sentry SDK v8 through v10, use `.init({ fastify: true })` to report errors thrown in the renderer's Fastify routes.
+     Sentry SDK v11 reports them through its default `fastifyIntegration`, so `fastify: true` is optional there and changes nothing.
+   - Sentry SDK v11 requires Node.js 20.19.0+, 22.12.0+, or 23.2.0+, so Node.js 22.0–22.11 and 23.0–23.1 cannot use it.
+     It also no longer supports initializing through `node --require`. Calling `Sentry.init` in your configuration script still works.
+     If you keep a separate `instrument.js` file, load it with `node --import`.
 
 ### Sentry Tracing
 
@@ -31,7 +36,7 @@ To enable Sentry Tracing:
 2. Depending on your Sentry SDK version:
    - if it is older than 7.63.0, install `@sentry/tracing` as well as `@sentry/node` (with the same exact version) and pass `integrations: [new Sentry.Integrations.Http({ tracing: true })]` to `Sentry.init`.
    - for newer v7.x.y, pass `integrations: Sentry.autoDiscoverNodePerformanceMonitoringIntegrations()`.
-   - for v8.x.y, Node HTTP tracing is included by default.
+   - for v8 and later, Node HTTP tracing is included by default. Sentry SDK v11 sends spans as they finish instead of one transaction per request.
 3. Pass `{ tracing: true }` to the `init` function of the integration. It can be combined with `fastify: true`.
 
 ### Sentry Profiling
