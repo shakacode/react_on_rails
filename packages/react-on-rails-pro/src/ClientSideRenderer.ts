@@ -508,6 +508,10 @@ class StoreRenderer {
     return this.hydratePromise !== undefined;
   }
 
+  hasHydrated(): boolean {
+    return this.state === 'hydrated';
+  }
+
   waitUntilHydrated(): Promise<void> {
     if (this.state === 'hydrating' && this.hydratePromise) {
       return this.hydratePromise;
@@ -689,6 +693,25 @@ export async function hydrateStore(storeNameOrElement: string | Element) {
     storeRenderers.set(storeName, storeRenderer);
   }
   await storeRenderer.waitUntilHydrated();
+}
+
+/**
+ * Drop the component and store renderers that have not finished: those still waiting and those that
+ * failed. A Turbo 8 page morph keeps the page loaded, so it calls this before rendering, where a page
+ * unload would drop every renderer; the sweep after the morph starts these again. Rendered components and
+ * hydrated stores stay.
+ */
+export function dropUnfinishedRenderers(): void {
+  renderedRoots.forEach((root, domNodeId) => {
+    if (root.hasRendered()) return;
+    root.unmount();
+    renderedRoots.delete(domNodeId);
+  });
+  storeRenderers.forEach((storeRenderer, storeName) => {
+    if (storeRenderer.hasHydrated()) return;
+    storeRenderer.unmount();
+    storeRenderers.delete(storeName);
+  });
 }
 
 export const hydrateCompleteStores = () =>

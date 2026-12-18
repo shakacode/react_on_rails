@@ -33,17 +33,18 @@ export function isPageUnloadRegistryError(error: unknown): boolean {
   return error instanceof Error && error.name === PAGE_UNLOAD_REGISTRY_ERROR_NAME;
 }
 
-// The registries bound to the page lifecycle, so a Turbo 8 page morph can reset their timeouts.
+// The registries bound to the page lifecycle, so a Turbo 8 page morph can reset them.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const pageLifecycleRegistries = new Set<CallbackRegistry<any>>();
 
 /**
- * Lets every registry wait again after an earlier timeout, as a page unload does. A Turbo 8 page morph
- * keeps the page loaded, so it calls this before rendering: the components the morph adds then get the
- * new page load's timeout to register instead of failing at once.
+ * Resets every registry as a page unload does: rejects the pending waits with the page-unload error,
+ * clears an earlier timeout and starts no new timer until the next page load. A Turbo 8 page morph keeps
+ * the page loaded, so it calls this before rendering; the renderers whose waits it ends are started again
+ * by the sweep after the morph.
  */
-export function resetRegistryTimeouts(): void {
-  pageLifecycleRegistries.forEach((registry) => registry.resetTimeout());
+export function resetRegistriesForPageMorph(): void {
+  pageLifecycleRegistries.forEach((registry) => registry.resetForNewPage());
 }
 
 export default class CallbackRegistry<T> {
@@ -107,26 +108,19 @@ export default class CallbackRegistry<T> {
 
     onPageLoaded(() => {
       this.pageLoaded = true;
-      // Each page load gives its components a new window to register, including a Turbo 8 page morph,
-      // which loads the page again without unloading it.
-      this.timedout = false;
       this.startTimeout();
     });
 
-    onPageUnloaded(() => {
-      this.pageLoaded = false;
-      this.waitingPromises.forEach((waitingPromiseInfo, itemName) => {
-        waitingPromiseInfo.reject(this.createPageUnloadError(itemName));
-      });
-      this.waitingPromises.clear();
-      this.timedout = false;
-      this.clearPendingTimeout();
-    });
+    onPageUnloaded(() => this.resetForNewPage());
   }
 
-  resetTimeout(): void {
+  resetForNewPage(): void {
+    this.pageLoaded = false;
+    this.waitingPromises.forEach((waitingPromiseInfo, itemName) => {
+      waitingPromiseInfo.reject(this.createPageUnloadError(itemName));
+    });
+    this.waitingPromises.clear();
     this.timedout = false;
-    // The earlier timer must not expire during the morph; the next wait or page load starts a new one.
     this.clearPendingTimeout();
   }
 

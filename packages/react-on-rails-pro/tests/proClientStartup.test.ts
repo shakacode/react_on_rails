@@ -20,8 +20,7 @@
 import type { RendererFunction } from 'react-on-rails/types';
 import * as ComponentRegistry from '../src/ComponentRegistry.ts';
 import * as StoreRegistry from '../src/StoreRegistry.ts';
-import * as CallbackRegistryModule from '../src/CallbackRegistry.ts';
-import { renderOrHydrateComponent, unmountAll } from '../src/ClientSideRenderer.ts';
+import { hydrateStore, renderOrHydrateComponent, unmountAll } from '../src/ClientSideRenderer.ts';
 import { proClientStartup } from '../src/proClientStartup.ts';
 
 // Issue #5128: proClientStartup unmounts the components a Turbo Frame navigation removes.
@@ -279,12 +278,23 @@ describe('proClientStartup Turbo Frame listeners', () => {
     expect(teardowns.has('waiting')).toBe(true);
   });
 
-  it('gives the components a frame render brings in a new registry window', () => {
-    const reset = jest.spyOn(CallbackRegistryModule, 'resetRegistryTimeouts');
-    const frame = document.getElementById('frame') as Element;
-    frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
-    expect(reset).toHaveBeenCalledTimes(1);
-    reset.mockRestore();
+  it('drops a store renderer that has not hydrated before a page morph, so the sweep hydrates it again', async () => {
+    const storeData = document.createElement('script');
+    storeData.setAttribute('type', 'application/json');
+    storeData.setAttribute('data-js-react-on-rails-store', 'RetriedStore');
+    storeData.textContent = '{}';
+    document.body.appendChild(storeData);
+    // No generator yet: the store waits for one, and the morph's registry reset ends that wait.
+    void hydrateStore(storeData);
+    dispatchPageEvent('turbo:before-render', {
+      renderMethod: 'morph',
+      newBody: document.createElement('body'),
+    });
+    dispatchPageEvent('turbo:morph');
+
+    StoreRegistry.register({ RetriedStore: () => ({ name: 'retried store' }) as never });
+    await hydrateStore(storeData);
+    expect(StoreRegistry.getStore('RetriedStore', false)).toEqual({ name: 'retried store' });
   });
 
   it('ignores morph events when turbo is not enabled', async () => {
