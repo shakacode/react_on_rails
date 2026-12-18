@@ -11901,7 +11901,7 @@ Turbo 8 can refresh by morphing: it updates the current DOM in place instead of 
 
 A morph affects each component by what the new HTML renders at the component's DOM id:
 
-- **Same component, same props:** it stays mounted and keeps its state. The morph leaves its container alone, so React's DOM is not overwritten, though the container's own attributes and server-rendered markup are not updated either.
+- **Same component, same props:** it stays mounted and keeps its state. "Same props" means the same props JSON text, which `react_component` produces for the same data. The morph leaves its container alone, so React's DOM is not overwritten, though the container's own attributes and server-rendered markup are not updated either. The component also keeps the `railsContext` it mounted with, so one that reads the URL from it does not see a new query string unless a prop changes too.
 - **Same id, new props or a different component:** it is unmounted before the morph and mounted again with the new props, so it loses its state.
 - **No longer rendered:** it is unmounted after the morph.
 - **New:** it is mounted after the morph.
@@ -11914,7 +11914,7 @@ The DOM id is what lets a component survive a morph. With the default `random_do
 
 A page morph does not unload the page, so Redux stores keep their state. A store already on the page does not take new props from the refreshed HTML.
 
-Turbo Stream actions that morph (`<turbo-stream method="morph">`) are not supported: React on Rails does not mount or unmount components after them.
+Turbo Stream actions that morph (`<turbo-stream method="morph">`) are not supported: React on Rails leaves mounted components alone during them and does not mount or unmount components after them.
 
 ### Turbo with Auto-Bundling
 

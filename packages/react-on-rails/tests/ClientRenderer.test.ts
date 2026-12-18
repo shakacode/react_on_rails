@@ -1535,6 +1535,49 @@ describe('ClientRenderer', () => {
         expect(rootUnmounts.updated).toHaveBeenCalledTimes(1);
       });
 
+      it('handles a frame morph between turbo:before-frame-morph and turbo:frame-render', () => {
+        clientStartup();
+        turboEnabled = true;
+        const frame = createFrame();
+        appendComponent(frame, 'in-frame');
+        renderAllComponents();
+        const newFrame = document.createElement('turbo-frame');
+        appendComponent(newFrame, 'in-frame', 'new props');
+        const inFrame = document.getElementById('in-frame') as Element;
+
+        dispatchFrameEvent(frame, 'turbo:before-frame-render');
+        dispatchFrameEvent(frame, 'turbo:before-frame-morph');
+        expect(dispatchBeforeMorphElement(inFrame, containerIn(newFrame, 'in-frame'))).toBe(true);
+        expect(rootUnmounts['in-frame']).toHaveBeenCalledTimes(1);
+        dispatchFrameEvent(frame, 'turbo:frame-render');
+      });
+
+      it('leaves components alone during a morph no page or frame render started, such as a Turbo Stream', () => {
+        clientStartup();
+        turboEnabled = true;
+        const frame = createFrame();
+        appendComponent(document.body, 'streamed');
+        appendComponent(frame, 'framed');
+        renderAllComponents();
+        const newContent = document.createElement('div');
+        appendComponent(newContent, 'streamed', 'new props');
+        appendComponent(newContent, 'framed', 'new props');
+
+        // A finished page morph and a finished frame morph do not leave morph handling on.
+        dispatchPageEvent('turbo:before-render', { renderMethod: 'morph' });
+        dispatchPageEvent('turbo:morph');
+        dispatchFrameEvent(frame, 'turbo:before-frame-render');
+        dispatchFrameEvent(frame, 'turbo:before-frame-morph');
+        dispatchFrameEvent(frame, 'turbo:frame-render');
+
+        const streamed = document.getElementById('streamed') as Element;
+        expect(dispatchBeforeMorphElement(streamed, containerIn(newContent, 'streamed'))).toBe(true);
+        const framed = document.getElementById('framed') as Element;
+        expect(dispatchBeforeMorphElement(framed, containerIn(newContent, 'framed'))).toBe(true);
+        expect(rootUnmounts.streamed).not.toHaveBeenCalled();
+        expect(rootUnmounts.framed).not.toHaveBeenCalled();
+      });
+
       it('does not unmount components on turbo:morph without a preceding morph render', () => {
         clientStartup();
         turboEnabled = true;
