@@ -204,28 +204,37 @@ describe('tanstack-router: a URL that the router normalizes', () => {
       browserUrl: '/products/#reviews',
     });
 
-    expect(run.dehydratedState.url).toBe('/products');
-    expect(run.dehydratedState.requestedUrl).toBe('/products/');
-    expect(run.serverHtml).toContain('location:/products<');
+    // TanStack Router 1.139.0 keeps the trailing slash; later versions remove it.
+    const renderedUrl = run.dehydratedState.requestedUrl === undefined ? '/products/' : '/products';
+    expect(run.dehydratedState.url).toBe(renderedUrl);
+    if (renderedUrl === '/products') expect(run.dehydratedState.requestedUrl).toBe('/products/');
+    expect(run.serverHtml).toContain(`location:${renderedUrl}<`);
     expect(run.recoverableErrors).toEqual([]);
-    expect(run.clientText).toBe('location:/products');
-    expect(window.location.pathname + window.location.search).toBe('/products');
+    expect(run.clientText).toBe(`location:${renderedUrl}`);
+    expect(window.location.pathname + window.location.search).toBe(renderedUrl);
     // The fragment is kept: browsers never send it to the server.
     expect(window.location.hash).toBe('#reviews');
   });
 
-  it('hydrates a URL whose query string was normalized', async () => {
+  it('hydrates a URL whose query string the router may normalize', async () => {
     // TanStack Router 1.163.3 encodes "@" in query values, so it normalizes this URL.
+    // 1.139.0 and 1.170.18 and later leave it as it is. Either way the browser must end up at the
+    // URL the server rendered, without a hydration error.
     const run = await serverRenderThenHydrate({
       pathname: '/products',
       search: 'email=a@b.com',
       browserUrl: '/products?email=a@b.com',
     });
 
-    expect(run.dehydratedState.url).toBe('/products?email=a%40b.com');
+    const renderedUrl = run.dehydratedState.url;
+    expect(['/products?email=a%40b.com', '/products?email=a@b.com']).toContain(renderedUrl);
     expect(run.recoverableErrors).toEqual([]);
-    expect(run.clientText).toBe('location:/products?email=a%40b.com');
-    expect(window.location.pathname + window.location.search).toBe('/products?email=a%40b.com');
+    // The client shows the same location text the server rendered.
+    expect(`<main>${run.clientText ?? ''}</main>`).toBe(run.serverHtml);
+    if (renderedUrl !== '/products?email=a@b.com') {
+      expect(run.dehydratedState.requestedUrl).toBe('/products?email=a@b.com');
+    }
+    expect(window.location.pathname + window.location.search).toBe(renderedUrl);
   });
 
   it('hydrates a URL that gained a search parameter from validateSearch on the server', async () => {

@@ -13,6 +13,7 @@
  * https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE.md
  */
 
+import { existsSync } from 'fs';
 import { createRequire } from 'module';
 import path from 'path';
 import rootConfig from '../../jest.config.base.js';
@@ -38,6 +39,21 @@ const reactDomPackageRoot =
   process.env.JEST_REACT_DOM_PACKAGE_ROOT ?? path.dirname(require.resolve('react-dom/package.json'));
 const reactServerDependencies =
   isReactServerEnv && nodeVersion >= 18 ? resolveReactServerDependencies(import.meta.url) : undefined;
+
+// JEST_TANSTACK_ROUTER_DIR points at another installed @tanstack/react-router version (a
+// `tanstack-router-guard-<version>` alias in package.json). scripts/run-tanstack-router-version-guard.mjs
+// uses it to rerun the TanStack Router suites on router versions the workspace does not use.
+const tanstackRouterDir = process.env.JEST_TANSTACK_ROUTER_DIR;
+if (tanstackRouterDir && !existsSync(path.join(tanstackRouterDir, 'package.json'))) {
+  throw new Error(`JEST_TANSTACK_ROUTER_DIR is not a package directory: ${tanstackRouterDir}`);
+}
+const tanstackRouterVersionMappings = tanstackRouterDir
+  ? {
+      // Only the router is swapped. Its own dependencies resolve from its install, and tests that
+      // import @tanstack/store directly to build fake routers keep the workspace copy.
+      '^@tanstack/react-router$': tanstackRouterDir,
+    }
+  : {};
 
 // Package-specific Jest configuration
 // Inherits from root jest.config.mjs and adds package-specific settings
@@ -90,6 +106,7 @@ export default {
             '^react/(.*)$': `${reactPackageRoot}/$1`,
             '^react-dom$': reactDomPackageRoot,
             '^react-dom/(.*)$': `${reactDomPackageRoot}/$1`,
+            ...tanstackRouterVersionMappings,
           },
 
   // Allow Jest to transform react-on-rails package from node_modules

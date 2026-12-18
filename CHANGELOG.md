@@ -48,6 +48,15 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 #### Fixed
 
+- **[Pro]** **TanStack Router 1.170.19 and later hydrate correctly**: `react-on-rails-pro/tanstack-router` now
+  works with `@tanstack/react-router` 1.170.19 and later, which changed the router internals the helper reads.
+  A not-found page shown by the root route, such as a `notFound()` from a route without its own
+  `notFoundComponent`, no longer causes a hydration mismatch; the mismatch also affected older routers such as
+  1.170.18. Lazy route chunks preload again before the first client-side load. Status codes, redirects
+  and loader error privacy are unchanged.
+  Fixes [Issue 5189](https://github.com/shakacode/react_on_rails/issues/5189).
+  [PR 5410](https://github.com/shakacode/react_on_rails/pull/5410) by [justin808](https://github.com/justin808).
+
 - **`react_component` prerenders no longer replay console output logged after an earlier render returned**: With
   an ExecJS runtime that keeps its JavaScript context between calls and runs promise callbacks after a call (such as
   `mini_racer`), console output from an earlier render's promise callbacks was replayed by the next prerender,
