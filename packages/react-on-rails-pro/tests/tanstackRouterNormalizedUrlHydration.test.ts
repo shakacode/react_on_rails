@@ -233,8 +233,8 @@ describe('tanstack-router: a URL that the router normalizes', () => {
     expect(`<main>${run.clientText ?? ''}</main>`).toBe(run.serverHtml);
     if (renderedUrl !== '/products?email=a@b.com') {
       expect(run.dehydratedState.requestedUrl).toBe('/products?email=a@b.com');
-      expect(window.location.pathname + window.location.search).toBe(renderedUrl);
     }
+    expect(window.location.pathname + window.location.search).toBe(renderedUrl);
   });
 
   it('hydrates a URL that gained a search parameter from validateSearch on the server', async () => {

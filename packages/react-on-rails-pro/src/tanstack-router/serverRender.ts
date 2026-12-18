@@ -177,7 +177,7 @@ function buildSsrMatch(match: unknown): TanStackSsrMatch | null {
     dehydratedMatch.ssr = candidate.ssr;
   }
   // eslint-disable-next-line no-underscore-dangle -- TanStack Router 1.170.19+ internal field name.
-  if (candidate._notFound === true || candidate.globalNotFound === true) {
+  if (candidate._notFound || candidate.globalNotFound) {
     dehydratedMatch.g = true;
   }
 

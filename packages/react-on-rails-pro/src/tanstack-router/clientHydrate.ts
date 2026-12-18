@@ -245,14 +245,6 @@ function restoreRouteError(match: TanStackSsrMatch): unknown {
 }
 
 /**
- * The match field that holds the not-found flag sent as `g`: `_notFound` from TanStack Router
- * 1.170.19, `globalNotFound` before it. matchRoutes() sets the field on every match it returns.
- */
-function notFoundFlagField(match: Record<string, unknown>): '_notFound' | 'globalNotFound' {
-  return '_notFound' in match ? '_notFound' : 'globalNotFound';
-}
-
-/**
  * Applies server-rendered match data (loaderData, beforeLoadContext, status, etc.)
  * from the dehydrated SSR payload to fresh client matches. This ensures the first
  * client render can access the same data the server used, preventing mismatches
@@ -277,7 +269,9 @@ function applyDehydratedMatchData(
         ...(ssrMatch.e !== undefined ? { error: restoreRouteError(ssrMatch) } : {}),
         ...(ssrMatch.ssr !== undefined ? { ssr: ssrMatch.ssr } : {}),
         // Like TanStack Router's own hydration, only set the not-found flag, never clear it.
-        ...(ssrMatch.g ? { [notFoundFlagField(m)]: true } : {}),
+        // TanStack Router reads `globalNotFound` before 1.170.19 and `_notFound` from 1.170.19;
+        // each version ignores the other field.
+        ...(ssrMatch.g ? { globalNotFound: true, _notFound: true } : {}),
       };
     }
 
