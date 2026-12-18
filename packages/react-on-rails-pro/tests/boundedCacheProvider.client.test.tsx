@@ -13,6 +13,7 @@
  * https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE.md
  */
 
+import { AsyncLocalStorage } from 'async_hooks';
 import * as React from 'react';
 import { Suspense } from 'react';
 import { render, screen, act, waitFor } from '@testing-library/react';
@@ -381,16 +382,33 @@ describe('RSCRoute successful-version error reset', () => {
     return { callsByKey };
   };
 
-  // Jest does not stop a timed-out case's async body. That body keeps calling
-  // act() while the next case renders, which left later cases with an
-  // unrendered Probe (#5264). Cases route act() through caseAct, which
-  // refuses once its case has ended; afterEach also waits for the act()
-  // already running so it cannot overlap the next case.
-  let activeCase: { ended: boolean; runningAct: Promise<void> } | null = null;
+  // Jest does not stop a timed-out case's async body, and that body keeps
+  // calling act() while the next case renders (#5264). Each case runs with its
+  // own state in AsyncLocalStorage, which follows the body's continuations, so
+  // caseAct refuses calls from a case that has ended. afterEach also waits for
+  // the act() that case left running before the next case starts.
+  type CaseState = { ended: boolean; runningAct: Promise<void> };
+  const caseStorage = new AsyncLocalStorage<CaseState>();
+  let currentCase: CaseState | null = null;
+
+  // Shadows Jest's global `it` for this describe so every case below runs
+  // with its own case state; `test` is Jest's alias for the global `it`.
+  const it = (name: string, body: () => Promise<void>, timeout?: number) => {
+    test(
+      name,
+      () => {
+        if (!currentCase) {
+          throw new Error('beforeEach did not create the case state');
+        }
+        return caseStorage.run(currentCase, body);
+      },
+      timeout,
+    );
+  };
 
   const caseAct = async (callback: () => unknown) => {
-    const current = activeCase;
-    if (!current || current.ended) {
+    const state = caseStorage.getStore();
+    if (!state || state.ended) {
       throw new Error('act() called after its test case ended');
     }
     // act() returns a thenable, not a Promise; wrap it so .catch exists.
@@ -399,7 +417,7 @@ describe('RSCRoute successful-version error reset', () => {
         await callback();
       }),
     );
-    current.runningAct = running.catch(() => undefined);
+    state.runningAct = running.catch(() => undefined);
     await running;
   };
 
@@ -412,10 +430,12 @@ describe('RSCRoute successful-version error reset', () => {
   };
 
   // getComponent() returns its .finally() chain, so awaiting a load's promise
-  // guarantees the release timer is already scheduled. The async timer APIs
-  // yield to a real timer between fake ones, so use the synchronous runner.
+  // guarantees the release timer is already scheduled. Advancing by 0 ms runs
+  // only timers that are already due, like the real setTimeout(0) did, and
+  // stays synchronous: the async timer APIs yield to a real timer between
+  // fake ones.
   const runPinRelease = () => {
-    jest.runOnlyPendingTimers();
+    jest.advanceTimersByTime(0);
     expect(jest.getTimerCount()).toBe(0);
   };
 
@@ -463,18 +483,24 @@ describe('RSCRoute successful-version error reset', () => {
   const originalNodeEnv = process.env.NODE_ENV;
 
   beforeEach(() => {
-    activeCase = { ended: false, runningAct: Promise.resolve() };
+    currentCase = { ended: false, runningAct: Promise.resolve() };
     process.env.NODE_ENV = originalNodeEnv;
     resetRSCPrefetchStoreForTesting();
     setupCountingFetcher();
   });
 
   afterEach(async () => {
-    if (activeCase) {
-      activeCase.ended = true;
-      await activeCase.runningAct;
-      activeCase = null;
+    const ending = currentCase;
+    if (ending) {
+      ending.ended = true;
+      await ending.runningAct;
     }
+    // If this hook itself timed out, the next case's beforeEach has already
+    // replaced currentCase; leave that case's timers and globals alone.
+    if (currentCase !== ending) {
+      return;
+    }
+    currentCase = null;
     jest.useRealTimers();
     process.env.NODE_ENV = originalNodeEnv;
     delete window.REACT_ON_RAILS_RSC_PAYLOADS;
@@ -595,7 +621,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     for (const d of pending) {
       // eslint-disable-next-line no-await-in-loop
-      await act(async () => {
+      await caseAct(async () => {
         const { id } = d.args.componentProps as { id: number };
         d.resolve(<span data-testid={`payload-${id}`}>{`payload ${id}`}</span>);
         await d.promise;
@@ -624,7 +650,7 @@ describe('RSCRoute successful-version error reset', () => {
     await waitFor(() => expect(screen.getByTestId('payload')).toHaveTextContent('id":7}#1'));
     expect(getServerComponent).toHaveBeenCalledTimes(1);
 
-    await act(async () => {
+    await caseAct(async () => {
       await getRouteHandle(ref).refetch();
     });
 
@@ -668,7 +694,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     // recoverOnError refetch fails; the route must keep showing the prior
     // successful payload (restoreLastSuccessfulPromise) rather than blanking.
-    await act(async () => {
+    await caseAct(async () => {
       await expect(getRouteHandle(ref).refetch()).rejects.toThrow('refetch boom');
     });
 
@@ -701,26 +727,26 @@ describe('RSCRoute successful-version error reset', () => {
     );
     expect(screen.getByTestId('version')).toHaveTextContent('0');
 
-    await act(async () => {
+    await caseAct(async () => {
       await rscApi.getComponent('Card', { id: 0 });
     });
-    await act(async () => {
+    await caseAct(async () => {
       await flushMacrotasks();
     });
     for (let id = 1; id <= CACHE_CAP; id += 1) {
       // eslint-disable-next-line no-await-in-loop
-      await act(async () => {
+      await caseAct(async () => {
         await rscApi.getComponent('Card', { id });
       });
     }
-    await act(async () => {
+    await caseAct(async () => {
       await flushMacrotasks();
     });
     expect(fetchCount(CACHE_CAP)).toBe(1);
 
     let refetchPromise!: Promise<React.ReactNode>;
     jest.useFakeTimers();
-    await act(async () => {
+    await caseAct(async () => {
       refetchPromise = rscApi.refetchComponent('Card', { id: 0 }, true);
       void refetchPromise.catch(() => undefined);
       await expect(refetchPromise).rejects.toThrow('refetch boom');
@@ -728,7 +754,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     expect(screen.getByTestId('version')).toHaveTextContent('1');
 
-    await act(async () => {
+    await caseAct(async () => {
       await Promise.resolve();
       await jest.runOnlyPendingTimersAsync();
     });
@@ -783,7 +809,7 @@ describe('RSCRoute successful-version error reset', () => {
     // Mount the pinned route and resolve its initial payload so id 0 has a
     // last-successful companion entry to restore to.
     const result = await renderInAct(<Root fillerId={null} />);
-    await act(async () => {
+    await caseAct(async () => {
       pending[0].resolve(<span data-testid="payload">id 0 v1</span>);
       await pending[0].promise;
     });
@@ -795,7 +821,7 @@ describe('RSCRoute successful-version error reset', () => {
     // pin ref-count is 2. pending[1] = refetch A, pending[2] = refetch B.
     let refetchA!: Promise<React.ReactNode>;
     let refetchB!: Promise<React.ReactNode>;
-    await act(async () => {
+    await caseAct(async () => {
       const routeHandle = getRouteHandle(ref);
       refetchA = routeHandle.refetch();
       refetchB = routeHandle.refetch();
@@ -822,7 +848,7 @@ describe('RSCRoute successful-version error reset', () => {
       );
       if (fillerDeferred) {
         // eslint-disable-next-line no-await-in-loop
-        await act(async () => {
+        await caseAct(async () => {
           fillerDeferred.resolve(<span>{`filler ${id}`}</span>);
           await fillerDeferred.promise;
         });
@@ -837,7 +863,7 @@ describe('RSCRoute successful-version error reset', () => {
     // promise, so A's failure is stale and its restore is a no-op — but its
     // `.finally` runs ONE unpin, dropping id 0's pin ref-count 2 → 1. id 0 stays
     // pinned because refetch B is still in flight.
-    await act(async () => {
+    await caseAct(async () => {
       deferredA.reject(new Error('refetch A failed'));
       await expect(refetchA).rejects.toThrow('refetch A failed');
     });
@@ -850,7 +876,7 @@ describe('RSCRoute successful-version error reset', () => {
       (d) => !d.args.enforceRefetch && (d.args.componentProps as { id: number }).id === extraColdId,
     );
     if (extraColdDeferred) {
-      await act(async () => {
+      await caseAct(async () => {
         extraColdDeferred.resolve(<span>{`filler ${extraColdId}`}</span>);
         await extraColdDeferred.promise;
       });
@@ -858,7 +884,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     // Fail refetch B — the live cache entry. recoverOnError restores id 0 to its
     // last-successful v1, which requires id 0's companion entry to still exist.
-    await act(async () => {
+    await caseAct(async () => {
       deferredB.reject(new Error('refetch B failed'));
       await expect(refetchB).rejects.toThrow('refetch B failed');
     });
@@ -911,7 +937,7 @@ describe('RSCRoute successful-version error reset', () => {
       );
       if (fillerDeferred) {
         // eslint-disable-next-line no-await-in-loop
-        await act(async () => {
+        await caseAct(async () => {
           fillerDeferred.resolve(<span>{`filler ${id}`}</span>);
           await fillerDeferred.promise;
         });
@@ -920,7 +946,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     // Now resolve id 0's initial payload. Because it was pinned, the LRU
     // entry is still live and markSuccessfulPromise records it.
-    await act(async () => {
+    await caseAct(async () => {
       initialDeferred.resolve(<span data-testid="payload">id 0 v1</span>);
       await initialDeferred.promise;
     });
@@ -929,7 +955,7 @@ describe('RSCRoute successful-version error reset', () => {
     // A recoverOnError refetch that fails must restore id 0 from its
     // last-successful companion — which was recorded only because of the pin.
     let refetchPromise!: Promise<React.ReactNode>;
-    await act(async () => {
+    await caseAct(async () => {
       refetchPromise = getRouteHandle(ref).refetch();
       void refetchPromise.catch(() => undefined);
       await Promise.resolve();
@@ -939,7 +965,7 @@ describe('RSCRoute successful-version error reset', () => {
     if (!refetchDeferred) {
       throw new Error('Expected recoverOnError refetch request to be pending');
     }
-    await act(async () => {
+    await caseAct(async () => {
       refetchDeferred.reject(new Error('refetch boom'));
       await expect(refetchPromise).rejects.toThrow('refetch boom');
     });
@@ -1012,7 +1038,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     // Now drain every in-flight load so the cache reconciles back toward cap
     // and no unsettled promises leak into later tests.
-    await act(async () => {
+    await caseAct(async () => {
       const initialLoads = pending.filter((d) => !d.args.enforceRefetch);
       initialLoads.forEach((d, i) => d.resolve(<span>{`payload ${i}`}</span>));
       await Promise.all(initialLoads.map((d) => d.promise));
@@ -1057,7 +1083,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     const startLoad = async (id: number) => {
       let promise!: Promise<React.ReactNode>;
-      await act(async () => {
+      await caseAct(async () => {
         promise = rscApi.getComponent('Card', { id });
         await Promise.resolve();
       });
@@ -1071,7 +1097,7 @@ describe('RSCRoute successful-version error reset', () => {
     }
     expect(getServerComponent).toHaveBeenCalledTimes(CACHE_CAP + 1);
 
-    await act(async () => {
+    await caseAct(async () => {
       started[0].deferred.resolve(<span>healthy payload 0</span>);
       await started[0].promise;
       await flushMacrotasks();
@@ -1079,7 +1105,7 @@ describe('RSCRoute successful-version error reset', () => {
     expect(fetchCount(0)).toBe(1);
 
     void started[1].promise.catch(() => undefined);
-    await act(async () => {
+    await caseAct(async () => {
       started[1].deferred.reject(new Error('boom 1'));
     });
     await waitFor(() =>
@@ -1093,18 +1119,18 @@ describe('RSCRoute successful-version error reset', () => {
       .reverse()
       .find((entry) => entry.args.enforceRefetch && (entry.args.componentProps as { id: number }).id === 1);
     if (!retryForId1) throw new Error('Expected forced retry for id 1');
-    await act(async () => {
+    await caseAct(async () => {
       retryForId1.reject(new Error('retry boom 1'));
       await expect(started[1].promise).rejects.toThrow('retry boom 1');
     });
 
-    await act(async () => {
+    await caseAct(async () => {
       void rscApi.getComponent('Card', { id: 0 });
       await Promise.resolve();
     });
     expect(fetchCount(0)).toBe(1);
 
-    await act(async () => {
+    await caseAct(async () => {
       await flushMacrotasks();
       pending
         .filter((entry) => !entry.settled)
