@@ -221,7 +221,7 @@ reactOnRailsProNodeRenderer({
 
 ### 4. React Server Components (RSC)
 
-React Server Components are a supported GA feature of React on Rails Pro since 17.0.0 (released 2026-07-16). RSC requires the Node renderer, React and React DOM 19.2.7 or newer on a supported line (19.2.x or 19.3.x), and the matching stable `react-on-rails-rsc` release.
+React Server Components are a supported GA feature of React on Rails Pro since 17.0.0 (released 2026-07-16). RSC requires the Node renderer and a supported set of React, React DOM, and `react-on-rails-rsc` versions. React 19.2.7 or newer works from Pro 17.0, and React 19.3 needs Pro 17.2 or later. See the [supported version sets](https://reactonrails.com/docs/pro/react-server-components/#requirements).
 
 ```ruby
 # Stream React Server Components
@@ -238,7 +238,7 @@ React Server Components are a supported GA feature of React on Rails Pro since 1
 - Progressive rendering with Suspense
 - Automatic code splitting
 
-**📖 Learn more**: [docs/pro/react-server-components/index.md](../docs/pro/react-server-components/index.md)
+**📖 Learn more**: [React Server Components docs](https://reactonrails.com/docs/pro/react-server-components/)
 
 ### 5. Bundle Caching
 
@@ -492,7 +492,7 @@ For apps that do not require advanced performance features, ExecJS (the default)
 
 **Q: Is React on Rails Pro compatible with my React version?**
 
-A: Pro works with React 16.8+. Streaming SSR needs React 18+. React Server Components need React and React DOM 19.2.7 or newer (19.2.x or 19.3.x). [See requirements →](#requirements)
+A: Pro works with React 16.8+. Streaming SSR needs React 18+. React Server Components need React and React DOM 19.2.7 or newer, and React 19.3 needs Pro 17.2 or later. [See requirements →](#requirements)
 
 **Q: Can I use Pro with Vite instead of Webpack/Shakapacker?**
 
