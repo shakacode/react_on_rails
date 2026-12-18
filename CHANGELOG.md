@@ -64,6 +64,7 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   1.170.18. Lazy route chunks preload again before the first client-side load. Status codes, redirects
   and loader error privacy are unchanged.
   Fixes [Issue 5189](https://github.com/shakacode/react_on_rails/issues/5189).
+  [PR 5410](https://github.com/shakacode/react_on_rails/pull/5410) by [justin808](https://github.com/justin808).
 
 - **[Pro]** **Node Renderer SSR no longer fails for the rest of a test run after bundles are rebuilt in place**:
   When a Rails test process recompiled its bundles (for example Shakapacker `compile: true` with a stale digest),
