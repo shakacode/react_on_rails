@@ -38,13 +38,13 @@ export function isPageUnloadRegistryError(error: unknown): boolean {
 const pageLifecycleRegistries = new Set<CallbackRegistry<any>>();
 
 /**
- * Resets every registry as a page unload does: rejects the pending waits with the page-unload error,
- * clears an earlier timeout and starts no new timer until the next page load. A Turbo 8 page morph keeps
- * the page loaded, so it calls this before rendering; the renderers whose waits it ends are started again
- * by the sweep after the morph.
+ * Resets every registry's timeout as a page unload does: clears an earlier timeout and starts no new
+ * timer until the next page load. A Turbo 8 page morph keeps the page loaded, so it calls this before
+ * rendering. Unlike an unload, it leaves pending waits pending: a component the morph keeps mounted may
+ * hold one, and the renderers the sweep starts again reuse them.
  */
 export function resetRegistriesForPageMorph(): void {
-  pageLifecycleRegistries.forEach((registry) => registry.resetForNewPage());
+  pageLifecycleRegistries.forEach((registry) => registry.resetTimeoutForNewPage());
 }
 
 export default class CallbackRegistry<T> {
@@ -111,15 +111,17 @@ export default class CallbackRegistry<T> {
       this.startTimeout();
     });
 
-    onPageUnloaded(() => this.resetForNewPage());
+    onPageUnloaded(() => {
+      this.waitingPromises.forEach((waitingPromiseInfo, itemName) => {
+        waitingPromiseInfo.reject(this.createPageUnloadError(itemName));
+      });
+      this.waitingPromises.clear();
+      this.resetTimeoutForNewPage();
+    });
   }
 
-  resetForNewPage(): void {
+  resetTimeoutForNewPage(): void {
     this.pageLoaded = false;
-    this.waitingPromises.forEach((waitingPromiseInfo, itemName) => {
-      waitingPromiseInfo.reject(this.createPageUnloadError(itemName));
-    });
-    this.waitingPromises.clear();
     this.timedout = false;
     this.clearPendingTimeout();
   }

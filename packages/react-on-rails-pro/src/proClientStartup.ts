@@ -112,7 +112,7 @@ function onTurboBeforeRender(event: Event): void {
   pageMorphNewBody = turboMorphRenderNewBody(event);
   if (!pageMorphNewBody) return;
   // A page morph does not unload the page, so reset here, before the new page's scripts run, what an
-  // unload would: the embedded RSC payloads, the registries' waits and timeouts, and the renderers that
+  // unload would: the embedded RSC payloads, the registries' timeouts, and the renderers that
   // have not finished. Rendered components and hydrated stores stay.
   clearRSCPreloadedPayloadGlobals();
   resetRegistriesForPageMorph();

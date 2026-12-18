@@ -284,16 +284,29 @@ describe('proClientStartup Turbo Frame listeners', () => {
     storeData.setAttribute('data-js-react-on-rails-store', 'RetriedStore');
     storeData.textContent = '{}';
     document.body.appendChild(storeData);
-    // No generator yet: the store waits for one, and the morph's registry reset ends that wait.
-    void hydrateStore(storeData);
+    // The first hydration fails: the store renderer is left failed.
+    let failNextHydration = true;
+    StoreRegistry.register({
+      RetriedStore: () => {
+        if (failNextHydration) {
+          failNextHydration = false;
+          throw new Error('first hydration fails');
+        }
+        return { name: 'retried store' } as never;
+      },
+    });
+    await expect(hydrateStore(storeData)).rejects.toThrow('first hydration fails');
     dispatchPageEvent('turbo:before-render', {
       renderMethod: 'morph',
       newBody: document.createElement('body'),
     });
     dispatchPageEvent('turbo:morph');
+    // The morph's turbo:render runs the page-loaded sweep, which hydrates the store again.
+    dispatchPageEvent('turbo:render', { renderMethod: 'morph' });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
 
-    StoreRegistry.register({ RetriedStore: () => ({ name: 'retried store' }) as never });
-    await hydrateStore(storeData);
     expect(StoreRegistry.getStore('RetriedStore', false)).toEqual({ name: 'retried store' });
   });
 
