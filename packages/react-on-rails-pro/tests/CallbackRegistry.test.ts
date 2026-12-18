@@ -156,13 +156,14 @@ describe('CallbackRegistry', () => {
       await expect(morphWait).resolves.toBe('added-by-morph');
     });
 
-    it('ends pending waits as a page unload does and times nothing out until the next page load', async () => {
+    it('keeps pending waits and times nothing out until the next page load', async () => {
       const registry = new CallbackRegistry<string>('component');
       const pendingWait = registry.getOrWaitForItem('PendingAtMorph');
       runPageLoaded();
 
       resetRegistriesForPageMorph();
-      await expect(pendingWait).rejects.toMatchObject({ name: 'ReactOnRailsProPageUnloadRegistryError' });
+      registry.set('PendingAtMorph', 'pending');
+      await expect(pendingWait).resolves.toBe('pending');
       // The app pauses the morph render past the timeout, while a new wait starts.
       const pausedWait = registry.getOrWaitForItem('WaitedDuringPause');
       jest.advanceTimersByTime(10);
