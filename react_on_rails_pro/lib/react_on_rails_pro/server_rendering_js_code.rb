@@ -212,7 +212,8 @@ module ReactOnRailsPro
 
       def build_renderer_artifact_snapshot
         unless ReactOnRails.configuration.development_mode
-          # Outside development, the renderer pool owns process-stable artifact IDs. Keep warm renderer requests
+          # Outside development mode, the renderer pool owns artifact IDs (process-stable in production-like
+          # environments, revalidated in development and test). Keep warm renderer requests
           # lightweight; Request resolves these identities to captured bytes only if the renderer asks for an upload.
           node_pool = ReactOnRailsPro::ServerRenderingPool::NodeRenderingPool
           return [

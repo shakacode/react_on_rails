@@ -174,6 +174,84 @@ describe ReactOnRailsPro::Request do
         )
       end.to raise_error(ReactOnRailsPro::Error, /refusing to upload different bytes/)
     end
+
+    # Regression for https://github.com/shakacode/react_on_rails/issues/5290: an in-process rebuild during a
+    # test run (for example, Shakapacker's on-demand `compile: true`) rewrote the bundle once. The pool kept the
+    # process-memoized pre-rebuild ID, so every later render asked the renderer for that stale ID and the upload
+    # guard refused all of them.
+    context "when the bundle is rebuilt in a test process" do
+      let(:pool) { ReactOnRailsPro::ServerRenderingPool::NodeRenderingPool }
+      # Real files: the freshness signature reads device and inode metadata that FakeFS does not model.
+      let(:bundle_dir) { Dir.mktmpdir("rorp-5290") }
+      let(:real_bundle_path) { File.join(bundle_dir, "server-bundle.js") }
+
+      def rebuild_bundle
+        File.write(real_bundle_path, 'console.log("rebuilt bundle");')
+      end
+
+      def prepare_identities
+        [ReactOnRailsPro::RendererArtifact::Identity.new(role: :server, id: pool.server_bundle_hash)]
+      end
+
+      def render_with(identities)
+        described_class.render_code(
+          "/bundles/#{identities.first.id}/render/digest",
+          "ReactOnRails.dummy",
+          true,
+          bundle_role: :server,
+          artifacts: identities
+        )
+      end
+
+      def reset_artifact_id_caches
+        pool.instance_variable_set(:@server_bundle_hash, nil)
+        %i[@bundle_hash @rsc_bundle_hash @artifact_source_signatures].each do |ivar|
+          ReactOnRailsPro::Utils.instance_variable_set(ivar, nil)
+        end
+      end
+
+      before do
+        allow(ReactOnRailsPro.configuration).to receive_messages(enable_rsc_support: false, assets_to_copy: nil)
+        allow(ReactOnRails.configuration).to receive(:development_mode).and_return(false)
+        reset_artifact_id_caches
+        FakeFS.deactivate!
+        File.write(real_bundle_path, 'console.log("first build");')
+        allow(ReactOnRails::Utils).to receive(:server_bundle_js_file_path).and_return(real_bundle_path)
+      end
+
+      after do
+        reset_artifact_id_caches
+        FileUtils.rm_rf(bundle_dir)
+      end
+
+      it "uploads the rebuilt bytes for requests prepared after the rebuild" do
+        stale_id = prepare_identities.first.id
+        rebuild_bundle
+
+        identities = prepare_identities
+        requested_form = nil
+        allow(mock_connection).to receive(:post) do |_path, form:, **_opts|
+          requested_form = form
+          mock_response(status: 200)
+        end
+
+        expect(identities.first.id).not_to eq(stale_id)
+        render_with(identities)
+        expect(requested_form).to include("bundle_#{identities.first.id}")
+      end
+
+      it "still refuses bytes that change between preparing and uploading one request" do
+        identities = prepare_identities
+        rebuild_bundle
+        expect(mock_connection).not_to receive(:post)
+
+        expect { render_with(identities) }
+          .to raise_error(
+            ReactOnRailsPro::Error,
+            /refusing to upload different bytes.*Changed roles: server: expected #{identities.first.id}, current rorp-/m
+          )
+      end
+    end
   end
 
   describe "render_code_as_stream" do
