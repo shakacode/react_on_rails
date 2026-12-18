@@ -373,6 +373,9 @@ importers:
       '@types/lockfile':
         specifier: ^1.0.4
         version: 1.0.4
+      '@types/semver':
+        specifier: ^7.8.0
+        version: 7.8.0
       '@types/touch':
         specifier: ^3.1.5
         version: 3.1.5
@@ -415,6 +418,9 @@ importers:
       redux:
         specifier: ^5.0.1
         version: 5.0.1
+      semver:
+        specifier: ^7.8.5
+        version: 7.8.5
       sentry-node-v10:
         specifier: npm:@sentry/node@^10.78.2
         version: '@sentry/node@10.78.2(@opentelemetry/core@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/exporter-trace-otlp-http@0.214.0(@opentelemetry/api@1.9.1))'
@@ -675,8 +681,8 @@ importers:
         specifier: 2.2.1
         version: 2.2.1
       '@sentry/node':
-        specifier: ^7.120.0
-        version: 7.120.4
+        specifier: ^11.28.0
+        version: 11.28.0(webpack@5.104.1)
       '@shakacode/use-ssr-computation.macro':
         specifier: ^1.2.4
         version: 1.2.4(react@19.3.1)
@@ -3998,6 +4004,9 @@ packages:
 
   '@types/retry@0.12.2':
     resolution: {integrity: sha512-XISRgDJ2Tc5q4TRqvgJtzsRkFYNJzZrhTdtMoGVBttwzzQJkPnS3WWTFc7kuDRoPtPakl+T+OfdEUjYJj7Jbow==}
+
+  '@types/semver@7.8.0':
+    resolution: {integrity: sha512-1mAINjtQCXXeLkJ9ehXkwOcBpqtLxiVtKhpUf83DdRNdQKV0iXZpaHYqRr7nj+wvxuJzoAmAwXI+sCNMv1CzLQ==}
 
   '@types/send@0.17.6':
     resolution: {integrity: sha512-Uqt8rPBE8SY0RK8JB1EzVOIZ32uqy8HwdxCnoCOsYrvnswqmFZ/k+9Ikidlk/ImhsdvBsloHbAlewb2IEBV/Og==}
@@ -9309,16 +9318,6 @@ packages:
     resolution: {integrity: sha512-BR7VvDCVHO+q2xBEWskxS6DJE1qRnb7DxzUrogb71CWoSficBxYsiAGd+Kl0mmq/MprG9yArRkyrQxTO6XjMzA==}
     hasBin: true
 
-  semver@7.7.3:
-    resolution: {integrity: sha512-SdsKMrI9TdgjdweUSR9MweHA4EJ8YxHn8DFaDisvhVlUOe4BF1tLD7GAj0lIqWVl+dPb/rExr0Btby5loQm20Q==}
-    engines: {node: '>=10'}
-    hasBin: true
-
-  semver@7.7.4:
-    resolution: {integrity: sha512-vFKC2IEtQnVhpT78h1Yp8wzwrf8CM+MzKMHGJZfBtzhZNycRFnXsHk6E5TxIkkMsgNS7mdX3AGB7x2QM2di4lA==}
-    engines: {node: '>=10'}
-    hasBin: true
-
   semver@7.8.5:
     resolution: {integrity: sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==}
     engines: {node: '>=10'}
@@ -10899,7 +10898,7 @@ snapshots:
       commander: 10.0.1
       marked: 9.1.6
       marked-terminal: 7.3.0(marked@9.1.6)
-      semver: 7.7.3
+      semver: 7.8.5
 
   '@arethetypeswrong/core@0.17.4':
     dependencies:
@@ -10908,7 +10907,7 @@ snapshots:
       cjs-module-lexer: 1.4.3
       fflate: 0.8.2
       lru-cache: 10.4.3
-      semver: 7.7.3
+      semver: 7.8.5
       typescript: 5.6.1-rc
       validate-npm-package-name: 5.0.1
 
@@ -13584,6 +13583,16 @@ snapshots:
       '@sentry/types': 7.120.4
       '@sentry/utils': 7.120.4
 
+  '@sentry/bundler-plugins@11.28.0(webpack@5.104.1)':
+    dependencies:
+      '@sentry/core': 11.28.0
+      glob: 14.0.9
+      magic-string: 1.5.1
+      oxc-parser: 0.152.0
+      sentry: 0.50.0
+    optionalDependencies:
+      webpack: 5.104.1(@swc/core@1.15.3)(esbuild@0.28.1)(webpack-cli@7.0.3)
+
   '@sentry/bundler-plugins@11.28.0(webpack@5.105.2(@swc/core@1.15.3)(esbuild@0.28.1))':
     dependencies:
       '@sentry/core': 11.28.0
@@ -13661,6 +13670,19 @@ snapshots:
       - '@opentelemetry/core'
       - '@opentelemetry/exporter-trace-otlp-http'
       - supports-color
+
+  '@sentry/node@11.28.0(webpack@5.104.1)':
+    dependencies:
+      '@opentelemetry/api': 1.9.1
+      '@sentry/bundler-plugins': 11.28.0(webpack@5.104.1)
+      '@sentry/conventions': 0.38.0
+      '@sentry/core': 11.28.0
+      '@sentry/opentelemetry': 11.28.0(@opentelemetry/api@1.9.1)
+      '@sentry/server-runtime-injection': 11.28.0
+      '@sentry/server-utils': 11.28.0
+    transitivePeerDependencies:
+      - rollup
+      - webpack
 
   '@sentry/node@11.28.0(webpack@5.105.2(@swc/core@1.15.3)(esbuild@0.28.1))':
     dependencies:
@@ -14162,6 +14184,8 @@ snapshots:
       csstype: 3.2.3
 
   '@types/retry@0.12.2': {}
+
+  '@types/semver@7.8.0': {}
 
   '@types/send@0.17.6':
     dependencies:
@@ -15620,7 +15644,7 @@ snapshots:
       postcss-modules-scope: 3.2.1(postcss@8.5.26)
       postcss-modules-values: 4.0.0(postcss@8.5.26)
       postcss-value-parser: 4.2.0
-      semver: 7.7.4
+      semver: 7.8.5
     optionalDependencies:
       '@rspack/core': 2.2.1
       webpack: 5.104.1(@swc/core@1.15.3)(esbuild@0.28.1)(webpack-cli@7.0.3)
@@ -15634,7 +15658,7 @@ snapshots:
       postcss-modules-scope: 3.2.1(postcss@8.5.26)
       postcss-modules-values: 4.0.0(postcss@8.5.26)
       postcss-value-parser: 4.2.0
-      semver: 7.7.4
+      semver: 7.8.5
     optionalDependencies:
       '@rspack/core': 2.2.1
       webpack: 5.105.2(@swc/core@1.15.3)(esbuild@0.28.1)(webpack-cli@7.0.3)
@@ -18258,7 +18282,7 @@ snapshots:
       lodash.isstring: 4.0.1
       lodash.once: 4.1.1
       ms: 2.1.3
-      semver: 7.7.3
+      semver: 7.8.5
 
   jstat@1.9.6: {}
 
@@ -19345,7 +19369,7 @@ snapshots:
       cosmiconfig: 8.3.6(typescript@5.9.3)
       jiti: 1.21.7
       postcss: 8.5.31
-      semver: 7.7.3
+      semver: 7.8.5
       webpack: 5.104.1(@swc/core@1.15.3)(esbuild@0.28.1)(webpack-cli@7.0.3)
     transitivePeerDependencies:
       - typescript
@@ -20395,10 +20419,6 @@ snapshots:
       pkijs: 3.4.0
 
   semver@6.3.1: {}
-
-  semver@7.7.3: {}
-
-  semver@7.7.4: {}
 
   semver@7.8.5: {}
 
@@ -21741,7 +21761,7 @@ snapshots:
       json5: 2.2.3
       lodash.memoize: 4.1.2
       make-error: 1.3.6
-      semver: 7.7.3
+      semver: 7.8.5
       type-fest: 4.41.0
       typescript: 5.9.3
       yargs-parser: 21.1.1
