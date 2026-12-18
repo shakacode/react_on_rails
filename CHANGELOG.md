@@ -56,7 +56,7 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   overwrite a mounted component's DOM or leave it showing stale props. Components need a fixed `id:` to survive
   a morph, because random DOM ids change on every response.
   Fixes [Issue 5232](https://github.com/shakacode/react_on_rails/issues/5232).
-  [PR PENDING](https://github.com/shakacode/react_on_rails/pulls) by [justin808](https://github.com/justin808).
+  [PR 5404](https://github.com/shakacode/react_on_rails/pull/5404) by [justin808](https://github.com/justin808).
 
 - **`react_component` prerenders no longer replay console output logged after an earlier render returned**: With
   an ExecJS runtime that keeps its JavaScript context between calls and runs promise callbacks after a call (such as
