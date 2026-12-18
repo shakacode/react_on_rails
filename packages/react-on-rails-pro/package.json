@@ -118,6 +118,10 @@
   "devDependencies": {
     "@tanstack/react-router": "1.171.0",
     "@tanstack/store": "0.11.3",
+    "tanstack-router-guard-1.139.0": "npm:@tanstack/react-router@1.139.0",
+    "tanstack-router-guard-1.163.3": "npm:@tanstack/react-router@1.163.3",
+    "tanstack-router-guard-1.170.18": "npm:@tanstack/react-router@1.170.18",
+    "tanstack-router-guard-1.170.19": "npm:@tanstack/react-router@1.170.19",
     "@types/mock-fs": "^4.13.4",
     "mock-fs": "^5.5.0",
     "react": "19.3.1",
