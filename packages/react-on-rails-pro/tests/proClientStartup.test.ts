@@ -158,7 +158,7 @@ describe('proClientStartup Turbo Frame listeners', () => {
     appendComponentDom(newPage, 'updated', '{"changed":true}');
     const newContainer = (domId: string) => newPage.querySelector(`[id="${domId}"]`) as Element;
 
-    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph' });
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
     expect(dispatchBeforeMorphElement(document.getElementById('kept') as Element, newContainer('kept'))).toBe(
       false,
     );
@@ -182,16 +182,32 @@ describe('proClientStartup Turbo Frame listeners', () => {
     expect(teardowns.get('kept')).not.toHaveBeenCalled();
   });
 
-  it('leaves components alone during a morph no page or frame render started, such as a Turbo Stream', async () => {
+  it('handles a frame morph and leaves a Turbo Stream morph alone, even while a page morph render waits', async () => {
+    const frame = document.getElementById('frame') as Element;
+    await renderOrHydrateComponent(appendComponentDom(frame, 'framed'));
     await renderOrHydrateComponent(appendComponentDom(document.body, 'streamed'));
-    const newContent = document.createElement('div');
-    appendComponentDom(newContent, 'streamed', '{"changed":true}');
+    const newFrame = document.createElement('turbo-frame');
+    appendComponentDom(newFrame, 'framed', '{"changed":true}');
+    const streamContent = document.createElement('div');
+    appendComponentDom(streamContent, 'streamed', '{"changed":true}');
+    const newPage = document.createElement('body');
+    appendComponentDom(newPage, 'streamed', '{"other":true}');
 
+    frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
+    frame.dispatchEvent(new Event('turbo:before-frame-morph', { bubbles: true }));
+    const framed = document.getElementById('framed') as Element;
+    expect(dispatchBeforeMorphElement(framed, newFrame.querySelector('[id="framed"]') as Element)).toBe(true);
+    expect(teardowns.get('framed')).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+
+    // A paused page morph render: its morph has not started, so a stream morph now is not part of it.
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
     const streamed = document.getElementById('streamed') as Element;
-    expect(dispatchBeforeMorphElement(streamed, newContent.querySelector('[id="streamed"]') as Element)).toBe(
-      true,
-    );
+    expect(
+      dispatchBeforeMorphElement(streamed, streamContent.querySelector('[id="streamed"]') as Element),
+    ).toBe(true);
     expect(teardowns.get('streamed')).not.toHaveBeenCalled();
+    dispatchPageEvent('turbo:morph');
   });
 
   it('ignores morph events when turbo is not enabled', async () => {
