@@ -20,6 +20,7 @@ import { isRendererTeardownResult } from './rendererTeardown.ts';
 import { buildRootErrorCallbackOptions } from './rootErrorHandlers.ts';
 import { convertToError } from './errorUtils.ts';
 import { isThenable } from './isThenable.ts';
+import { componentSpecSignature, componentSpecSignatureWithin } from './turbolinksUtils.ts';
 
 const REACT_ON_RAILS_STORE_ATTRIBUTE = 'data-js-react-on-rails-store';
 // Emitted by generate_component_script in lib/react_on_rails/pro_helper.rb
@@ -60,6 +61,10 @@ type RenderedEntry =
 
 // Track all rendered roots for cleanup
 const renderedRoots = new Map<string, RenderedEntry>();
+
+// The spec (component name and props) each container was last rendered from, so a Turbo morph can
+// tell whether the new page still renders the same component there.
+const renderedSpecs = new WeakMap<Element, string>();
 
 /**
  * Invokes a renderer teardown, swallowing async rejections so a failing teardown cannot produce an
@@ -469,6 +474,7 @@ function renderElement(el: Element, railsContext: RailsContext): void {
         renderedRoots.delete(domNodeId);
       }
 
+      renderedSpecs.set(domNode, componentSpecSignature(el));
       const componentObj = ComponentRegistry.get(name);
       const delegation = delegateToRenderer(componentObj, props, railsContext, domNodeId, trace);
       if (delegation.delegated) {
@@ -695,6 +701,31 @@ export function unmountDetachedComponents(domNodeIds: string[]): void {
     }
     renderedRoots.delete(domNodeId);
   });
+}
+
+/**
+ * Called when a Turbo 8 morph is about to morph `container` into `newContainer`. Returns true when
+ * `container` holds a mounted component and the new page renders the same component with the same
+ * props there: the component stays mounted and the morph must leave its container alone, since
+ * morphing would overwrite the DOM React manages. When the component or its props changed, unmounts
+ * it and returns false, so the morph replaces the container's content and the page or frame sweep
+ * that follows mounts the component again with the new props.
+ */
+export function keepMountedComponentThroughMorph(container: Element, newContainer: Element): boolean {
+  const domNodeId = container.id;
+  const entry = domNodeId ? renderedRoots.get(domNodeId) : undefined;
+  if (!entry || entry.domNode !== container) return false;
+
+  const newSpec = componentSpecSignatureWithin(newContainer.getRootNode(), domNodeId);
+  if (newSpec !== null && newSpec === renderedSpecs.get(container)) return true;
+
+  try {
+    teardownEntry(entry, domNodeId);
+  } catch (error) {
+    console.error(teardownErrorLabel(entry, domNodeId), error);
+  }
+  renderedRoots.delete(domNodeId);
+  return false;
 }
 
 /**

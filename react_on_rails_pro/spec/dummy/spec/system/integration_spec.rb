@@ -586,3 +586,67 @@ describe "Turbo Frame navigation", :js do
     expect(probe_events("outside-frame", "unmounted")).to eq(0)
   end
 end
+
+# Issue #5232: a Turbo 8 morph updates the page or frame in place. The Pro client must unmount the roots
+# whose containers it removes, mount the components it inserts, mount a component again when its props
+# change, and leave every other root mounted. A frame morph runs every inline script in the frame again,
+# so this also checks that the kept components are not mounted twice.
+describe "Turbo morph", :js do
+  def probe_events(test_id, event)
+    events = page.evaluate_script("window.__TURBO_FRAME_PROBE_EVENTS__ || []")
+    events.count { |entry| entry["testId"] == test_id && entry["event"] == event }
+  end
+
+  def expect_mounted(test_id, text = nil)
+    selector = "[data-testid='#{test_id}'][data-mounted='true']"
+    text ? expect(page).to(have_css(selector, text:)) : expect(page).to(have_css(selector))
+  end
+
+  it "keeps, updates, removes, and adds components on a morph page refresh" do
+    visit "/turbo_morph_refresh"
+    %w[morph-kept morph-updated morph-removed].each { |test_id| expect_mounted(test_id) }
+    # Survives only if the refresh morphs the page instead of reloading it.
+    page.execute_script("window.__TURBO_MORPH_MARKER__ = true")
+
+    click_on "Refresh with morph"
+
+    expect_mounted("morph-added")
+    expect_mounted("morph-updated", "Updated island v2")
+    expect(page).to have_no_css("[data-testid='morph-removed']")
+    # The kept island still shows what React rendered, though its server markup is empty.
+    expect_mounted("morph-kept")
+    expect(page.evaluate_script("window.__TURBO_MORPH_MARKER__")).to be(true)
+    expect(probe_events("morph-kept", "unmounted")).to eq(0)
+    expect(probe_events("morph-kept", "mounted")).to eq(1)
+    expect(probe_events("morph-updated", "unmounted")).to eq(1)
+    expect(probe_events("morph-updated", "mounted")).to eq(2)
+    expect(probe_events("morph-removed", "unmounted")).to eq(1)
+    expect(probe_events("morph-added", "mounted")).to eq(1)
+  end
+
+  it "keeps, updates, removes, and adds components when a frame reloads with a morph" do
+    visit "/turbo_frame_morph"
+    %w[frame-morph-outside frame-morph-kept frame-morph-updated frame-morph-removed].each do |test_id|
+      expect_mounted(test_id)
+    end
+    page.execute_script("window.__TURBO_MORPH_MARKER__ = true")
+
+    page.execute_script(<<~JS)
+      document.cookie = "turbo_frame_morph_step=2; path=/";
+      document.getElementById("morph-frame").reload();
+    JS
+
+    expect_mounted("frame-morph-added")
+    expect_mounted("frame-morph-updated", "Updated frame island v2")
+    expect(page).to have_no_css("[data-testid='frame-morph-removed']")
+    expect_mounted("frame-morph-kept")
+    expect(page.evaluate_script("window.__TURBO_MORPH_MARKER__")).to be(true)
+    expect(probe_events("frame-morph-outside", "unmounted")).to eq(0)
+    expect(probe_events("frame-morph-kept", "unmounted")).to eq(0)
+    expect(probe_events("frame-morph-kept", "mounted")).to eq(1)
+    expect(probe_events("frame-morph-updated", "unmounted")).to eq(1)
+    expect(probe_events("frame-morph-updated", "mounted")).to eq(2)
+    expect(probe_events("frame-morph-removed", "unmounted")).to eq(1)
+    expect(probe_events("frame-morph-added", "mounted")).to eq(1)
+  end
+end

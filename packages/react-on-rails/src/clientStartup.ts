@@ -1,13 +1,19 @@
 // Core package: Renders all components after full page load
 // Pro package: Can hydrate before page load and supports on-demand rendering
 import {
+  keepMountedComponentThroughMorph,
   mountedComponentIdsWithin,
   renderAllComponents,
   renderComponentsWithin,
   unmountDetachedComponents,
 } from './ClientRenderer.ts';
 import { onPageLoaded } from './pageLifecycle.ts';
-import { debugTurbolinks, turboInstalled } from './turbolinksUtils.ts';
+import {
+  debugTurbolinks,
+  isTurboMorphRender,
+  turboInstalled,
+  turboMorphNewElement,
+} from './turbolinksUtils.ts';
 
 export function reactOnRailsPageLoaded() {
   debugTurbolinks('reactOnRailsPageLoaded');
@@ -44,6 +50,37 @@ function onTurboFrameRender(event: Event): void {
   renderComponentsWithin(frame);
 }
 
+// A Turbo 8 morph updates the DOM in place: a page refresh with `turbo-refresh-method` set to morph,
+// or a `<turbo-frame refresh="morph">` reload. Mounted components follow the same model as frame
+// navigation: the morph keeps a component whose container it keeps with the same spec, unmounts one
+// whose container it removes, and the sweep after it mounts the components it inserts. The frame
+// listeners above already run that sweep for a frame morph; a page morph keeps the page loaded (see
+// pageLifecycle), so here record the page's components before it and unmount the removed ones after.
+let componentIdsBeforePageMorph: string[] = [];
+
+function onTurboBeforeRender(event: Event): void {
+  if (!turboInstalled() || !isTurboMorphRender(event)) return;
+  componentIdsBeforePageMorph = mountedComponentIdsWithin(document.body);
+}
+
+function onTurboMorph(): void {
+  if (!turboInstalled()) return;
+  debugTurbolinks('turbo:morph: unmounting components the morph removed');
+  unmountDetachedComponents(componentIdsBeforePageMorph);
+  componentIdsBeforePageMorph = [];
+}
+
+function onTurboBeforeMorphElement(event: Event): void {
+  const newElement = turboMorphNewElement(event);
+  if (
+    newElement &&
+    event.target instanceof Element &&
+    keepMountedComponentThroughMorph(event.target, newElement)
+  ) {
+    event.preventDefault();
+  }
+}
+
 export function clientStartup() {
   // Check if server rendering
   if (globalThis.document === undefined) {
@@ -64,4 +101,7 @@ export function clientStartup() {
   onPageLoaded(reactOnRailsPageLoaded);
   document.addEventListener('turbo:before-frame-render', onTurboBeforeFrameRender);
   document.addEventListener('turbo:frame-render', onTurboFrameRender);
+  document.addEventListener('turbo:before-render', onTurboBeforeRender);
+  document.addEventListener('turbo:morph', onTurboMorph);
+  document.addEventListener('turbo:before-morph-element', onTurboBeforeMorphElement);
 }

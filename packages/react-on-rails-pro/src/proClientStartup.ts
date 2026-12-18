@@ -17,11 +17,18 @@
 
 import { getRailsContext } from 'react-on-rails/context';
 import { onPageLoaded, onPageUnloaded } from 'react-on-rails/pageLifecycle';
-import { debugTurbolinks, turboInstalled } from 'react-on-rails/turbolinksUtils';
+import {
+  debugTurbolinks,
+  isTurboMorphRender,
+  turboInstalled,
+  turboMorphNewElement,
+} from 'react-on-rails/turbolinksUtils';
 import {
   renderOrHydrateCompleteComponents,
   hydrateCompleteStores,
+  keepMountedComponentThroughMorph,
   mountedComponentIdsWithin,
+  renderOrHydrateComponentsWithin,
   unmountAll,
   unmountDetachedComponents,
 } from './ClientSideRenderer.ts';
@@ -33,11 +40,14 @@ function reactOnRailsPageUnloaded(): void {
 }
 
 // A Turbo Frame navigation replaces only the frame's content and fires frame events instead of
-// turbo:before-render/turbo:render, so the page lifecycle never sees it. The new content mounts
+// turbo:before-render/turbo:render, so the page lifecycle never sees it. The new content usually mounts
 // through the inline script each component emits. Before the render, record which components the
-// frame holds; after it, unmount those the render removed. Unmounting only after turbo:frame-render
-// leaves components intact when an app pauses or cancels the render (e.g. to animate the frame), and
-// limiting it to the recorded ids leaves alone components elsewhere that happen to be detached.
+// frame holds; after it, unmount those the render removed, then mount any component its script did
+// not. A frame morph needs that last step: it keeps matching inline scripts in place and copies the
+// response's CSP nonce onto them, so the browser blocks them when Turbo runs them again. Unmounting
+// only after turbo:frame-render leaves components intact when an app pauses or cancels the render
+// (e.g. to animate the frame), and limiting it to the recorded ids leaves alone components elsewhere
+// that happen to be detached.
 const componentIdsBeforeFrameRender = new WeakMap<Element, string[]>();
 
 function turboFrameTarget(event: Event): Element | null {
@@ -56,6 +66,39 @@ function onTurboFrameRender(event: Event): void {
   if (!frame) return;
   unmountDetachedComponents(componentIdsBeforeFrameRender.get(frame) ?? []);
   componentIdsBeforeFrameRender.delete(frame);
+  void renderOrHydrateComponentsWithin(frame);
+}
+
+// A Turbo 8 morph updates the DOM in place: a page refresh with `turbo-refresh-method` set to morph,
+// or a `<turbo-frame refresh="morph">` reload. Mounted components follow the same model as frame
+// navigation: the morph keeps a component whose container it keeps with the same spec, unmounts one
+// whose container it removes, and the components it inserts mount through their inline scripts and the
+// page-loaded sweep. The frame listeners above already unmount after a frame morph; a page morph keeps the
+// page loaded (see pageLifecycle), so here record the page's components before it and unmount the
+// removed ones after.
+let componentIdsBeforePageMorph: string[] = [];
+
+function onTurboBeforeRender(event: Event): void {
+  if (!turboInstalled() || !isTurboMorphRender(event)) return;
+  componentIdsBeforePageMorph = mountedComponentIdsWithin(document.body);
+}
+
+function onTurboMorph(): void {
+  if (!turboInstalled()) return;
+  debugTurbolinks('turbo:morph [PRO]: unmounting components the morph removed');
+  unmountDetachedComponents(componentIdsBeforePageMorph);
+  componentIdsBeforePageMorph = [];
+}
+
+function onTurboBeforeMorphElement(event: Event): void {
+  const newElement = turboMorphNewElement(event);
+  if (
+    newElement &&
+    event.target instanceof Element &&
+    keepMountedComponentThroughMorph(event.target, newElement)
+  ) {
+    event.preventDefault();
+  }
 }
 
 export function proClientStartup() {
@@ -91,4 +134,7 @@ export function proClientStartup() {
   onPageUnloaded(reactOnRailsPageUnloaded);
   document.addEventListener('turbo:before-frame-render', onTurboBeforeFrameRender);
   document.addEventListener('turbo:frame-render', onTurboFrameRender);
+  document.addEventListener('turbo:before-render', onTurboBeforeRender);
+  document.addEventListener('turbo:morph', onTurboMorph);
+  document.addEventListener('turbo:before-morph-element', onTurboBeforeMorphElement);
 }

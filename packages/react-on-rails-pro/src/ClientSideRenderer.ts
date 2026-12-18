@@ -28,7 +28,11 @@ import { getRailsContext, resetRailsContext } from 'react-on-rails/context';
 import { isRendererTeardownResult } from 'react-on-rails/@internal/rendererTeardown';
 import { supportsRootApi, unmountComponentAtNode } from 'react-on-rails/reactApis';
 import reactHydrateOrRender from 'react-on-rails/reactHydrateOrRender';
-import { debugTurbolinks } from 'react-on-rails/turbolinksUtils';
+import {
+  componentSpecSignature,
+  componentSpecSignatureWithin,
+  debugTurbolinks,
+} from 'react-on-rails/turbolinksUtils';
 import { isThenable } from 'react-on-rails/@internal/isThenable';
 import { REACT_ON_RAILS_PERFORMANCE_MARKS_QUEUE } from './browserPerformanceMarks.ts';
 import type { RSCPreloadedPayloadGlobals } from './rscPayloadGlobals.ts';
@@ -229,6 +233,10 @@ class ComponentRenderer {
 
   private ssrIdentifierPrefix?: string;
 
+  // The component name and props this renderer was created from, so a Turbo morph can tell whether the
+  // new page still renders the same component into its node.
+  private spec?: string;
+
   private state: 'unmounted' | 'rendering' | 'rendered';
 
   private root?: Root;
@@ -256,6 +264,7 @@ class ComponentRenderer {
         : domIdOrElement;
     if (!el) return;
 
+    this.spec = componentSpecSignature(el);
     this.ssrIdentifierPrefix = getSsrIdentifierPrefix(el);
 
     const storeDependencies = el.getAttribute('data-store-dependencies');
@@ -297,6 +306,14 @@ class ComponentRenderer {
   isWithin(container: Element): boolean {
     const domNode = this.currentDomNode();
     return domNode !== null && container.contains(domNode);
+  }
+
+  rendersInto(domNode: Element): boolean {
+    return this.currentDomNode() === domNode;
+  }
+
+  wasCreatedFromSpec(spec: string | null): boolean {
+    return spec !== null && spec === this.spec;
   }
 
   isDetached(): boolean {
@@ -562,6 +579,16 @@ export const renderOrHydrateAllComponents = () =>
   forAllElementsAsync('.js-react-on-rails-component', renderOrHydrateComponent);
 
 /**
+ * Render or hydrate the components inside `container`, such as a Turbo Frame that just rendered. A
+ * component already rendering into its node is left as is.
+ */
+export const renderOrHydrateComponentsWithin = async (container: Element): Promise<void> => {
+  await Promise.all(
+    Array.from(container.querySelectorAll('.js-react-on-rails-component')).map(renderOrHydrateComponent),
+  );
+};
+
+/**
  * The DOM ids of the components inside `container` that are mounted or still waiting to render, such
  * as the components of a Turbo Frame about to render new content.
  */
@@ -587,6 +614,27 @@ export function unmountDetachedComponents(domNodeIds: string[]): void {
     // Drop the entry so new content with the same DOM id mounts a fresh renderer.
     renderedRoots.delete(domNodeId);
   });
+}
+
+/**
+ * Called when a Turbo 8 morph is about to morph `container` into `newContainer`. Returns true when
+ * `container` holds a mounted or rendering component and the new page renders the same component with
+ * the same props there: the component stays mounted and the morph must leave its container alone, since
+ * morphing would overwrite the DOM React manages. When the component or its props changed, unmounts it
+ * and returns false, so the morph replaces the container's content and the sweep that follows mounts the
+ * component again with the new props.
+ */
+export function keepMountedComponentThroughMorph(container: Element, newContainer: Element): boolean {
+  const domNodeId = container.id;
+  const root = domNodeId ? renderedRoots.get(domNodeId) : undefined;
+  if (!root?.rendersInto(container)) return false;
+
+  if (root.wasCreatedFromSpec(componentSpecSignatureWithin(newContainer.getRootNode(), domNodeId)))
+    return true;
+
+  root.unmount();
+  renderedRoots.delete(domNodeId);
+  return false;
 }
 
 function unmountAllComponents(): void {
