@@ -20,6 +20,7 @@
 import type { RendererFunction } from 'react-on-rails/types';
 import * as ComponentRegistry from '../src/ComponentRegistry.ts';
 import * as StoreRegistry from '../src/StoreRegistry.ts';
+import * as CallbackRegistryModule from '../src/CallbackRegistry.ts';
 import { renderOrHydrateComponent, unmountAll } from '../src/ClientSideRenderer.ts';
 import { proClientStartup } from '../src/proClientStartup.ts';
 
@@ -255,6 +256,35 @@ describe('proClientStartup Turbo Frame listeners', () => {
 
     await renderOrHydrateComponent(flakySpec);
     expect(teardowns.has('flaky')).toBe(true);
+  });
+
+  it('does not keep a component still waiting for its store through a page morph, so the sweep starts it again', async () => {
+    const waitingSpec = appendComponentDom(document.body, 'waiting');
+    waitingSpec.setAttribute('data-store-dependencies', '["LateStore"]');
+    void renderOrHydrateComponent(waitingSpec);
+    const newPage = document.createElement('body');
+    appendComponentDom(newPage, 'waiting').setAttribute('data-store-dependencies', '["LateStore"]');
+
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
+    const waiting = document.getElementById('waiting') as Element;
+    expect(dispatchBeforeMorphElement(waiting, newPage.querySelector('[id="waiting"]') as Element)).toBe(
+      true,
+    );
+    dispatchPageEvent('turbo:morph');
+
+    const rendered = renderOrHydrateComponent(waitingSpec);
+    StoreRegistry.register({ LateStore: () => ({ name: 'late store' }) as never });
+    StoreRegistry.setStore('LateStore', { name: 'late store' } as never);
+    await rendered;
+    expect(teardowns.has('waiting')).toBe(true);
+  });
+
+  it('gives the components a frame render brings in a new registry window', () => {
+    const reset = jest.spyOn(CallbackRegistryModule, 'resetRegistryTimeouts');
+    const frame = document.getElementById('frame') as Element;
+    frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
+    expect(reset).toHaveBeenCalledTimes(1);
+    reset.mockRestore();
   });
 
   it('ignores morph events when turbo is not enabled', async () => {

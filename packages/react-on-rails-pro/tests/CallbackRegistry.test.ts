@@ -176,4 +176,31 @@ describe('CallbackRegistry', () => {
     registry.set('AddedByMorph', 'added-by-morph');
     await expect(morphWait).resolves.toBe('added-by-morph');
   });
+
+  it('gives each page load a new window to register, even when the registry timed out after the last unload', async () => {
+    jest.useFakeTimers();
+    const railsContext = document.createElement('div');
+    railsContext.id = 'js-react-on-rails-context';
+    railsContext.textContent = JSON.stringify({
+      componentRegistryTimeout: 5,
+      serverSide: false,
+      rorPro: true,
+    });
+    document.body.appendChild(railsContext);
+    const registry = new CallbackRegistry<string>('component');
+    const firstWait = registry.getOrWaitForItem('MissingOnFirstLoad');
+    mockPageLoadedCallbacks.forEach((callback) => {
+      void callback();
+    });
+    jest.advanceTimersByTime(5);
+    await expect(firstWait).rejects.toThrow(/MissingOnFirstLoad/);
+
+    // A Turbo 8 page morph loads the page again without unloading it.
+    mockPageLoadedCallbacks.forEach((callback) => {
+      void callback();
+    });
+    const morphWait = registry.getOrWaitForItem('AddedByMorph');
+    registry.set('AddedByMorph', 'added-by-morph');
+    await expect(morphWait).resolves.toBe('added-by-morph');
+  });
 });

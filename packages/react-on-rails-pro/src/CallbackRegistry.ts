@@ -107,6 +107,9 @@ export default class CallbackRegistry<T> {
 
     onPageLoaded(() => {
       this.pageLoaded = true;
+      // Each page load gives its components a new window to register, including a Turbo 8 page morph,
+      // which loads the page again without unloading it.
+      this.timedout = false;
       this.startTimeout();
     });
 
@@ -123,7 +126,7 @@ export default class CallbackRegistry<T> {
 
   resetTimeout(): void {
     this.timedout = false;
-    // The earlier load's timer must not expire during the morph; the next page load starts a new one.
+    // The earlier timer must not expire during the morph; the next wait or page load starts a new one.
     this.clearPendingTimeout();
   }
 

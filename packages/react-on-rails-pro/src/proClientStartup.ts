@@ -65,7 +65,10 @@ function turboFrameTarget(event: Event): Element | null {
 
 function onTurboBeforeFrameRender(event: Event): void {
   const frame = turboFrameTarget(event);
-  if (frame) componentIdsBeforeFrameRender.set(frame, mountedComponentIdsWithin(frame));
+  if (!frame) return;
+  componentIdsBeforeFrameRender.set(frame, mountedComponentIdsWithin(frame));
+  // The frame's new components and stores get their own window to register, as a page load's do.
+  resetRegistryTimeouts();
 }
 
 function onTurboFrameRender(event: Event): void {
