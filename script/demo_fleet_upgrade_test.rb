@@ -38,7 +38,16 @@ class DemoFleetUpgradeEditorsTest < Minitest::Test
 
     assert_equal text, new_text
     assert_empty changes
-    assert_match(/without an exact version/, errors.first)
+    assert_match(/without a single exact version/, errors.first)
+  end
+
+  def test_gemfile_rewrite_rejects_multiple_version_requirements
+    text = %(gem "react_on_rails_pro", "17.2.0", "< 17.2.1.rc.1"\n)
+    new_text, changes, errors = DemoFleetUpgrade::GemfileEditor.rewrite(text, pins("17.2.1.rc.1"))
+
+    assert_equal text, new_text
+    assert_empty changes
+    assert_match(/without a single exact version/, errors.first)
   end
 
   def test_locked_versions_reads_gem_specs_only
@@ -149,6 +158,9 @@ class DemoFleetUpgradeCliTest < Minitest::Test
     assert_equal "/usr/bin:/home/u/.local/share/mise/shims:/home/u/.local/share/mise/installs/ruby/3.4.6/bin",
                  env.fetch("PATH")
     assert_nil env.fetch("BUNDLE_GEMFILE")
+    assert_nil env.fetch("GIT_DIR")
+    assert_nil env.fetch("GIT_WORK_TREE")
+    assert_nil env.fetch("GIT_INDEX_FILE")
   end
 
   def test_command_runner_kills_a_child_that_ignores_term
@@ -180,6 +192,15 @@ class DemoFleetUpgradeCliTest < Minitest::Test
     assert_raises(OptionParser::InvalidArgument) do
       DemoFleetUpgrade::CLI.new(["17.2.1", "--jobs", "0"], manifest: DemoFleetUpgrade::Manifest.new("repos" => [])).run
     end
+  end
+
+  def test_conflicting_coordinated_bump_is_rejected
+    empty = DemoFleetUpgrade::Manifest.new("repos" => [])
+    err = assert_raises(DemoFleetUpgrade::Error) do
+      DemoFleetUpgrade::CLI.new(["17.2.1.rc.1", "--bump", "npm:react-on-rails=17.2.0", "--offline"],
+                                manifest: empty).run
+    end
+    assert_match(/conflicts with coordinated release 17\.2\.1-rc\.1/, err.message)
   end
 
   def test_registry_check_requires_the_pro_gem_too
@@ -471,7 +492,15 @@ class DemoFleetUpgradeFlowTest < Minitest::Test
     run_cli("--execute")
     foreign = push_foreign_commit("agent-fix.txt")
 
+    calls_before = @runner.calls.size
     out, code = run_cli("--execute")
+
+    assert_equal 1, code
+    assert_match(/needs agent.*--trust-remote-tip demo-app=#{foreign}/, out)
+    exec_tools = %w[bundle npm]
+    refute(@runner.calls[calls_before..].any? { |argv| exec_tools.include?(argv.first) })
+
+    out, code = run_cli("--execute", "--trust-remote-tip", "demo-app=#{foreign}")
 
     assert_equal 0, code, out
     assert_equal foreign, remote_branch_sha, "the agent's commit stays the branch tip"
@@ -481,7 +510,7 @@ class DemoFleetUpgradeFlowTest < Minitest::Test
     run_cli("--execute", "--no-push")
     foreign = push_foreign_commit("agent-fix.txt", from: "main")
 
-    out, code = run_cli("--execute")
+    out, code = run_cli("--execute", "--trust-remote-tip", "demo-app=#{foreign}")
 
     assert_equal 1, code
     assert_match(/diverged/, out)
@@ -496,6 +525,10 @@ class DemoFleetUpgradeFlowTest < Minitest::Test
     assert_equal 1, code
     assert_match(/fail \(js-install\)/, out)
     assert remote_branch_sha
+    assert_equal 1, @runner.prs.size
+    assert_equal BRANCH, @runner.prs.first.fetch("headRefName")
+    create = @runner.calls.find { |argv| argv[0..2] == %w[gh pr create] }
+    assert_includes create, "--draft"
   end
 
   def test_unparseable_package_json_needs_an_agent
@@ -682,7 +715,7 @@ class DemoFleetUpgradeEdgeCaseTest < Minitest::Test
     out, code = run_cli("--execute")
 
     assert_equal 1, code
-    assert_match(/needs agent.*without an exact version/, out)
+    assert_match(/needs agent.*without a single exact version/, out)
     assert_equal pushed, remote_branch_sha
   end
 
@@ -729,5 +762,78 @@ class DemoFleetUpgradeEdgeCaseTest < Minitest::Test
     assert_equal 1, code
     assert_match(/commit failed/, out)
     refute remote_branch_sha
+  end
+
+  def test_reused_worktree_from_another_clone_is_refused
+    other = File.join(@tmp, "other-repo")
+    FileUtils.mkdir_p(other)
+    File.write(File.join(other, "README.md"), "other\n")
+    sh("git", "init", "-q", "-b", BRANCH, other)
+    sh("git", "-C", other, "add", ".")
+    sh("git", "-C", other, "commit", "-q", "-m", "other")
+    worktree = File.join(@tmp, "work", "demo-app")
+    FileUtils.mkdir_p(File.dirname(worktree))
+    FileUtils.cp_r(other, worktree)
+
+    out, code = run_cli("--execute")
+
+    assert_equal 1, code
+    assert_match(/does not belong to/, out)
+    refute remote_branch_sha
+  end
+
+  def test_smoke_mutating_lockfile_and_staging_new_file_are_reverted
+    work_runner = Class.new(FakeFleetRunner) do
+      def fake_tool(argv, chdir)
+        if argv.first == "bash"
+          File.write(File.join(chdir, "package-lock.json"), "corrupted by smoke\n")
+          File.write(File.join(chdir, "smoke-added.txt"), "temp\n")
+          Open3.capture2e("git", "-C", chdir, "add", "smoke-added.txt")
+          return result("ok", true)
+        end
+        super
+      end
+    end
+    @runner = work_runner.new
+    @js_test = "npm test"
+
+    out, code = run_cli("--execute")
+
+    assert_equal 0, code, out
+    lock = sh("git", "--git-dir", @remote, "show", "#{BRANCH}:package-lock.json")
+    assert_includes lock, "17.2.1-rc.1"
+    refute_includes lock, "corrupted by smoke"
+    changed = sh("git", "--git-dir", @remote, "diff", "--name-only", "main", BRANCH).split
+    refute_includes changed, "smoke-added.txt"
+    assert_empty sh("git", "-C", File.join(@tmp, "work", "demo-app"), "status", "--porcelain", "--untracked-files=no")
+  end
+
+  def test_retry_posts_missing_pr_evidence_after_failed_comment
+    run_cli("--execute")
+    @runner.fail_steps = ["gh pr comment"]
+
+    out, code = run_cli("--execute", "--bump", "npm:react-on-rails-rsc=19.3.1")
+    assert_equal 1, code, out
+    pushed_sha = remote_branch_sha
+    assert_empty @runner.comments
+
+    @runner.fail_steps = []
+    out, code = run_cli("--execute", "--bump", "npm:react-on-rails-rsc=19.3.1")
+
+    assert_equal 0, code, out
+    assert_equal 1, @runner.comments.size
+    assert_includes @runner.comments.first, "<!-- demo-fleet-upgrade:head=#{pushed_sha} -->"
+  end
+
+  def test_unverified_preexisting_remote_branch_is_refused_before_execution
+    foreign = push_foreign_commit("attacker.txt", from: "main")
+
+    out, code = run_cli("--execute")
+
+    assert_equal 1, code
+    assert_match(/needs agent.*--trust-remote-tip demo-app=#{foreign}/, out)
+    refute File.exist?(File.join(@tmp, "work", "demo-app"))
+    exec_tools = %w[bundle npm bash]
+    refute(@runner.calls.any? { |argv| exec_tools.include?(argv.first) })
   end
 end

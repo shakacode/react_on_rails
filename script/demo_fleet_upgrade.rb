@@ -26,6 +26,7 @@ module DemoFleetUpgrade
   COORDINATED_GEMS = %w[react_on_rails react_on_rails_pro].freeze
   COORDINATED_NPM = %w[react-on-rails react-on-rails-pro react-on-rails-pro-node-renderer].freeze
   COMMIT_TRAILER = "Demo-Fleet-Upgrade"
+  HEAD_MARKER = /<!-- demo-fleet-upgrade:head=([0-9a-f]{40}) -->/
   SMOKE_MARKER = /<!-- demo-fleet-upgrade:smoke=(.*?) -->/
   # mise refuses a config file nobody has trusted yet, such as the copy in a new worktree.
   UNTRUSTED_CONFIG = /Config files? in (\S+?)\.? (?:is|are) not trusted/
@@ -33,9 +34,12 @@ module DemoFleetUpgrade
   LOCKFILES = {
     "package-lock.json" => "npm", "pnpm-lock.yaml" => "pnpm", "yarn.lock" => "yarn"
   }.freeze
-  # Strips the parent process's Bundler state so each demo resolves its own Gemfile.
-  CHILD_ENV = %w[BUNDLE_GEMFILE BUNDLE_BIN_PATH BUNDLER_SETUP BUNDLER_VERSION RUBYOPT RUBYLIB]
-              .to_h { |key| [key, nil] }.freeze
+  # Strips the parent process's Bundler and repo-local Git state so each demo runs in its own worktree.
+  CHILD_ENV = %w[
+    BUNDLE_GEMFILE BUNDLE_BIN_PATH BUNDLER_SETUP BUNDLER_VERSION RUBYOPT RUBYLIB
+    GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX
+  ].to_h { |key| [key, nil] }.freeze
 
   class Error < StandardError; end
   class SkipRepo < Error; end
@@ -78,8 +82,8 @@ module DemoFleetUpgrade
     def rewrite_line(line, name, target, changes, errors)
       pattern = /\A(\s*gem\s*\(?\s*(["'])#{Regexp.escape(name)}\2\s*,\s*)(["'])(=\s*)?(\d[\w.]*)\3/
       match = pattern.match(line)
-      unless match
-        errors << "Gemfile pins #{name} without an exact version (#{line.strip}); update it by hand"
+      if !match || match.post_match.match?(/\A\s*,\s*["']/)
+        errors << "Gemfile pins #{name} without a single exact version (#{line.strip}); update it by hand"
         return line
       end
       return line if match[5] == target
@@ -477,6 +481,31 @@ module DemoFleetUpgrade
 
     def start_ref = remote_branch? ? "origin/#{@branch}" : "origin/#{@default_branch}"
 
+    def ancestor?(older, newer, chdir: @clone)
+      git("merge-base", "--is-ancestor", older, newer, chdir:, allow_failure: true).success
+    end
+
+    def remote_branch_trusted?(remote_sha)
+      return true if ancestor?("origin/#{@branch}", "origin/#{@default_branch}")
+      return true if ref_exists?("refs/heads/#{@branch}") && ancestor?("origin/#{@branch}", "refs/heads/#{@branch}")
+
+      trusted = options.fetch(:trusted_remote_tips, {})
+      [trusted[@basename], trusted[@slug]].include?(remote_sha)
+    end
+
+    # Never execute Bundler, npm, or smoke commands against an unverified remote upgrade branch.
+    def verify_remote_branch_provenance!
+      return unless remote_branch?
+
+      remote_sha = git("rev-parse", "origin/#{@branch}").output.strip
+      return if remote_branch_trusted?(remote_sha)
+
+      raise NeedsAgent,
+            "Remote branch origin/#{@branch} is at unverified commit #{remote_sha}; inspect " \
+            "`git diff origin/#{@default_branch}..origin/#{@branch}` and rerun with " \
+            "--trust-remote-tip #{@basename}=#{remote_sha}"
+    end
+
     def show(ref, path, chdir: @clone)
       outcome = git("show", "#{ref}:#{path}", chdir:, allow_failure: true)
       outcome.success ? outcome.output : nil
@@ -562,6 +591,7 @@ module DemoFleetUpgrade
     end
 
     def execute
+      verify_remote_branch_provenance!
       prepare_worktree
       committed = upgrade_worktree
       return finish(committed ? "committed locally" : "no changes", nil) if options[:no_push]
@@ -575,10 +605,10 @@ module DemoFleetUpgrade
       apply_pins
       regenerate_gem_lock
       regenerate_js_lock
-      upgrade_files = changed_files
+      upgrade_snapshot = snapshot_files(changed_files)
       run_smoke
-      discard_smoke_changes(upgrade_files)
-      commit_changes(upgrade_files)
+      discard_smoke_changes(upgrade_snapshot)
+      commit_changes(upgrade_snapshot.keys)
     rescue StandardError
       restore_own_edits
       raise
@@ -588,7 +618,23 @@ module DemoFleetUpgrade
     def restore_own_edits
       diff = git("diff", "--name-only", "HEAD", chdir: @worktree, allow_failure: true)
       changed = diff.success ? diff.output.lines.map(&:strip).reject(&:empty?) : []
-      git("checkout", "HEAD", "--", *changed, chdir: @worktree, allow_failure: true) unless changed.empty?
+      reset_paths(changed, allow_failure: true)
+    end
+
+    def reset_paths(paths, allow_failure: false)
+      return if paths.empty?
+
+      git("reset", "-q", "HEAD", "--", *paths, chdir: @worktree, allow_failure:)
+      tracked = git("ls-tree", "--name-only", "HEAD", "--", *paths, chdir: @worktree, allow_failure:)
+      existing = tracked.success ? tracked.output.lines.map(&:strip).reject(&:empty?) : []
+      git("checkout", "HEAD", "--", *existing, chdir: @worktree, allow_failure:) unless existing.empty?
+    end
+
+    def snapshot_files(paths)
+      paths.to_h do |path|
+        full = File.join(@worktree, path)
+        [path, File.exist?(full) ? File.binread(full) : nil]
+      end
     end
 
     def publish
@@ -607,7 +653,7 @@ module DemoFleetUpgrade
 
       @pushed_now = head != pushed
       push if @pushed_now
-      ensure_pr(pull_request)
+      ensure_pr(pull_request, head:)
     end
 
     # Commits this run made but could not publish need a person, whatever the PR's state.
@@ -636,11 +682,20 @@ module DemoFleetUpgrade
     end
 
     def reuse_worktree
+      unless git_common_dir(@clone) == git_common_dir(@worktree)
+        raise Error, "#{@worktree} does not belong to #{@clone}"
+      end
+
       current = git("branch", "--show-current", chdir: @worktree).output.strip
       raise Error, "#{@worktree} is on #{current}, not #{@branch}" unless current == @branch
 
       dirty = git("status", "--porcelain", "--untracked-files=no", chdir: @worktree).output
       raise Error, "#{@worktree} has uncommitted changes; commit or discard them first" unless dirty.strip.empty?
+    end
+
+    def git_common_dir(dir)
+      raw = git("rev-parse", "--git-common-dir", chdir: dir).output.strip
+      File.realpath(File.expand_path(raw, dir))
     end
 
     # Brings the local branch up to the pushed branch without ever rewriting history.
@@ -752,11 +807,19 @@ module DemoFleetUpgrade
       git("diff", "--name-only", "HEAD", chdir: @worktree).output.lines.map(&:strip).reject(&:empty?)
     end
 
-    # Smoke commands (tests, builds) can rewrite tracked artifacts; those changes are not part of the
-    # upgrade, so they are put back and only the pin and lockfile changes are committed.
-    def discard_smoke_changes(upgrade_files)
-      extra = changed_files - upgrade_files
-      git("checkout", "HEAD", "--", *extra, chdir: @worktree) unless extra.empty?
+    # Smoke commands (tests, builds) can rewrite tracked artifacts or even already-updated lockfiles;
+    # revert extra paths and restore the pre-smoke snapshot so only the pin/lock edits are committed.
+    def discard_smoke_changes(upgrade_snapshot)
+      extra = changed_files - upgrade_snapshot.keys
+      reset_paths(extra)
+      upgrade_snapshot.each do |path, bytes|
+        full = File.join(@worktree, path)
+        if bytes.nil?
+          FileUtils.rm_f(full)
+        elsif !File.exist?(full) || File.binread(full) != bytes
+          File.binwrite(full, bytes)
+        end
+      end
     end
 
     def commit_changes(changed)
@@ -787,21 +850,22 @@ module DemoFleetUpgrade
       prs.find { |pr| pr["state"] == "OPEN" } || prs.first
     end
 
-    def ensure_pr(pull_request)
+    def ensure_pr(pull_request, head:)
       if pull_request
         result.pr_url = pull_request["url"]
-        if @pushed_now || (result.smoke != "skipped" && last_reported_smoke(pull_request) != result.smoke)
-          comment_rerun(pull_request)
-        end
+        last_head, last_smoke = last_reported_evidence(pull_request) unless @pushed_now
+        needs_comment = @pushed_now || last_head != head ||
+                        (result.smoke != "skipped" && last_smoke != result.smoke)
+        comment_rerun(pull_request, head:) if needs_comment
         return finish("pr reused", nil)
       end
 
-      create_pr
+      create_pr(head:)
     end
 
-    def create_pr
+    def create_pr(head:)
       body_path = File.join(@log_dir, "pr-body.md")
-      File.write(body_path, pr_body)
+      File.write(body_path, pr_body(head:))
       outcome = runner.run(["gh", "pr", "create", "--repo", @slug, "--base", @default_branch, "--head", @branch,
                             "--draft", "--title", "Upgrade React on Rails to #{options.fetch(:version).gem}",
                             "--body-file", body_path], chdir: @worktree, timeout: 120)
@@ -813,32 +877,32 @@ module DemoFleetUpgrade
 
     # A rerun never rewrites the PR description, which people may have edited; it adds this
     # run's evidence as a comment so the PR does not keep showing the first run's results.
-    # The smoke result the PR last reported, from the hidden marker in its body and rerun comments.
-    def last_reported_smoke(pull_request)
+    # The head SHA and smoke result the PR last reported, from hidden markers in its body and comments.
+    def last_reported_evidence(pull_request)
       outcome = runner.run(["gh", "pr", "view", pull_request.fetch("number").to_s, "--repo", @slug,
                             "--json", "body,comments"], chdir: @worktree, timeout: 120)
-      return nil unless outcome.success
+      return [nil, nil] unless outcome.success
 
       data = JSON.parse(outcome.output)
-      texts = [data["body"].to_s, *Array(data["comments"]).map { |comment| comment["body"].to_s }]
-      texts.join("\n").scan(SMOKE_MARKER).flatten.last
+      combined = [data["body"].to_s, *Array(data["comments"]).map { |comment| comment["body"].to_s }].join("\n")
+      [combined.scan(HEAD_MARKER).flatten.last, combined.scan(SMOKE_MARKER).flatten.last]
     end
 
-    def comment_rerun(pull_request)
-      head = git("rev-parse", "--short", "HEAD", chdir: @worktree).output.strip
+    def comment_rerun(pull_request, head:)
+      short_head = head[0, 7]
       body_path = File.join(@log_dir, "pr-rerun-comment.md")
       File.write(body_path, <<~MARKDOWN)
-        Rerun of `script/demo-fleet-upgrade` at `#{head}`#{@pushed_now ? ' pushed new commits' : ''}. \
+        Rerun of `script/demo-fleet-upgrade` at `#{short_head}`#{@pushed_now ? ' pushed new commits' : ''}. \
         These results replace the table and smoke line in the PR description.
 
-        #{run_evidence}
+        #{run_evidence(head:)}
       MARKDOWN
       argv = ["gh", "pr", "comment", pull_request.fetch("number").to_s, "--repo", @slug, "--body-file", body_path]
       outcome = runner.run(argv, chdir: @worktree, timeout: 120)
       raise Error, "gh pr comment failed: #{outcome.output.strip}" unless outcome.success
     end
 
-    def run_evidence
+    def run_evidence(head:)
       rows = result.changes.map { |c| "| `#{c['file']}` | `#{c['name']}` | `#{c['from']}` | `#{c['to']}` |" }
       <<~MARKDOWN.chomp
         | File | Package | Before | After |
@@ -849,15 +913,16 @@ module DemoFleetUpgrade
         #{js_lock_summary}
 
         Local smoke: **#{result.smoke}**.
+        <!-- demo-fleet-upgrade:head=#{head} -->
         <!-- demo-fleet-upgrade:smoke=#{result.smoke} -->
       MARKDOWN
     end
 
-    def pr_body
+    def pr_body(head:)
       <<~MARKDOWN
         Upgrades React on Rails to `#{options.fetch(:version).gem}` (npm `#{options.fetch(:version).npm}`).
 
-        #{run_evidence}
+        #{run_evidence(head:)}
         #{options[:issue_url] ? "\nRelease tracking: #{options[:issue_url]}\n" : ''}
         Still needed before merge: this repo's CI, the review-app deploy and smoke (then shut it down),
         and any baseline fixes. Opened as a draft by `script/demo-fleet-upgrade` in shakacode/react_on_rails.
@@ -960,10 +1025,21 @@ module DemoFleetUpgrade
       @out.puts("Warning: not published yet: #{missing.join(', ')}")
     end
 
+    def validate_extra_bumps!(version, extra_bumps)
+      coordinated = { "gem" => [COORDINATED_GEMS, version.gem], "npm" => [COORDINATED_NPM, version.npm] }
+      coordinated.each do |eco, (names, target)|
+        extra_bumps.fetch(eco, {}).each do |name, wanted|
+          next unless names.include?(name) && wanted != target
+
+          raise Error, "--bump #{eco}:#{name}=#{wanted} conflicts with coordinated release #{target}"
+        end
+      end
+    end
+
     # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/BlockLength
     def parse
-      options = { repos: [], extra_bumps: Hash.new { |h, k| h[k] = {} }, dry_run: true, smoke: "quick",
-                  jobs: 4, timeout: 900, manifest: MANIFEST_PATH,
+      options = { repos: [], extra_bumps: Hash.new { |h, k| h[k] = {} }, trusted_remote_tips: {},
+                  dry_run: true, smoke: "quick", jobs: 4, timeout: 900, manifest: MANIFEST_PATH,
                   demos_dir: File.expand_path("~/claude/demos") }
       parser = OptionParser.new do |o|
         o.banner = "Usage: script/demo-fleet-upgrade VERSION [options]\n" \
@@ -976,6 +1052,10 @@ module DemoFleetUpgrade
         o.on("--bump ECOSYSTEM:NAME=VERSION", "Also pin another package, e.g. npm:react-on-rails-rsc=19.3.1") do |v|
           match = /\A(gem|npm):([^=]+)=(.+)\z/.match(v) || raise(OptionParser::InvalidArgument, v)
           options[:extra_bumps][match[1]][match[2]] = match[3]
+        end
+        o.on("--trust-remote-tip REPO=SHA", "Approve executing an existing remote upgrade branch at full SHA") do |v|
+          match = /\A([^=]+)=([0-9a-f]{40})\z/i.match(v) || raise(OptionParser::InvalidArgument, v)
+          options[:trusted_remote_tips][match[1]] = match[2].downcase
         end
         o.on("--smoke LEVEL", %w[none install quick full], "none|install|quick|full (default quick)") do |v|
           options[:smoke] = v
@@ -1008,6 +1088,7 @@ module DemoFleetUpgrade
       raise Error, "--offline only works for dry runs" if options[:offline] && !options[:dry_run]
 
       options[:version] = Version.parse(rest.first)
+      validate_extra_bumps!(options[:version], options[:extra_bumps])
       options[:demos_dir] = File.expand_path(options[:demos_dir])
       options[:work_dir] = File.expand_path(
         options[:work_dir] || File.join(options[:demos_dir], ".fleet-upgrade", options[:version].gem)
