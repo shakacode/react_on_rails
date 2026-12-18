@@ -176,6 +176,10 @@ function buildSsrMatch(match: unknown): TanStackSsrMatch | null {
   if (candidate.ssr !== undefined) {
     dehydratedMatch.ssr = candidate.ssr;
   }
+  // eslint-disable-next-line no-underscore-dangle -- TanStack Router 1.170.19+ internal field name.
+  if (candidate._notFound === true || candidate.globalNotFound === true) {
+    dehydratedMatch.g = true;
+  }
 
   return dehydratedMatch;
 }
@@ -276,8 +280,8 @@ interface RouterLoadOutcome {
 /**
  * Reads what TanStack Router decided during the server-side load.
  * Where the router keeps this information depends on its version:
- *   - 1.139.0 to 1.170.0: `router.state.redirect` and `router.state.statusCode`
- *   - 1.170.46: the private field `router._serverResult`
+ *   - before 1.170.19: `router.state.redirect` and `router.state.statusCode`
+ *   - 1.170.19 and later: the private field `router._serverResult`
  * Both places are read, so one build of this package works with both.
  */
 function readLoadOutcome(router: TanStackRouter): RouterLoadOutcome {
