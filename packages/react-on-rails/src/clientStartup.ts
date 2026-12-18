@@ -30,7 +30,8 @@ export function reactOnRailsPageLoaded() {
 // cancels the render (e.g. to animate the frame), and limiting it to the recorded ids leaves alone
 // components elsewhere that happen to be detached at that moment. The Pro package has its own
 // startup (proClientStartup) with its own frame listeners; it mounts frame content through the
-// inline script each component emits.
+// inline script each component emits, and sweeps the frame after turbo:frame-render for components
+// and stores whose script did not run, such as one CSP blocked.
 const componentIdsBeforeFrameRender = new WeakMap<Element, string[]>();
 // The frames a morph is updating, from turbo:before-frame-morph until the morph is done (see below).
 const framesMorphing = new Set<Element>();
