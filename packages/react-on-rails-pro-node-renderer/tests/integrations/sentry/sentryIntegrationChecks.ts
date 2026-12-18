@@ -16,8 +16,11 @@
 // Shared checks for the Sentry integration. Each `sentryV*.test.ts` file maps `@sentry/node`
 // to one SDK major with `jest.mock` and then calls `describeSentryIntegration`.
 
+import { readFileSync } from 'fs';
+import path from 'path';
 import { jest } from '@jest/globals';
 import Fastify from 'fastify';
+import semver from 'semver';
 import * as Sentry from '@sentry/node';
 import * as errorReporter from '../../../src/shared/errorReporter';
 import { trace } from '../../../src/shared/tracing';
@@ -25,12 +28,18 @@ import { applyFastifyConfigFunctions } from '../../../src/worker/fastifyConfig';
 import * as sentryIntegration from '../../../src/integrations/sentry';
 
 type Payload = Record<string, unknown> & {
+  tags?: Record<string, string>;
   message?: string | { formatted?: string };
   exception?: { values?: { value?: string }[] };
   transaction?: string;
   items?: { name?: string }[];
 };
 type EnvelopeItem = [{ type: string }, Payload];
+
+const { peerDependencies } = JSON.parse(
+  readFileSync(path.resolve(__dirname, '../../../package.json'), 'utf8'),
+) as { peerDependencies: Record<string, string> };
+const count = <T>(values: T[], value: T) => values.filter((v) => v === value).length;
 
 const spanName = 'TestSpan';
 const testUnitOfWorkOptions = { sentry: { op: 'test', name: spanName } };
@@ -75,11 +84,11 @@ export default function describeSentryIntegration(expectedMajor: number) {
       dsn: 'https://fakeUser@fakeDsn.ingest.sentry.io/0',
       tracesSampleRate: 1.0,
       transport: recordingTransport as unknown as NonNullable<Parameters<typeof Sentry.init>[0]>['transport'],
-      // Sentry 11 reports Fastify errors only through its default `fastifyIntegration`. Before 11, the
-      // defaults stay off so the Fastify test measures the error hook this integration registers.
-      // That also keeps Sentry 10 from leaving process-wide `diagnostics_channel` subscribers that
-      // would instrument the Fastify apps of the other test files in the same Jest worker.
-      ...(expectedMajor < 11 && { defaultIntegrations: false }),
+      // Default integrations stay off. Sentry 10 (with tracing) and 11 add a `fastifyIntegration` that
+      // subscribes to process-wide `diagnostics_channel`s and decorates every later Fastify app, which
+      // breaks other test files in the same Jest process. It also lets the Fastify test measure only
+      // the error hook this integration registers.
+      defaultIntegrations: false,
     });
     sentryIntegration.init({ fastify: true, tracing: true });
     await Sentry.flush();
@@ -94,13 +103,17 @@ export default function describeSentryIntegration(expectedMajor: number) {
     await Sentry.close();
   });
 
+  test('is a version the optional peer range accepts', () => {
+    expect(semver.satisfies(Sentry.SDK_VERSION, peerDependencies['@sentry/node']!)).toBe(true);
+  });
+
   test('reports messages and errors', async () => {
     errorReporter.message('test message');
     errorReporter.error(new Error('test error'));
     await Sentry.flush();
 
-    expect(eventMessages()).toContain('test message');
-    expect(exceptionValues()).toContain('test error');
+    expect(count(eventMessages(), 'test message')).toBe(1);
+    expect(count(exceptionValues(), 'test error')).toBe(1);
   });
 
   test('runs the unit of work in a span and sends it', async () => {
@@ -118,8 +131,13 @@ export default function describeSentryIntegration(expectedMajor: number) {
     expect(fn).toHaveBeenCalledTimes(1);
 
     await Sentry.flush();
-    expect(sentSpanNames()).toContain(spanName);
-    expect(eventMessages()).toContain('inside span');
+    expect(count(sentSpanNames(), spanName)).toBe(1);
+    expect(count(eventMessages(), 'inside span')).toBe(1);
+    if (expectedMajor === 7) {
+      // Sentry 8 and later no longer tag events with the active transaction name.
+      const [event] = payloadsOfType('event');
+      expect(event?.tags?.transaction).toBe(spanName);
+    }
   });
 
   test('ends the span when the unit of work throws', async () => {
@@ -134,8 +152,9 @@ export default function describeSentryIntegration(expectedMajor: number) {
     expect(Sentry.getActiveSpan()).not.toBe(activeSpan);
   });
 
-  test(`${expectedMajor >= 8 ? 'reports' : 'does not report'} errors thrown by Fastify routes`, async () => {
-    // Sentry 11 instruments Fastify instances as they are created, so create the app after Sentry.init.
+  const reportsFastifyErrors = expectedMajor >= 8 && expectedMajor <= 10;
+
+  test(`${reportsFastifyErrors ? 'reports' : 'does not report'} errors thrown by Fastify routes`, async () => {
     const app = Fastify();
     applyFastifyConfigFunctions(app);
     app.get('/boom', () => {
@@ -152,20 +171,12 @@ export default function describeSentryIntegration(expectedMajor: number) {
     }
     await Sentry.flush();
 
-    // Sentry 8-10 register an error hook plugin. Sentry 11 made `setupFastifyErrorHandler` a no-op
-    // because its default `fastifyIntegration` captures route errors by itself.
-    if (expectedMajor >= 8 && expectedMajor <= 10) {
-      expect(hasSentryErrorHook).toBe(true);
-    } else {
-      expect(hasSentryErrorHook).toBe(false);
-    }
-
-    if (expectedMajor >= 8) {
-      expect(initMessages).not.toContain('Please upgrade to Sentry SDK v8 to use Fastify integration');
-      expect(exceptionValues().filter((value) => value === 'route failed')).toHaveLength(1);
-    } else {
-      expect(initMessages).toContain('Please upgrade to Sentry SDK v8 to use Fastify integration');
-      expect(exceptionValues()).not.toContain('route failed');
-    }
+    // `fastify: true` registers the Sentry 8-10 error hook. In Sentry 11 `setupFastifyErrorHandler` is a
+    // no-op, and its default `fastifyIntegration`, disabled above, reports route errors instead.
+    expect(hasSentryErrorHook).toBe(reportsFastifyErrors);
+    expect(count(exceptionValues(), 'route failed')).toBe(reportsFastifyErrors ? 1 : 0);
+    expect(initMessages.includes('Please upgrade to Sentry SDK v8 to use Fastify integration')).toBe(
+      expectedMajor < 8,
+    );
   });
 }
