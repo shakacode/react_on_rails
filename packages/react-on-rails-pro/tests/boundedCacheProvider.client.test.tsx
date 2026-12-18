@@ -484,6 +484,10 @@ describe('RSCRoute successful-version error reset', () => {
 
   beforeEach(() => {
     currentCase = { ended: false, runningAct: Promise.resolve() };
+    // afterEach skips cleanup when its own timeout let this case start, so
+    // reset the globals it would have restored here as well.
+    jest.useRealTimers();
+    delete window.REACT_ON_RAILS_RSC_PAYLOADS;
     process.env.NODE_ENV = originalNodeEnv;
     resetRSCPrefetchStoreForTesting();
     setupCountingFetcher();
