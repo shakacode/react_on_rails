@@ -38,13 +38,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ALIAS_PREFIX = 'tanstack-router-guard-';
-const TANSTACK_SUITES = [
-  'tests/tanstackRouter.test.ts',
-  'tests/tanstackRouterHttpResponse.test.ts',
-  'tests/tanstackRouterNormalizedUrlHydration.test.ts',
-  'tests/tanstackRouterRealHydration.test.ts',
-  'tests/tanstackSerialization.test.ts',
-];
+// Every test file whose name starts with "tanstack", so a new TanStack Router suite also runs here.
+const TANSTACK_SUITES = 'tests/tanstack';
 
 const scriptPath = fileURLToPath(import.meta.url);
 const packageRoot = path.resolve(path.dirname(scriptPath), '..');
@@ -75,7 +70,7 @@ for (const alias of aliases) {
   console.log(
     `[tanstack-router-guard] Running the TanStack Router suites against @tanstack/react-router@${version}`,
   );
-  const jest = spawnSync('pnpm', ['exec', 'jest', ...TANSTACK_SUITES, '--runInBand'], {
+  const jest = spawnSync('pnpm', ['exec', 'jest', TANSTACK_SUITES, '--runInBand'], {
     cwd: packageRoot,
     stdio: 'inherit',
     env: { ...process.env, JEST_TANSTACK_ROUTER_DIR: routerDir, JEST_TANSTACK_ROUTER_VERSION: version },
