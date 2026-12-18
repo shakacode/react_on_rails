@@ -387,7 +387,17 @@ describe('tanstack-router: server render and hydration through the real RouterPr
     expect(outcome.httpResponse).toEqual({ status: 500 });
     expect(outcome.serverText).toBe('error page: An unexpected error occurred.');
     expect(outcome.wire).not.toContain(PRIVATE_LOADER_ERROR);
-    expectCleanHydration(outcome);
+    if (Number(React.version.split('.')[0]) >= 19) {
+      expectCleanHydration(outcome);
+    } else {
+      // React 18 cannot hydrate a boundary whose child throws during hydration, as TanStack Router's
+      // error match does, so it renders that boundary on the client instead. This happens on every
+      // supported router version. It reports only the sanitized error, never the private one.
+      expect(outcome.recoverableErrors.map(String)).toEqual([
+        'Error: An unexpected error occurred.',
+        'Error: There was an error while hydrating this Suspense boundary. Switched to client rendering.',
+      ]);
+    }
     // After hydration the client router loads again, so the browser runs the loader itself and
     // shows the error it gets. The check above covers what the server sent.
   });
