@@ -495,7 +495,11 @@ class StoreRenderer {
 
   private async hydrate(railsContext: RailsContext, name: string, props: Record<string, unknown>) {
     try {
-      const storeGenerator = await StoreRegistry.getOrWaitForStoreGenerator(name);
+      // A registered generator hydrates the store before this call returns, so a component sweep
+      // started next in the same task finds it, even after the store registry timed out.
+      const storeGenerator = StoreRegistry.storeGenerators().has(name)
+        ? StoreRegistry.getStoreGenerator(name)
+        : await StoreRegistry.getOrWaitForStoreGenerator(name);
       if (this.state === 'unmounted') {
         return;
       }
