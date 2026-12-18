@@ -55,6 +55,7 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   1.170.18. Lazy route chunks preload again before the first client-side load. Status codes, redirects
   and loader error privacy are unchanged.
   Fixes [Issue 5189](https://github.com/shakacode/react_on_rails/issues/5189).
+  [PR 5410](https://github.com/shakacode/react_on_rails/pull/5410) by [justin808](https://github.com/justin808).
 
 - **`react_component` prerenders no longer replay console output logged after an earlier render returned**: With
   an ExecJS runtime that keeps its JavaScript context between calls and runs promise callbacks after a call (such as
