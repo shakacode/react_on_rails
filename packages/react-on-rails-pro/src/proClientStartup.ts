@@ -94,6 +94,9 @@ let pageMorphNewBody: Element | null = null;
 function onTurboBeforeFrameMorph(event: Event): void {
   const frame = turboFrameTarget(event);
   if (!frame) return;
+  // Record again what the frame holds: the app may have mounted components while the render waited.
+  const recorded = componentIdsBeforeFrameRender.get(frame) ?? [];
+  componentIdsBeforeFrameRender.set(frame, [...new Set([...recorded, ...mountedComponentIdsWithin(frame)])]);
   framesMorphing.add(frame);
   queueMicrotask(() => framesMorphing.delete(frame));
 }

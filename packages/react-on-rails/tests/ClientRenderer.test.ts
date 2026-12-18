@@ -1564,6 +1564,25 @@ describe('ClientRenderer', () => {
         expect(rootUnmounts['in-frame']).not.toHaveBeenCalled();
       });
 
+      it('unmounts a frame component that mounted while the frame morph render waited and that the morph removed', () => {
+        clientStartup();
+        turboEnabled = true;
+        const frame = createFrame();
+        appendComponent(frame, 'early');
+        renderAllComponents();
+
+        dispatchFrameEvent(frame, 'turbo:before-frame-render');
+        // The app paused the render; meanwhile another component mounts in the frame.
+        appendComponent(frame, 'late');
+        renderAllComponents();
+        dispatchFrameEvent(frame, 'turbo:before-frame-morph');
+        frame.innerHTML = '';
+        dispatchFrameEvent(frame, 'turbo:frame-render');
+
+        expect(rootUnmounts.early).toHaveBeenCalledTimes(1);
+        expect(rootUnmounts.late).toHaveBeenCalledTimes(1);
+      });
+
       it('leaves components alone during a Turbo Stream morph, even while a page morph render waits', async () => {
         clientStartup();
         turboEnabled = true;
