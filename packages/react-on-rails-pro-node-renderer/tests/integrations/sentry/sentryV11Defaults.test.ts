@@ -21,23 +21,37 @@ import { promisify } from 'util';
 // run in a fresh Node process each instead of in this Jest worker.
 const fixture = path.resolve(__dirname, '../../fixtures/sentryV11DefaultsProcess.js');
 
+const childTimeout = 30_000;
+
 const runFixture = async (mode: string) => {
-  const { stdout } = await promisify(execFile)(process.execPath, [fixture, mode], { timeout: 30_000 });
+  const { stdout } = await promisify(execFile)(process.execPath, [fixture, mode], { timeout: childTimeout });
   const lines = stdout.trim().split('\n');
   return JSON.parse(lines[lines.length - 1]!) as { routeErrorsReported: number; startupError: string | null };
 };
 
 describe('Sentry SDK 11 with its default integrations', () => {
-  it('reports Fastify route errors without init({ fastify: true })', async () => {
-    expect(await runFixture('defaults')).toEqual({ routeErrorsReported: 1, startupError: null });
-  });
+  it(
+    'reports Fastify route errors without init({ fastify: true })',
+    async () => {
+      expect(await runFixture('defaults')).toEqual({ routeErrorsReported: 1, startupError: null });
+    },
+    childTimeout + 5_000,
+  );
 
-  it("conflicts with @fastify/otel registered the way the renderer's OpenTelemetry integration does", async () => {
-    const { startupError } = await runFixture('otel');
-    expect(startupError).toBe("The decorator 'opentelemetry' has already been added!");
-  });
+  it(
+    "conflicts with @fastify/otel registered the way the renderer's OpenTelemetry integration does",
+    async () => {
+      const { startupError } = await runFixture('otel');
+      expect(startupError).toBe("The decorator 'opentelemetry' has already been added!");
+    },
+    childTimeout + 5_000,
+  );
 
-  it('starts with @fastify/otel once the Fastify integration is removed, as the docs show', async () => {
-    expect(await runFixture('otel-filtered')).toEqual({ routeErrorsReported: 0, startupError: null });
-  });
+  it(
+    'starts with @fastify/otel once the Fastify integration is removed, as the docs show',
+    async () => {
+      expect(await runFixture('otel-filtered')).toEqual({ routeErrorsReported: 0, startupError: null });
+    },
+    childTimeout + 5_000,
+  );
 });
