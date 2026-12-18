@@ -225,6 +225,7 @@ describe ReactOnRailsPro::Request do
       before do
         allow(ReactOnRailsPro.configuration).to receive_messages(enable_rsc_support: true, assets_to_copy: nil)
         allow(ReactOnRails.configuration).to receive(:development_mode).and_return(false)
+        allow(Rails).to receive(:env).and_return(ActiveSupport::EnvironmentInquirer.new("test"))
         reset_artifact_id_caches
         FakeFS.deactivate!
         write_build("first build")

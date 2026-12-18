@@ -41,6 +41,7 @@ module ReactOnRailsPro
 
         it "refreshes server and RSC IDs in the test environment even when development mode is disabled" do
           allow(ReactOnRails.configuration).to receive(:development_mode).and_return(false)
+          allow(Rails).to receive(:env).and_return(ActiveSupport::EnvironmentInquirer.new("test"))
           allow(ReactOnRailsPro::Utils).to receive(:bundle_hash).and_return("server-one", "server-two")
           allow(ReactOnRailsPro::Utils).to receive(:rsc_bundle_hash).and_return("rsc-one", "rsc-two")
 
