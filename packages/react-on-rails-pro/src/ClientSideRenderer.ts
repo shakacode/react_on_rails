@@ -254,9 +254,6 @@ class ComponentRenderer {
 
   private renderPromise?: Promise<void>;
 
-  // True once rendering threw, so a Turbo morph does not keep this renderer in place of a retry.
-  private renderFailed = false;
-
   constructor(domIdOrElement: string | Element) {
     const domId = getDomId(domIdOrElement);
     this.domNodeId = domId;
@@ -318,8 +315,10 @@ class ComponentRenderer {
     return this.currentDomNode() === domNode;
   }
 
-  hasFailedToRender(): boolean {
-    return this.renderFailed;
+  // True once the component rendered. A renderer still waiting, or one that failed, has nothing mounted
+  // for a Turbo morph to keep.
+  hasRendered(): boolean {
+    return this.state === 'rendered';
   }
 
   wasCreatedFromSpec(spec: string | null): boolean {
@@ -398,7 +397,6 @@ class ComponentRenderer {
     } catch (e: unknown) {
       if (isPageUnloadRegistryError(e)) return;
 
-      this.renderFailed = true;
       const error = e instanceof Error ? e : new Error(e?.toString() ?? 'Unknown error');
       console.error(error.message);
       error.message = `ReactOnRails encountered an error while rendering component: ${name}. See above error message.`;
@@ -641,8 +639,8 @@ export function unmountAllDetachedComponents(): void {
  * the same props there: the component stays mounted and the morph must leave its container alone, since
  * morphing would overwrite the DOM React manages. When the component or its props changed, unmounts it
  * and returns false, so the morph replaces the container's content and the sweep that follows mounts the
- * component again with the new props. A component that failed to render is not kept, so the sweep tries
- * it again.
+ * component again with the new props. A component that has not rendered, because it is still waiting or
+ * failed, is not kept either, so the sweep starts it again.
  */
 export function keepMountedComponentThroughMorph(container: Element, newContainer: Element): boolean {
   const domNodeId = container.id;
@@ -650,7 +648,7 @@ export function keepMountedComponentThroughMorph(container: Element, newContaine
   if (!root?.rendersInto(container)) return false;
 
   if (
-    !root.hasFailedToRender() &&
+    root.hasRendered() &&
     root.wasCreatedFromSpec(componentSpecTextWithin(newContainer.getRootNode(), domNodeId))
   )
     return true;
