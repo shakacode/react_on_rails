@@ -551,8 +551,8 @@ module ReactOnRailsPro
           current = current_ids.fetch(role, "none")
           "#{role}: expected #{expected}, current #{current}" unless expected == current
         end
-        "Changed roles: #{changes.join('; ')}. The bundle or a companion file was rewritten after this request " \
-          "was prepared. In development and test, requests prepared after the rewrite use the new artifacts; " \
+        "Changed roles: #{changes.join('; ')}. The bundle or a companion file no longer matches the artifact IDs " \
+          "this request was prepared with. In development and test, later requests pick up the current artifacts; " \
           "production-like processes keep their first artifact IDs, so restart them after replacing bundles."
       end
 
