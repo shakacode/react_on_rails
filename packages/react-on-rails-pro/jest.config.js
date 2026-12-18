@@ -40,18 +40,18 @@ const reactDomPackageRoot =
 const reactServerDependencies =
   isReactServerEnv && nodeVersion >= 18 ? resolveReactServerDependencies(import.meta.url) : undefined;
 
-// JEST_TANSTACK_MODULES points at an isolated node_modules holding another @tanstack/react-router
-// version. scripts/run-tanstack-router-version-guard.mjs uses it to rerun the TanStack Router suites
-// on the router versions the workspace install does not use.
-const tanstackModules = process.env.JEST_TANSTACK_MODULES;
-if (tanstackModules && !existsSync(path.join(tanstackModules, '@tanstack/react-router/package.json'))) {
-  throw new Error(`JEST_TANSTACK_MODULES has no @tanstack/react-router: ${tanstackModules}`);
+// JEST_TANSTACK_ROUTER_DIR points at another installed @tanstack/react-router version (a
+// `tanstack-router-guard-<version>` alias in package.json). scripts/run-tanstack-router-version-guard.mjs
+// uses it to rerun the TanStack Router suites on router versions the workspace does not use.
+const tanstackRouterDir = process.env.JEST_TANSTACK_ROUTER_DIR;
+if (tanstackRouterDir && !existsSync(path.join(tanstackRouterDir, 'package.json'))) {
+  throw new Error(`JEST_TANSTACK_ROUTER_DIR is not a package directory: ${tanstackRouterDir}`);
 }
-const tanstackRouterVersionMappings = tanstackModules
+const tanstackRouterVersionMappings = tanstackRouterDir
   ? {
-      // Only the router is swapped. Its own dependencies resolve inside the isolated install, and
-      // tests that import @tanstack/store directly to build fake routers keep the workspace copy.
-      '^@tanstack/react-router$': `${tanstackModules}/@tanstack/react-router`,
+      // Only the router is swapped. Its own dependencies resolve from its install, and tests that
+      // import @tanstack/store directly to build fake routers keep the workspace copy.
+      '^@tanstack/react-router$': tanstackRouterDir,
     }
   : {};
 
