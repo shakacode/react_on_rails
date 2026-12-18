@@ -174,6 +174,108 @@ describe ReactOnRailsPro::Request do
         )
       end.to raise_error(ReactOnRailsPro::Error, /refusing to upload different bytes/)
     end
+
+    # Regression for https://github.com/shakacode/react_on_rails/issues/5290: an in-process rebuild during a
+    # test run (for example, Shakapacker's on-demand `compile: true`) rewrote the bundles once. The pool kept the
+    # process-memoized pre-rebuild IDs, so every later render asked the renderer for those stale IDs and the upload
+    # guard refused all of them.
+    context "when bundles are rebuilt in a test process" do
+      let(:pool) { ReactOnRailsPro::ServerRenderingPool::NodeRenderingPool }
+      # Real files: the freshness signature reads device and inode metadata that FakeFS does not model.
+      let(:bundle_dir) { Dir.mktmpdir("rorp-5290") }
+      let(:real_paths) do
+        {
+          server: File.join(bundle_dir, "server-bundle.js"),
+          rsc: File.join(bundle_dir, "rsc-bundle.js"),
+          client_manifest: File.join(bundle_dir, "react-client-manifest.json"),
+          server_manifest: File.join(bundle_dir, "react-server-client-manifest.json")
+        }
+      end
+
+      def write_build(label, roles: %i[server rsc])
+        roles.each { |role| File.write(real_paths.fetch(role), "console.log(#{"#{label} #{role}".inspect});") }
+      end
+
+      # The production snapshot producer used by every RSC-enabled server render.
+      def prepare_snapshot
+        ReactOnRailsPro::ServerRenderingJsCode.send(:build_renderer_artifact_snapshot)
+      end
+
+      def id_for(snapshot, role)
+        snapshot.find { |artifact| artifact.role == role }.id
+      end
+
+      def render_with(snapshot)
+        described_class.render_code(
+          "/bundles/#{id_for(snapshot, :server)}/render/digest",
+          "ReactOnRails.dummy",
+          true,
+          bundle_role: :server,
+          artifacts: snapshot
+        )
+      end
+
+      def reset_artifact_id_caches
+        %i[@server_bundle_hash @rsc_bundle_hash].each { |ivar| pool.instance_variable_set(ivar, nil) }
+        %i[@bundle_hash @rsc_bundle_hash @artifact_source_signatures].each do |ivar|
+          ReactOnRailsPro::Utils.instance_variable_set(ivar, nil)
+        end
+      end
+
+      before do
+        allow(ReactOnRailsPro.configuration).to receive_messages(enable_rsc_support: true, assets_to_copy: nil)
+        allow(ReactOnRails.configuration).to receive(:development_mode).and_return(false)
+        allow(Rails).to receive(:env).and_return(ActiveSupport::EnvironmentInquirer.new("test"))
+        reset_artifact_id_caches
+        FakeFS.deactivate!
+        write_build("first build")
+        File.write(real_paths[:client_manifest], "{}")
+        File.write(real_paths[:server_manifest], "{}")
+        allow(ReactOnRails::Utils).to receive(:server_bundle_js_file_path).and_return(real_paths[:server])
+        allow(ReactOnRailsPro::Utils).to receive_messages(
+          rsc_bundle_js_file_path: real_paths[:rsc],
+          react_client_manifest_file_path: real_paths[:client_manifest],
+          react_server_client_manifest_file_path: real_paths[:server_manifest]
+        )
+      end
+
+      after do
+        reset_artifact_id_caches
+        FileUtils.rm_rf(bundle_dir)
+      end
+
+      it "uploads the rebuilt server and RSC bytes for requests prepared after the rebuild" do
+        stale_snapshot = prepare_snapshot
+        write_build("rebuilt")
+
+        snapshot = prepare_snapshot
+        requested_form = nil
+        allow(mock_connection).to receive(:post) do |_path, form:, **_opts|
+          requested_form = form
+          mock_response(status: 200)
+        end
+
+        expect(snapshot).to all(be_a(ReactOnRailsPro::RendererArtifact::Identity))
+        %i[server rsc].each { |role| expect(id_for(snapshot, role)).not_to eq(id_for(stale_snapshot, role)) }
+        render_with(snapshot)
+        %i[server rsc].each do |role|
+          expect(requested_form.fetch("bundle_#{id_for(snapshot, role)}")[:body])
+            .to eq(File.binread(real_paths.fetch(role)))
+        end
+      end
+
+      it "still refuses bytes that change between preparing and uploading one request" do
+        snapshot = prepare_snapshot
+        write_build("rebuilt", roles: [:rsc])
+        expect(mock_connection).not_to receive(:post)
+
+        expect { render_with(snapshot) }
+          .to raise_error(
+            ReactOnRailsPro::Error,
+            /refusing to upload different bytes.*Changed roles: rsc: expected #{id_for(snapshot, :rsc)}, current rorp-/m
+          )
+      end
+    end
   end
 
   describe "render_code_as_stream" do
