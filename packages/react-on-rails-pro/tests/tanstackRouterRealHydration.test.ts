@@ -191,7 +191,7 @@ interface Outcome {
   recoverableErrors: unknown[];
   hydrationConsoleErrors: string[];
   clientHomeLoaderCalls: number;
-  preloadedRouteIds: string[];
+  preloadedBeforeLoad: string[];
 }
 
 /** Server-renders `pathname` like Rails would, then hydrates that HTML in the browser at the same URL. */
@@ -204,16 +204,24 @@ async function serverRenderThenHydrate(pathname: string): Promise<Outcome> {
 
   window.history.replaceState(null, '', pathname);
   const clientHomeLoader = jest.fn(() => ({ n: 2 }));
-  const preloadedRouteIds: string[] = [];
+  // Route chunks whose loading started before the first post-hydration router.load() call. The
+  // helper starts them during the first render; router.load() could load them too, later.
+  const preloadedBeforeLoad: string[] = [];
   const clientRenderFn = renderFunctionFor(() => {
     const router = buildRouter(false, clientHomeLoader);
     const chunkLoader = router as unknown as {
       loadRouteChunk: (route: { id: string }, ...rest: unknown[]) => Promise<unknown>;
     };
     const loadRouteChunk = chunkLoader.loadRouteChunk.bind(router);
+    let loadStarted = false;
     chunkLoader.loadRouteChunk = (route, ...rest) => {
-      preloadedRouteIds.push(route.id);
+      if (!loadStarted) preloadedBeforeLoad.push(route.id);
       return loadRouteChunk(route, ...rest);
+    };
+    const load = router.load.bind(router);
+    router.load = () => {
+      loadStarted = true;
+      return load();
     };
     return router;
   });
@@ -254,7 +262,7 @@ async function serverRenderThenHydrate(pathname: string): Promise<Outcome> {
       recoverableErrors,
       hydrationConsoleErrors: consoleErrors.filter((message) => /hydrat/i.test(message)),
       clientHomeLoaderCalls: clientHomeLoader.mock.calls.length,
-      preloadedRouteIds,
+      preloadedBeforeLoad,
     };
   } finally {
     consoleErrorSpy.mockRestore();
@@ -297,7 +305,7 @@ describe('tanstack-router: server render and hydration through the real RouterPr
     // The first client render reused the server loader data. Only the post-hydration
     // router.load() may run the client loader.
     expect(outcome.clientHomeLoaderCalls).toBeLessThanOrEqual(1);
-    expect(outcome.preloadedRouteIds).toEqual(expect.arrayContaining(['__root__', '/']));
+    expect(outcome.preloadedBeforeLoad).toEqual(expect.arrayContaining(['__root__', '/']));
   });
 
   it.each([

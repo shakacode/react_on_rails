@@ -40,6 +40,16 @@ const GUARD_VERSIONS = (process.env.TANSTACK_ROUTER_GUARD_VERSIONS || '1.139.0,1
   .map((version) => version.trim())
   .filter(Boolean);
 
+// Each version becomes part of a cache path that is deleted and reinstalled, so accept only exact
+// versions such as 1.170.18.
+const invalidVersions = GUARD_VERSIONS.filter((version) => !/^\d+\.\d+\.\d+$/.test(version));
+if (invalidVersions.length > 0) {
+  console.error(
+    `[tanstack-router-guard] TANSTACK_ROUTER_GUARD_VERSIONS must list exact versions such as 1.170.18; got: ${invalidVersions.join(', ')}`,
+  );
+  process.exit(1);
+}
+
 if (GUARD_VERSIONS.length === 0) {
   console.error(
     '[tanstack-router-guard] TANSTACK_ROUTER_GUARD_VERSIONS resolved to an empty list — refusing to ' +
@@ -55,6 +65,13 @@ const TANSTACK_SUITES = [
   'tests/tanstackRouterRealHydration.test.ts',
   'tests/tanstackSerialization.test.ts',
 ];
+
+// The lane installs and runs third-party code without a lockfile, so keep secrets such as the Pro
+// license out of its environment.
+const SECRET_NAME = /SECRET|TOKEN|KEY|PASSWORD|CREDENTIAL|CERT|PASSPHRASE|PEM|PRIVATE|DSN|LICENSE/i;
+const environmentWithoutSecrets = Object.fromEntries(
+  Object.entries(process.env).filter(([name]) => !SECRET_NAME.test(name)),
+);
 
 const scriptPath = fileURLToPath(import.meta.url);
 const packageRoot = path.resolve(path.dirname(scriptPath), '..');
@@ -91,7 +108,7 @@ const installIsolatedRouter = (installRoot, version) => {
     writeFileSync(path.join(installRoot, '.npmrc'), 'node-linker=hoisted\n');
     execFileSync('pnpm', ['install', '--ignore-workspace', '--ignore-scripts', '--no-frozen-lockfile'], {
       cwd: installRoot,
-      env: { ...process.env, CI: 'true' },
+      env: { ...environmentWithoutSecrets, CI: 'true' },
       stdio: 'inherit',
     });
   }
@@ -119,7 +136,7 @@ for (const version of GUARD_VERSIONS) {
   const jest = spawnSync('pnpm', ['exec', 'jest', ...TANSTACK_SUITES, '--runInBand'], {
     cwd: packageRoot,
     stdio: 'inherit',
-    env: { ...process.env, JEST_TANSTACK_MODULES: installedModules },
+    env: { ...environmentWithoutSecrets, JEST_TANSTACK_MODULES: installedModules },
   });
   if (jest.error) throw jest.error;
   if ((jest.status ?? 1) !== 0) {
