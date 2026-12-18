@@ -210,6 +210,25 @@ describe('proClientStartup Turbo Frame listeners', () => {
     dispatchPageEvent('turbo:morph');
   });
 
+  it('clears the embedded RSC payloads before a page morph renders and unmounts what it removed', async () => {
+    const rscGlobal = globalThis as typeof globalThis & {
+      REACT_ON_RAILS_RSC_PAYLOADS?: Record<string, string[]>;
+    };
+    rscGlobal.REACT_ON_RAILS_RSC_PAYLOADS = { stale: ['payload'] };
+    await renderOrHydrateComponent(appendComponentDom(document.body, 'removed'));
+
+    dispatchPageEvent('turbo:before-render', {
+      renderMethod: 'morph',
+      newBody: document.createElement('body'),
+    });
+    expect(rscGlobal.REACT_ON_RAILS_RSC_PAYLOADS).toBeUndefined();
+
+    // An app's custom render: no turbo:morph, only the morph's turbo:render.
+    (document.getElementById('removed') as Element).remove();
+    dispatchPageEvent('turbo:render', { renderMethod: 'morph' });
+    expect(teardowns.get('removed')).toHaveBeenCalledTimes(1);
+  });
+
   it('ignores morph events when turbo is not enabled', async () => {
     await renderOrHydrateComponent(appendComponentDom(document.body, 'kept'));
     const newPage = document.createElement('body');

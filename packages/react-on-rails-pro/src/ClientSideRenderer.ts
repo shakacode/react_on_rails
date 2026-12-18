@@ -29,8 +29,9 @@ import { isRendererTeardownResult } from 'react-on-rails/@internal/rendererTeard
 import { supportsRootApi, unmountComponentAtNode } from 'react-on-rails/reactApis';
 import reactHydrateOrRender from 'react-on-rails/reactHydrateOrRender';
 import {
-  componentSpecSignature,
-  componentSpecSignatureWithin,
+  componentSpecText,
+  componentSpecTextWithin,
+  sameComponentSpec,
   debugTurbolinks,
 } from 'react-on-rails/turbolinksUtils';
 import { isThenable } from 'react-on-rails/@internal/isThenable';
@@ -264,7 +265,9 @@ class ComponentRenderer {
         : domIdOrElement;
     if (!el) return;
 
-    this.spec = componentSpecSignature(el);
+    // Kept for a Turbo morph to compare against. Recorded whether or not Turbo is enabled yet: early
+    // hydration can run before the app sets its options.
+    this.spec = componentSpecText(el);
     this.ssrIdentifierPrefix = getSsrIdentifierPrefix(el);
 
     const storeDependencies = el.getAttribute('data-store-dependencies');
@@ -313,7 +316,7 @@ class ComponentRenderer {
   }
 
   wasCreatedFromSpec(spec: string | null): boolean {
-    return spec !== null && spec === this.spec;
+    return sameComponentSpec(spec, this.spec);
   }
 
   isDetached(): boolean {
@@ -617,6 +620,14 @@ export function unmountDetachedComponents(domNodeIds: string[]): void {
 }
 
 /**
+ * Unmount every mounted component whose DOM node is no longer in the document, such as the components a
+ * Turbo 8 page morph removed.
+ */
+export function unmountAllDetachedComponents(): void {
+  unmountDetachedComponents(Array.from(renderedRoots.keys()));
+}
+
+/**
  * Called when a Turbo 8 morph is about to morph `container` into `newContainer`. Returns true when
  * `container` holds a mounted or rendering component and the new page renders the same component with
  * the same props there: the component stays mounted and the morph must leave its container alone, since
@@ -629,8 +640,7 @@ export function keepMountedComponentThroughMorph(container: Element, newContaine
   const root = domNodeId ? renderedRoots.get(domNodeId) : undefined;
   if (!root?.rendersInto(container)) return false;
 
-  if (root.wasCreatedFromSpec(componentSpecSignatureWithin(newContainer.getRootNode(), domNodeId)))
-    return true;
+  if (root.wasCreatedFromSpec(componentSpecTextWithin(newContainer.getRootNode(), domNodeId))) return true;
 
   root.unmount();
   renderedRoots.delete(domNodeId);
@@ -697,7 +707,12 @@ function unmountAllStores(): void {
   StoreRegistry.clearHydratedStoresKeepingWaiters();
 }
 
-function clearRSCPreloadedPayloadGlobals(): void {
+/**
+ * Forget the RSC payloads and errors the page's inline scripts embedded, as a page unload does. A Turbo 8
+ * page morph calls this before rendering, so the new page's scripts store fresh payloads instead of a
+ * component that the morph mounts again reading a stale one.
+ */
+export function clearRSCPreloadedPayloadGlobals(): void {
   // `Partial<>` keeps the two globals optional here (matching the `Window` augmentation
   // in getReactServerComponent.client.ts) so the `delete`s below type-check.
   const rscGlobal = globalThis as typeof globalThis & Partial<RSCPreloadedPayloadGlobals>;

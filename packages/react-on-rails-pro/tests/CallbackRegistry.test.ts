@@ -115,4 +115,37 @@ describe('CallbackRegistry', () => {
     registry.set('PageBItem', 'page-b-item');
     await expect(pageBWait).resolves.toBe('page-b-item');
   });
+
+  // Issue #5232: a Turbo 8 page morph loads the page again without unloading it.
+  it('lets a timed-out registry wait again after resetRegistryTimeouts, without a page unload', async () => {
+    jest.useFakeTimers();
+    const railsContext = document.createElement('div');
+    railsContext.id = 'js-react-on-rails-context';
+    railsContext.textContent = JSON.stringify({
+      componentRegistryTimeout: 5,
+      serverSide: false,
+      rorPro: true,
+    });
+    document.body.appendChild(railsContext);
+    const { resetRegistryTimeouts } =
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+      require('../src/CallbackRegistry.ts') as typeof import('../src/CallbackRegistry.ts');
+    const registry = new CallbackRegistry<string>('component');
+
+    const firstWait = registry.getOrWaitForItem('MissingBeforeMorph');
+    mockPageLoadedCallbacks.forEach((callback) => {
+      void callback();
+    });
+    jest.advanceTimersByTime(5);
+    await expect(firstWait).rejects.toThrow(
+      /Could not find component registered with name MissingBeforeMorph/,
+    );
+    // Still timed out: a later wait fails at once.
+    await expect(registry.getOrWaitForItem('AddedByMorph')).rejects.toThrow(/AddedByMorph/);
+
+    resetRegistryTimeouts();
+    const morphWait = registry.getOrWaitForItem('AddedByMorph');
+    registry.set('AddedByMorph', 'added-by-morph');
+    await expect(morphWait).resolves.toBe('added-by-morph');
+  });
 });

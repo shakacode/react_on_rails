@@ -13,7 +13,7 @@ import {
   unmountDetachedComponents,
 } from '../src/ClientRenderer.ts';
 import { clientStartup, reactOnRailsPageLoaded } from '../src/clientStartup.ts';
-import { componentSpecSignature } from '../src/turbolinksUtils.ts';
+import { componentSpecText, sameComponentSpec } from '../src/turbolinksUtils.ts';
 import type { RendererFunction } from '../src/types/index.ts';
 import ComponentRegistry from '../src/ComponentRegistry.ts';
 import StoreRegistry from '../src/StoreRegistry.ts';
@@ -1504,6 +1504,7 @@ describe('ClientRenderer', () => {
 
       it('handles a page morph once Turbo is enabled: keeps, remounts, and unmounts removed components', () => {
         clientStartup();
+        turboEnabled = true;
         appendComponent(document.body, 'kept');
         appendComponent(document.body, 'updated');
         appendComponent(document.body, 'removed');
@@ -1514,6 +1515,7 @@ describe('ClientRenderer', () => {
         const kept = document.getElementById('kept') as Element;
 
         // Without the `turbo` option, morph events are ignored like other Turbo events.
+        turboEnabled = false;
         expect(dispatchBeforeMorphElement(kept, containerIn(newPage, 'kept'))).toBe(true);
 
         turboEnabled = true;
@@ -1598,23 +1600,51 @@ describe('ClientRenderer', () => {
           return element;
         };
 
-        expect(componentSpecSignature(spec('{"a":1,"b":[1,{"c":true}]}'))).toBe(
-          componentSpecSignature(spec('{ "b": [1, { "c": true }], "a": 1 }')),
-        );
-        expect(componentSpecSignature(spec('{"a":1}'))).not.toBe(componentSpecSignature(spec('{"a":2}')));
+        const same = (a: string, b: string): boolean =>
+          sameComponentSpec(componentSpecText(spec(a)), componentSpecText(spec(b)));
+
+        expect(same('{"a":1,"b":[1,{"c":true}]}', '{ "b": [1, { "c": true }], "a": 1 }')).toBe(true);
+        expect(same('{"a":1}', '{"a":2}')).toBe(false);
+        expect(same('not json', 'not json')).toBe(true);
+        expect(same('not json', 'not  json')).toBe(false);
       });
 
-      it('does not unmount components on turbo:morph without a preceding morph render', () => {
+      it('unmounts a component the page morph removed that mounted while the render waited', () => {
         clientStartup();
         turboEnabled = true;
-        appendComponent(document.body, 'parked');
+        appendComponent(document.body, 'early');
         renderAllComponents();
-        // A replace render records nothing, so a component the app detached is left alone.
-        dispatchPageEvent('turbo:before-render', { renderMethod: 'replace' });
-        (document.getElementById('parked') as Element).remove();
+        dispatchPageEvent('turbo:before-render', {
+          renderMethod: 'morph',
+          newBody: document.createElement('body'),
+        });
+        // The app paused the render; meanwhile another component mounts.
+        appendComponent(document.body, 'late');
+        renderAllComponents();
+        (document.getElementById('early') as Element).remove();
+        (document.getElementById('late') as Element).remove();
         dispatchPageEvent('turbo:morph');
 
-        expect(rootUnmounts.parked).not.toHaveBeenCalled();
+        expect(rootUnmounts.early).toHaveBeenCalledTimes(1);
+        expect(rootUnmounts.late).toHaveBeenCalledTimes(1);
+      });
+
+      it("unmounts the removed components on a morph's turbo:render when turbo:morph does not fire", () => {
+        clientStartup();
+        turboEnabled = true;
+        appendComponent(document.body, 'removed');
+        renderAllComponents();
+        // An app's custom render replaces Turbo's morph, so turbo:morph never fires.
+        dispatchPageEvent('turbo:before-render', {
+          renderMethod: 'morph',
+          newBody: document.createElement('body'),
+        });
+        (document.getElementById('removed') as Element).remove();
+        dispatchPageEvent('turbo:render', { renderMethod: 'replace' });
+        expect(rootUnmounts.removed).not.toHaveBeenCalled();
+        dispatchPageEvent('turbo:render', { renderMethod: 'morph' });
+
+        expect(rootUnmounts.removed).toHaveBeenCalledTimes(1);
       });
     });
   });

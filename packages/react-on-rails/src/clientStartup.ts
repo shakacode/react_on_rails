@@ -5,11 +5,13 @@ import {
   mountedComponentIdsWithin,
   renderAllComponents,
   renderComponentsWithin,
+  unmountAllDetachedComponents,
   unmountDetachedComponents,
 } from './ClientRenderer.ts';
 import { onPageLoaded } from './pageLifecycle.ts';
 import {
   debugTurbolinks,
+  isTurboMorphRender,
   turboInstalled,
   turboMorphNewElement,
   turboMorphRenderNewBody,
@@ -57,9 +59,7 @@ function onTurboFrameRender(event: Event): void {
 // navigation: the morph keeps a component whose container it keeps with the same spec, unmounts one
 // whose container it removes, and the sweep after it mounts the components it inserts. The frame
 // listeners above already run that sweep for a frame morph; a page morph keeps the page loaded (see
-// pageLifecycle), so here record the page's components before it and unmount the removed ones after.
-let componentIdsBeforePageMorph: string[] = [];
-
+// pageLifecycle), so here unmount the components it removed once it is done.
 // Only morphs that the listeners here follow up on may keep or unmount a component: a page morph
 // refresh or a frame morph. A Turbo Stream with method="morph" fires the same element events, but
 // no sweep follows it, so its morph events are left alone. A page morph is told apart by its new
@@ -83,16 +83,24 @@ function isInFollowedMorph(element: Element, newElement: Element): boolean {
 function onTurboBeforeRender(event: Event): void {
   if (!turboInstalled()) return;
   pageMorphNewBody = turboMorphRenderNewBody(event);
-  if (!pageMorphNewBody) return;
-  componentIdsBeforePageMorph = mountedComponentIdsWithin(document.body);
+}
+
+// Unmount the components a page morph removed: on turbo:morph, right after Turbo's own morph, and on a
+// morph's turbo:render, which also follows an app's custom render that never fires turbo:morph. Every
+// detached component counts, including one mounted while the app paused the render; a non-morph page
+// render unmounts every component anyway.
+function unmountComponentsPageMorphRemoved(): void {
+  debugTurbolinks('unmounting components the page morph removed');
+  unmountAllDetachedComponents();
+  pageMorphNewBody = null;
 }
 
 function onTurboMorph(): void {
-  if (!turboInstalled()) return;
-  debugTurbolinks('turbo:morph: unmounting components the morph removed');
-  unmountDetachedComponents(componentIdsBeforePageMorph);
-  componentIdsBeforePageMorph = [];
-  pageMorphNewBody = null;
+  if (turboInstalled()) unmountComponentsPageMorphRemoved();
+}
+
+function onTurboRender(event: Event): void {
+  if (turboInstalled() && isTurboMorphRender(event)) unmountComponentsPageMorphRemoved();
 }
 
 function onTurboBeforeMorphElement(event: Event): void {
@@ -130,5 +138,6 @@ export function clientStartup() {
   document.addEventListener('turbo:frame-render', onTurboFrameRender);
   document.addEventListener('turbo:before-render', onTurboBeforeRender);
   document.addEventListener('turbo:morph', onTurboMorph);
+  document.addEventListener('turbo:render', onTurboRender);
   document.addEventListener('turbo:before-morph-element', onTurboBeforeMorphElement);
 }

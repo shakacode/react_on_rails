@@ -19,11 +19,13 @@ import { getRailsContext } from 'react-on-rails/context';
 import { onPageLoaded, onPageUnloaded } from 'react-on-rails/pageLifecycle';
 import {
   debugTurbolinks,
+  isTurboMorphRender,
   turboInstalled,
   turboMorphNewElement,
   turboMorphRenderNewBody,
 } from 'react-on-rails/turbolinksUtils';
 import {
+  clearRSCPreloadedPayloadGlobals,
   renderOrHydrateCompleteComponents,
   hydrateCompleteStores,
   hydrateStoresWithin,
@@ -31,9 +33,11 @@ import {
   mountedComponentIdsWithin,
   renderOrHydrateComponentsWithin,
   unmountAll,
+  unmountAllDetachedComponents,
   unmountDetachedComponents,
 } from './ClientSideRenderer.ts';
 import { reactOnRailsPageLoaded } from './capabilities/proLifecycle.ts';
+import { resetRegistryTimeouts } from './CallbackRegistry.ts';
 
 function reactOnRailsPageUnloaded(): void {
   debugTurbolinks('reactOnRailsPageUnloaded [PRO]');
@@ -78,10 +82,7 @@ function onTurboFrameRender(event: Event): void {
 // navigation: the morph keeps a component whose container it keeps with the same spec, unmounts one
 // whose container it removes, and the components it inserts mount through their inline scripts and the
 // page-loaded sweep. The frame listeners above already unmount after a frame morph; a page morph keeps the
-// page loaded (see pageLifecycle), so here record the page's components before it and unmount the
-// removed ones after.
-let componentIdsBeforePageMorph: string[] = [];
-
+// page loaded (see pageLifecycle), so here unmount the components it removed once it is done.
 // Only morphs that the listeners here follow up on may keep or unmount a component: a page morph
 // refresh or a frame morph. A Turbo Stream with method="morph" fires the same element events, but
 // no sweep follows it, so its morph events are left alone. A page morph is told apart by its new
@@ -106,15 +107,28 @@ function onTurboBeforeRender(event: Event): void {
   if (!turboInstalled()) return;
   pageMorphNewBody = turboMorphRenderNewBody(event);
   if (!pageMorphNewBody) return;
-  componentIdsBeforePageMorph = mountedComponentIdsWithin(document.body);
+  // A page unload clears the embedded RSC payloads and lets the registries wait again after a timeout;
+  // a page morph does not unload, so do both here, before the new page's scripts run.
+  clearRSCPreloadedPayloadGlobals();
+  resetRegistryTimeouts();
+}
+
+// Unmount the components a page morph removed: on turbo:morph, right after Turbo's own morph, and on a
+// morph's turbo:render, which also follows an app's custom render that never fires turbo:morph. Every
+// detached component counts, including one mounted while the app paused the render; a non-morph page
+// render unmounts every component anyway.
+function unmountComponentsPageMorphRemoved(): void {
+  debugTurbolinks('unmounting components the page morph removed [PRO]');
+  unmountAllDetachedComponents();
+  pageMorphNewBody = null;
 }
 
 function onTurboMorph(): void {
-  if (!turboInstalled()) return;
-  debugTurbolinks('turbo:morph [PRO]: unmounting components the morph removed');
-  unmountDetachedComponents(componentIdsBeforePageMorph);
-  componentIdsBeforePageMorph = [];
-  pageMorphNewBody = null;
+  if (turboInstalled()) unmountComponentsPageMorphRemoved();
+}
+
+function onTurboRender(event: Event): void {
+  if (turboInstalled() && isTurboMorphRender(event)) unmountComponentsPageMorphRemoved();
 }
 
 function onTurboBeforeMorphElement(event: Event): void {
@@ -165,5 +179,6 @@ export function proClientStartup() {
   document.addEventListener('turbo:frame-render', onTurboFrameRender);
   document.addEventListener('turbo:before-render', onTurboBeforeRender);
   document.addEventListener('turbo:morph', onTurboMorph);
+  document.addEventListener('turbo:render', onTurboRender);
   document.addEventListener('turbo:before-morph-element', onTurboBeforeMorphElement);
 }
