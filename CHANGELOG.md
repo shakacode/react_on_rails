@@ -48,6 +48,16 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 #### Fixed
 
+- **React components survive Turbo 8 morph refreshes**: With `turbo: true`, the `react-on-rails` and
+  `react-on-rails-pro` packages now handle page refreshes with `turbo-refresh-method` set to morph and reloads of
+  `<turbo-frame refresh="morph">`. A component the morph keeps with the same props stays mounted and keeps its
+  state. One whose props change is mounted again with the new props, removed components are unmounted, and new
+  ones are mounted. Previously a page morph unmounted and remounted every component, and a frame morph could
+  overwrite a mounted component's DOM or leave it showing stale props. Components need a fixed `id:` to survive
+  a morph, because random DOM ids change on every response.
+  Fixes [Issue 5232](https://github.com/shakacode/react_on_rails/issues/5232).
+  [PR 5404](https://github.com/shakacode/react_on_rails/pull/5404) by [justin808](https://github.com/justin808).
+
 - **`react_component` prerenders no longer replay console output logged after an earlier render returned**: With
   an ExecJS runtime that keeps its JavaScript context between calls and runs promise callbacks after a call (such as
   `mini_racer`), console output from an earlier render's promise callbacks was replayed by the next prerender,

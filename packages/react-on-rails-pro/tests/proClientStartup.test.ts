@@ -19,7 +19,8 @@
 
 import type { RendererFunction } from 'react-on-rails/types';
 import * as ComponentRegistry from '../src/ComponentRegistry.ts';
-import { renderOrHydrateComponent, unmountAll } from '../src/ClientSideRenderer.ts';
+import * as StoreRegistry from '../src/StoreRegistry.ts';
+import { hydrateStore, renderOrHydrateComponent, unmountAll } from '../src/ClientSideRenderer.ts';
 import { proClientStartup } from '../src/proClientStartup.ts';
 
 // Issue #5128: proClientStartup unmounts the components a Turbo Frame navigation removes.
@@ -27,18 +28,34 @@ describe('proClientStartup Turbo Frame listeners', () => {
   let turboOption = true;
   const teardowns = new Map<string, jest.Mock>();
 
-  function appendComponentDom(parent: Element, domId: string): Element {
+  function appendComponentDom(parent: Element, domId: string, props = '{}'): Element {
     const componentSpec = document.createElement('div');
     componentSpec.className = 'js-react-on-rails-component';
     componentSpec.setAttribute('data-component-name', 'TestComponent');
     componentSpec.setAttribute('data-dom-id', domId);
-    componentSpec.textContent = '{}';
+    componentSpec.textContent = props;
     parent.appendChild(componentSpec);
 
     const mountNode = document.createElement('div');
     mountNode.id = domId;
     parent.appendChild(mountNode);
     return componentSpec;
+  }
+
+  // Dispatches turbo:before-morph-element as Turbo does; a removal carries no new element. Returns
+  // false when a listener cancelled the morph.
+  function dispatchBeforeMorphElement(target: Element, newElement?: Element): boolean {
+    return target.dispatchEvent(
+      new CustomEvent('turbo:before-morph-element', {
+        bubbles: true,
+        cancelable: true,
+        detail: { currentElement: target, newElement },
+      }),
+    );
+  }
+
+  function dispatchPageEvent(type: string, detail?: unknown): void {
+    document.documentElement.dispatchEvent(new CustomEvent(type, { bubbles: true, detail }));
   }
 
   function navigateFrame(frame: Element, newDomId: string): void {
@@ -85,6 +102,57 @@ describe('proClientStartup Turbo Frame listeners', () => {
 
     expect(teardowns.get('frame-old')).toHaveBeenCalledTimes(1);
     expect(teardowns.get('outside-frame')).not.toHaveBeenCalled();
+    // The new content mounts even when its inline script did not run (here, none exists).
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(teardowns.has('frame-new')).toBe(true);
+  });
+
+  it('hydrates a store whose data the frame render brought in', async () => {
+    StoreRegistry.register({ FrameStore: () => ({ name: 'frame store' }) as never });
+    const frame = document.getElementById('frame') as Element;
+
+    frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
+    const storeData = document.createElement('script');
+    storeData.setAttribute('type', 'application/json');
+    storeData.setAttribute('data-js-react-on-rails-store', 'FrameStore');
+    storeData.textContent = '{}';
+    frame.appendChild(storeData);
+    frame.dispatchEvent(new Event('turbo:frame-render', { bubbles: true }));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(StoreRegistry.getStore('FrameStore', false)).toEqual({ name: 'frame store' });
+  });
+
+  it('mounts a frame component that depends on a store the same frame brings in, after the registry timed out', async () => {
+    document.getElementById('js-react-on-rails-context')!.textContent =
+      '{"serverSide":false,"rorPro":true,"componentRegistryTimeout":1}';
+    // Let the hydrated-store registry time out, as it does once a page stays open past the timeout.
+    await expect(StoreRegistry.getOrWaitForStore('NeverRegistered')).rejects.toThrow();
+    StoreRegistry.register({ TimedOutFrameStore: () => ({ name: 'frame store' }) as never });
+    const frame = document.getElementById('frame') as Element;
+
+    frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
+    const storeData = document.createElement('script');
+    storeData.setAttribute('type', 'application/json');
+    storeData.setAttribute('data-js-react-on-rails-store', 'TimedOutFrameStore');
+    storeData.textContent = '{}';
+    frame.appendChild(storeData);
+    appendComponentDom(frame, 'needs-store').setAttribute(
+      'data-store-dependencies',
+      '["TimedOutFrameStore"]',
+    );
+    frame.dispatchEvent(new Event('turbo:frame-render', { bubbles: true }));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(teardowns.has('needs-store')).toBe(true);
+    // Clear the timed-out state for the tests that follow.
+    StoreRegistry.clearHydratedStores();
   });
 
   it('leaves the frame components mounted when the frame render does not happen', async () => {
@@ -104,5 +172,196 @@ describe('proClientStartup Turbo Frame listeners', () => {
     navigateFrame(frame, 'frame-new');
 
     expect(teardowns.get('frame-old')).not.toHaveBeenCalled();
+  });
+
+  // Issue #5232: a Turbo 8 morph updates the page in place.
+  it('keeps unchanged components and unmounts changed and removed ones through a page morph', async () => {
+    const keptSpec = appendComponentDom(document.body, 'kept');
+    const updatedSpec = appendComponentDom(document.body, 'updated');
+    await renderOrHydrateComponent(keptSpec);
+    await renderOrHydrateComponent(updatedSpec);
+    await renderOrHydrateComponent(appendComponentDom(document.body, 'removed'));
+    const newPage = document.createElement('body');
+    appendComponentDom(newPage, 'kept');
+    appendComponentDom(newPage, 'updated', '{"changed":true}');
+    const newContainer = (domId: string) => newPage.querySelector(`[id="${domId}"]`) as Element;
+
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
+    expect(dispatchBeforeMorphElement(document.getElementById('kept') as Element, newContainer('kept'))).toBe(
+      false,
+    );
+    expect(
+      dispatchBeforeMorphElement(document.getElementById('updated') as Element, newContainer('updated')),
+    ).toBe(true);
+    expect(teardowns.get('updated')).toHaveBeenCalledTimes(1);
+    const removed = document.getElementById('removed') as Element;
+    expect(dispatchBeforeMorphElement(removed)).toBe(true);
+    removed.remove();
+    dispatchPageEvent('turbo:morph');
+
+    expect(teardowns.get('kept')).not.toHaveBeenCalled();
+    expect(teardowns.get('removed')).toHaveBeenCalledTimes(1);
+
+    // The updated component mounts again from its new spec; the kept one is not mounted twice.
+    const teardownBeforeRemount = teardowns.get('updated');
+    await renderOrHydrateComponent(updatedSpec);
+    await renderOrHydrateComponent(keptSpec);
+    expect(teardowns.get('updated')).not.toBe(teardownBeforeRemount);
+    expect(teardowns.get('kept')).not.toHaveBeenCalled();
+  });
+
+  it('handles a frame morph and leaves a Turbo Stream morph alone, even while a page morph render waits', async () => {
+    const frame = document.getElementById('frame') as Element;
+    await renderOrHydrateComponent(appendComponentDom(frame, 'framed'));
+    await renderOrHydrateComponent(appendComponentDom(document.body, 'streamed'));
+    const newFrame = document.createElement('turbo-frame');
+    appendComponentDom(newFrame, 'framed', '{"changed":true}');
+    const streamContent = document.createElement('div');
+    appendComponentDom(streamContent, 'streamed', '{"changed":true}');
+    const newPage = document.createElement('body');
+    appendComponentDom(newPage, 'streamed', '{"other":true}');
+
+    frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
+    frame.dispatchEvent(new Event('turbo:before-frame-morph', { bubbles: true }));
+    const framed = document.getElementById('framed') as Element;
+    expect(dispatchBeforeMorphElement(framed, newFrame.querySelector('[id="framed"]') as Element)).toBe(true);
+    expect(teardowns.get('framed')).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+
+    // A paused page morph render: its morph has not started, so a stream morph now is not part of it.
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
+    const streamed = document.getElementById('streamed') as Element;
+    expect(
+      dispatchBeforeMorphElement(streamed, streamContent.querySelector('[id="streamed"]') as Element),
+    ).toBe(true);
+    expect(teardowns.get('streamed')).not.toHaveBeenCalled();
+    dispatchPageEvent('turbo:morph');
+  });
+
+  it('clears the embedded RSC payloads before a page morph renders and unmounts what it removed', async () => {
+    const rscGlobal = globalThis as typeof globalThis & {
+      REACT_ON_RAILS_RSC_PAYLOADS?: Record<string, string[]>;
+    };
+    rscGlobal.REACT_ON_RAILS_RSC_PAYLOADS = { stale: ['payload'] };
+    await renderOrHydrateComponent(appendComponentDom(document.body, 'removed'));
+
+    dispatchPageEvent('turbo:before-render', {
+      renderMethod: 'morph',
+      newBody: document.createElement('body'),
+    });
+    expect(rscGlobal.REACT_ON_RAILS_RSC_PAYLOADS).toBeUndefined();
+
+    // An app's custom render: no turbo:morph, only the morph's turbo:render.
+    (document.getElementById('removed') as Element).remove();
+    dispatchPageEvent('turbo:render', { renderMethod: 'morph' });
+    expect(teardowns.get('removed')).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not keep a component that failed to render through a page morph, so the sweep retries it', async () => {
+    let failNextRender = true;
+    ComponentRegistry.register({
+      FlakyComponent: ((_props, _railsContext, domNodeId) => {
+        if (failNextRender) {
+          failNextRender = false;
+          throw new Error('first render fails');
+        }
+        const teardown = jest.fn();
+        if (domNodeId) teardowns.set(domNodeId, teardown);
+        return { teardown };
+      }) as RendererFunction,
+    });
+    const flakySpec = appendComponentDom(document.body, 'flaky');
+    flakySpec.setAttribute('data-component-name', 'FlakyComponent');
+    await expect(renderOrHydrateComponent(flakySpec)).rejects.toThrow();
+    const newPage = document.createElement('body');
+    appendComponentDom(newPage, 'flaky').setAttribute('data-component-name', 'FlakyComponent');
+
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
+    const flaky = document.getElementById('flaky') as Element;
+    expect(dispatchBeforeMorphElement(flaky, newPage.querySelector('[id="flaky"]') as Element)).toBe(true);
+    dispatchPageEvent('turbo:morph');
+
+    await renderOrHydrateComponent(flakySpec);
+    expect(teardowns.has('flaky')).toBe(true);
+  });
+
+  it('does not keep a component still waiting for its store through a page morph, so the sweep starts it again', async () => {
+    const waitingSpec = appendComponentDom(document.body, 'waiting');
+    waitingSpec.setAttribute('data-store-dependencies', '["LateStore"]');
+    void renderOrHydrateComponent(waitingSpec);
+    const newPage = document.createElement('body');
+    appendComponentDom(newPage, 'waiting').setAttribute('data-store-dependencies', '["LateStore"]');
+
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
+    const waiting = document.getElementById('waiting') as Element;
+    expect(dispatchBeforeMorphElement(waiting, newPage.querySelector('[id="waiting"]') as Element)).toBe(
+      true,
+    );
+    dispatchPageEvent('turbo:morph');
+
+    const rendered = renderOrHydrateComponent(waitingSpec);
+    StoreRegistry.register({ LateStore: () => ({ name: 'late store' }) as never });
+    StoreRegistry.setStore('LateStore', { name: 'late store' } as never);
+    await rendered;
+    expect(teardowns.has('waiting')).toBe(true);
+  });
+
+  it('drops a store renderer that has not hydrated before a page morph, so the sweep hydrates it again', async () => {
+    const storeData = document.createElement('script');
+    storeData.setAttribute('type', 'application/json');
+    storeData.setAttribute('data-js-react-on-rails-store', 'RetriedStore');
+    storeData.textContent = '{}';
+    document.body.appendChild(storeData);
+    // The first hydration fails: the store renderer is left failed.
+    let failNextHydration = true;
+    StoreRegistry.register({
+      RetriedStore: () => {
+        if (failNextHydration) {
+          failNextHydration = false;
+          throw new Error('first hydration fails');
+        }
+        return { name: 'retried store' } as never;
+      },
+    });
+    await expect(hydrateStore(storeData)).rejects.toThrow('first hydration fails');
+    dispatchPageEvent('turbo:before-render', {
+      renderMethod: 'morph',
+      newBody: document.createElement('body'),
+    });
+    dispatchPageEvent('turbo:morph');
+    // The morph's turbo:render runs the page-loaded sweep, which hydrates the store again.
+    dispatchPageEvent('turbo:render', { renderMethod: 'morph' });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(StoreRegistry.getStore('RetriedStore', false)).toEqual({ name: 'retried store' });
+  });
+
+  it('lets a renderer a page morph dropped end quietly when its wait fails later', async () => {
+    const waitingSpec = appendComponentDom(document.body, 'dropped');
+    waitingSpec.setAttribute('data-store-dependencies', '["NeverHydrated"]');
+    const droppedRender = renderOrHydrateComponent(waitingSpec);
+    dispatchPageEvent('turbo:before-render', {
+      renderMethod: 'morph',
+      newBody: document.createElement('body'),
+    });
+    (document.getElementById('dropped') as Element).remove();
+    dispatchPageEvent('turbo:morph');
+
+    // The wait the dropped renderer still holds fails, as a registry timeout would fail it.
+    StoreRegistry.clearHydratedStores();
+    await expect(droppedRender).resolves.toBeUndefined();
+  });
+
+  it('ignores morph events when turbo is not enabled', async () => {
+    await renderOrHydrateComponent(appendComponentDom(document.body, 'kept'));
+    const newPage = document.createElement('body');
+    appendComponentDom(newPage, 'kept', '{"changed":true}');
+    turboOption = false;
+
+    const kept = document.getElementById('kept') as Element;
+    expect(dispatchBeforeMorphElement(kept, newPage.querySelector('[id="kept"]') as Element)).toBe(true);
+    expect(teardowns.get('kept')).not.toHaveBeenCalled();
   });
 });

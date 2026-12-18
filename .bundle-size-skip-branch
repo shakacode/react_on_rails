@@ -1,7 +1,15 @@
-# Audited intentional growth for PR 5094 (react-on-rails-rsc 19.3.1-rc.0 soak):
-# Pro RSC client entries pull Flight 19.3 (`react-server-dom-webpack@19.3.0`) and exceed
-# the dynamic base+512 B budget vs the 19.2 baseline. Hosted CI on 86fff7bd6:
-# - registerServerComponent/client gzip/brotli ~6-12% over limit
-# - wrapServerComponentRenderer/client gzip/brotli ~7-13% over limit
-# OSS client bundles stayed at 0%. Clear this file after the soak merges.
-jg/rsc-19-3-1-rc0-candidate-pin
+# This file allows skipping the bundle size CI check for a specific branch.
+# When a branch name in this file matches the PR branch, the size check is skipped.
+#
+# Usage: Run `bin/skip-bundle-size-check` to set the current branch, then commit and push.
+#
+# This is useful when you have an intentional size increase that exceeds the 0.5KB threshold.
+#
+# Audited intentional growth for PR 5404 (Turbo 8 morph refreshes, issue 5232):
+# the morph listeners and spec comparison add about 0.6 KB to each client entry,
+# just past the dynamic base+512 B budget. Hosted check on 0c971b174:
+# - react-on-rails/client: gzip +93 B, brotli +82 B over limit
+# - react-on-rails-pro/client: gzip +254 B, brotli +259 B over limit
+# - registerServerComponent/client: gzip +264 B, brotli +269 B over limit
+# Clear this file after PR 5404 merges.
+justin808-m1/5232-turbo-morph-refreshes
