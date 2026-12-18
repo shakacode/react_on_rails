@@ -46,6 +46,17 @@ export function isTurboMorphRender(event: Event): boolean {
 }
 
 /**
+ * For a `turbo:before-render` event of a Turbo 8 morph refresh, the new body the page is about to be
+ * morphed into; null for any other render. Morph events whose new element lies inside it belong to that
+ * refresh, unlike those of a Turbo Stream morph that runs while the render waits.
+ */
+export function turboMorphRenderNewBody(event: Event): Element | null {
+  if (!isTurboMorphRender(event)) return null;
+  const newBody = (event as CustomEvent<{ newBody?: unknown } | null>).detail?.newBody;
+  return newBody instanceof Element ? newBody : null;
+}
+
+/**
  * For a Turbo 8 `turbo:before-morph-element` event, the element its target is about to be morphed into.
  * Null when Turbo is not enabled, or when the morph removes the target: Turbo fires the same event for a
  * removal, without a new element.
@@ -56,12 +67,33 @@ export function turboMorphNewElement(event: Event): Element | null {
   return newElement instanceof Element ? newElement : null;
 }
 
+// JSON text for `value` with object keys sorted, so equal values give equal text.
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const object = value as Record<string, unknown>;
+    const members = Object.keys(object)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key])}`);
+    return `{${members.join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
 /**
  * Identifies what a component spec (the `.js-react-on-rails-component` script the view helper emits) renders:
  * the component name and its props. A Turbo morph keeps a mounted component only when this is unchanged.
+ * Props compare by value, so JSON that differs only in whitespace or key order counts as the same.
  */
 export function componentSpecSignature(spec: Element): string {
-  return `${spec.getAttribute('data-component-name') ?? ''}\n${spec.textContent ?? ''}`;
+  const propsText = spec.textContent ?? '';
+  let props = propsText;
+  try {
+    props = canonicalJson(JSON.parse(propsText));
+  } catch {
+    // Not valid JSON: compare the text as is.
+  }
+  return `${spec.getAttribute('data-component-name') ?? ''}\n${props}`;
 }
 
 /**

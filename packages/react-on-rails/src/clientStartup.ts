@@ -10,9 +10,9 @@ import {
 import { onPageLoaded } from './pageLifecycle.ts';
 import {
   debugTurbolinks,
-  isTurboMorphRender,
   turboInstalled,
   turboMorphNewElement,
+  turboMorphRenderNewBody,
 } from './turbolinksUtils.ts';
 
 export function reactOnRailsPageLoaded() {
@@ -30,7 +30,7 @@ export function reactOnRailsPageLoaded() {
 // startup (proClientStartup) with its own frame listeners; it mounts frame content through the
 // inline script each component emits.
 const componentIdsBeforeFrameRender = new WeakMap<Element, string[]>();
-// The frames a morph is updating, from turbo:before-frame-morph to turbo:frame-render (see below).
+// The frames a morph is updating, from turbo:before-frame-morph until the morph is done (see below).
 const framesMorphing = new Set<Element>();
 
 function turboFrameTarget(event: Event): Element | null {
@@ -47,7 +47,6 @@ function onTurboBeforeFrameRender(event: Event): void {
 function onTurboFrameRender(event: Event): void {
   const frame = turboFrameTarget(event);
   if (!frame) return;
-  framesMorphing.delete(frame);
   unmountDetachedComponents(componentIdsBeforeFrameRender.get(frame) ?? []);
   componentIdsBeforeFrameRender.delete(frame);
   renderComponentsWithin(frame);
@@ -62,25 +61,29 @@ function onTurboFrameRender(event: Event): void {
 let componentIdsBeforePageMorph: string[] = [];
 
 // Only morphs that the listeners here follow up on may keep or unmount a component: a page morph
-// (between turbo:before-render and turbo:morph) or a frame morph (between turbo:before-frame-morph
-// and turbo:frame-render). A Turbo Stream with method="morph" fires the same element events but
-// no sweep follows it, so its morph events are left alone.
-let pageMorphInProgress = false;
+// refresh or a frame morph. A Turbo Stream with method="morph" fires the same element events, but
+// no sweep follows it, so its morph events are left alone. A page morph is told apart by its new
+// body, recorded on turbo:before-render, which can wait while an app pauses the render. A frame
+// morph runs synchronously right after turbo:before-frame-morph, so the frame counts as morphing
+// until the next microtask.
+let pageMorphNewBody: Element | null = null;
 
 function onTurboBeforeFrameMorph(event: Event): void {
   const frame = turboFrameTarget(event);
-  if (frame) framesMorphing.add(frame);
+  if (!frame) return;
+  framesMorphing.add(frame);
+  queueMicrotask(() => framesMorphing.delete(frame));
 }
 
-function isInFollowedMorph(element: Element): boolean {
-  if (pageMorphInProgress) return true;
+function isInFollowedMorph(element: Element, newElement: Element): boolean {
+  if (pageMorphNewBody?.contains(newElement)) return true;
   return Array.from(framesMorphing).some((frame) => frame.contains(element));
 }
 
 function onTurboBeforeRender(event: Event): void {
   if (!turboInstalled()) return;
-  pageMorphInProgress = isTurboMorphRender(event);
-  if (!pageMorphInProgress) return;
+  pageMorphNewBody = turboMorphRenderNewBody(event);
+  if (!pageMorphNewBody) return;
   componentIdsBeforePageMorph = mountedComponentIdsWithin(document.body);
 }
 
@@ -89,7 +92,7 @@ function onTurboMorph(): void {
   debugTurbolinks('turbo:morph: unmounting components the morph removed');
   unmountDetachedComponents(componentIdsBeforePageMorph);
   componentIdsBeforePageMorph = [];
-  pageMorphInProgress = false;
+  pageMorphNewBody = null;
 }
 
 function onTurboBeforeMorphElement(event: Event): void {
@@ -97,7 +100,7 @@ function onTurboBeforeMorphElement(event: Event): void {
   if (
     newElement &&
     event.target instanceof Element &&
-    isInFollowedMorph(event.target) &&
+    isInFollowedMorph(event.target, newElement) &&
     keepMountedComponentThroughMorph(event.target, newElement)
   ) {
     event.preventDefault();

@@ -13,6 +13,7 @@ import {
   unmountDetachedComponents,
 } from '../src/ClientRenderer.ts';
 import { clientStartup, reactOnRailsPageLoaded } from '../src/clientStartup.ts';
+import { componentSpecSignature } from '../src/turbolinksUtils.ts';
 import type { RendererFunction } from '../src/types/index.ts';
 import ComponentRegistry from '../src/ComponentRegistry.ts';
 import StoreRegistry from '../src/StoreRegistry.ts';
@@ -1516,7 +1517,7 @@ describe('ClientRenderer', () => {
         expect(dispatchBeforeMorphElement(kept, containerIn(newPage, 'kept'))).toBe(true);
 
         turboEnabled = true;
-        dispatchPageEvent('turbo:before-render', { renderMethod: 'morph' });
+        dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
         // Returning false means a listener cancelled the morph of the kept container.
         expect(dispatchBeforeMorphElement(kept, containerIn(newPage, 'kept'))).toBe(false);
         const updated = document.getElementById('updated') as Element;
@@ -1535,7 +1536,7 @@ describe('ClientRenderer', () => {
         expect(rootUnmounts.updated).toHaveBeenCalledTimes(1);
       });
 
-      it('handles a frame morph between turbo:before-frame-morph and turbo:frame-render', () => {
+      it('handles a frame morph that runs right after turbo:before-frame-morph', async () => {
         clientStartup();
         turboEnabled = true;
         const frame = createFrame();
@@ -1550,32 +1551,57 @@ describe('ClientRenderer', () => {
         expect(dispatchBeforeMorphElement(inFrame, containerIn(newFrame, 'in-frame'))).toBe(true);
         expect(rootUnmounts['in-frame']).toHaveBeenCalledTimes(1);
         dispatchFrameEvent(frame, 'turbo:frame-render');
+
+        // The frame stops counting as morphing once the morph's synchronous run is over.
+        renderAllComponents();
+        dispatchFrameEvent(frame, 'turbo:before-frame-morph');
+        await Promise.resolve();
+        const remounted = document.getElementById('in-frame') as Element;
+        expect(dispatchBeforeMorphElement(remounted, containerIn(newFrame, 'in-frame'))).toBe(true);
+        // The root mounted again by the sweep is a new one, and this morph event leaves it alone.
+        expect(rootUnmounts['in-frame']).not.toHaveBeenCalled();
       });
 
-      it('leaves components alone during a morph no page or frame render started, such as a Turbo Stream', () => {
+      it('leaves components alone during a Turbo Stream morph, even while a page morph render waits', async () => {
         clientStartup();
         turboEnabled = true;
         const frame = createFrame();
         appendComponent(document.body, 'streamed');
         appendComponent(frame, 'framed');
         renderAllComponents();
-        const newContent = document.createElement('div');
-        appendComponent(newContent, 'streamed', 'new props');
-        appendComponent(newContent, 'framed', 'new props');
+        const streamContent = document.createElement('div');
+        appendComponent(streamContent, 'streamed', 'new props');
+        appendComponent(streamContent, 'framed', 'new props');
 
-        // A finished page morph and a finished frame morph do not leave morph handling on.
-        dispatchPageEvent('turbo:before-render', { renderMethod: 'morph' });
-        dispatchPageEvent('turbo:morph');
+        // A page morph render that an app paused, and a frame morph that is over, though
+        // turbo:frame-render has not fired.
+        const newPage = document.createElement('body');
+        appendComponent(newPage, 'streamed', 'other props');
+        dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
         dispatchFrameEvent(frame, 'turbo:before-frame-render');
         dispatchFrameEvent(frame, 'turbo:before-frame-morph');
-        dispatchFrameEvent(frame, 'turbo:frame-render');
+        await Promise.resolve();
 
         const streamed = document.getElementById('streamed') as Element;
-        expect(dispatchBeforeMorphElement(streamed, containerIn(newContent, 'streamed'))).toBe(true);
+        expect(dispatchBeforeMorphElement(streamed, containerIn(streamContent, 'streamed'))).toBe(true);
         const framed = document.getElementById('framed') as Element;
-        expect(dispatchBeforeMorphElement(framed, containerIn(newContent, 'framed'))).toBe(true);
+        expect(dispatchBeforeMorphElement(framed, containerIn(streamContent, 'framed'))).toBe(true);
         expect(rootUnmounts.streamed).not.toHaveBeenCalled();
         expect(rootUnmounts.framed).not.toHaveBeenCalled();
+      });
+
+      it('treats props JSON that differs only in whitespace or key order as the same props', () => {
+        const spec = (props: string): Element => {
+          const element = document.createElement('script');
+          element.setAttribute('data-component-name', 'TestComponent');
+          element.textContent = props;
+          return element;
+        };
+
+        expect(componentSpecSignature(spec('{"a":1,"b":[1,{"c":true}]}'))).toBe(
+          componentSpecSignature(spec('{ "b": [1, { "c": true }], "a": 1 }')),
+        );
+        expect(componentSpecSignature(spec('{"a":1}'))).not.toBe(componentSpecSignature(spec('{"a":2}')));
       });
 
       it('does not unmount components on turbo:morph without a preceding morph render', () => {
