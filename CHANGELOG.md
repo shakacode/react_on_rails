@@ -33,7 +33,7 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   **Action required for upgraders:** apps that also use the renderer's OpenTelemetry integration with Fastify
   instrumentation must remove Sentry's `Fastify` integration, or the renderer fails at startup. The docs show how.
   Fixes [Issue 5129](https://github.com/shakacode/react_on_rails/issues/5129).
-  [PR PENDING](https://github.com/shakacode/react_on_rails/pull/PENDING) by [justin808](https://github.com/justin808).
+  [PR 5405](https://github.com/shakacode/react_on_rails/pull/5405) by [justin808](https://github.com/justin808).
 
 - **[Pro]** Apps that import only `react-on-rails-pro/client` ship less JavaScript. The browser loads React Server
   Components hydration and error handling code only when the app imports an RSC entry point.
