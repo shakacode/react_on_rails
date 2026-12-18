@@ -322,9 +322,9 @@ describe('tanstack-router server render: httpResponse', () => {
     });
   });
 
-  // TanStack Router 1.170.46 no longer puts the result on `router.state`.
-  // It uses the private field `router._serverResult`. The installed test version (1.163.3)
-  // does not have that field, so these tests use a hand-made router.
+  // TanStack Router 1.170.19 and later put the result in the private field `router._serverResult`
+  // instead of `router.state`. The real-router tests above cover whichever router is installed;
+  // these hand-made routers pin each `_serverResult` outcome on its own.
   describe('newer TanStack Router versions (router._serverResult)', () => {
     it('reports a route redirect', async () => {
       const { result, routersCreated } = await serverRenderWithFakeRouter({

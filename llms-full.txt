@@ -5645,7 +5645,7 @@ end
 - Supported `@tanstack/react-router` versions: `>=1.139.0 <2.0.0`
 - `@tanstack/react-router` 1.170.19 changed the router internals this helper reads. Use a `react-on-rails-pro`
   release that lists TanStack Router 1.170.19 support in its changelog before you upgrade the router past 1.170.18.
-- CI tests the helper with `@tanstack/react-router` 1.139.0, 1.163.3, 1.170.18 and the newest release the
+- CI tests the helper with `@tanstack/react-router` 1.139.0, 1.163.3, 1.170.18, 1.170.19 and the newest release the
   repository installs.
 - Keep `react-on-rails-pro` up to date when upgrading `@tanstack/react-router`.
 

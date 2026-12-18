@@ -296,6 +296,18 @@ describe('tanstack-router: server render and hydration through the real RouterPr
     window.history.replaceState(null, '', '/');
   });
 
+  // scripts/run-tanstack-router-version-guard.mjs sets JEST_TANSTACK_ROUTER_VERSION. The workspace
+  // install (no variable) is 1.170.19 or later.
+  it('loads the router side of the 1.170.19 internals change that this run targets', () => {
+    const lane = process.env.JEST_TANSTACK_ROUTER_VERSION;
+    const [major, minor, patch] = (lane ?? '1.170.19').split('.').map(Number);
+    const beforeChange = major === 1 && (minor < 170 || (minor === 170 && patch < 19));
+    const router = buildRouter(false, () => ({ n: 1 })) as TanStackRouter & { looseRoutesById?: unknown };
+
+    // 1.170.19 removed looseRoutesById.
+    expect(router.looseRoutesById !== undefined).toBe(beforeChange);
+  });
+
   it('hydrates a page from its server loader data and preloads the matched route chunks', async () => {
     const outcome = await serverRenderThenHydrate('/');
 
