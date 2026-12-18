@@ -19,6 +19,7 @@
 
 import type { RendererFunction } from 'react-on-rails/types';
 import * as ComponentRegistry from '../src/ComponentRegistry.ts';
+import * as StoreRegistry from '../src/StoreRegistry.ts';
 import { renderOrHydrateComponent, unmountAll } from '../src/ClientSideRenderer.ts';
 import { proClientStartup } from '../src/proClientStartup.ts';
 
@@ -108,6 +109,24 @@ describe('proClientStartup Turbo Frame listeners', () => {
     expect(teardowns.has('frame-new')).toBe(true);
   });
 
+  it('hydrates a store whose data the frame render brought in', async () => {
+    StoreRegistry.register({ FrameStore: () => ({ name: 'frame store' }) as never });
+    const frame = document.getElementById('frame') as Element;
+
+    frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
+    const storeData = document.createElement('script');
+    storeData.setAttribute('type', 'application/json');
+    storeData.setAttribute('data-js-react-on-rails-store', 'FrameStore');
+    storeData.textContent = '{}';
+    frame.appendChild(storeData);
+    frame.dispatchEvent(new Event('turbo:frame-render', { bubbles: true }));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(StoreRegistry.getStore('FrameStore', false)).toEqual({ name: 'frame store' });
+  });
+
   it('leaves the frame components mounted when the frame render does not happen', async () => {
     const frame = document.getElementById('frame') as Element;
     await renderOrHydrateComponent(appendComponentDom(frame, 'frame-old'));
@@ -161,6 +180,18 @@ describe('proClientStartup Turbo Frame listeners', () => {
     await renderOrHydrateComponent(keptSpec);
     expect(teardowns.get('updated')).not.toBe(teardownBeforeRemount);
     expect(teardowns.get('kept')).not.toHaveBeenCalled();
+  });
+
+  it('leaves components alone during a morph no page or frame render started, such as a Turbo Stream', async () => {
+    await renderOrHydrateComponent(appendComponentDom(document.body, 'streamed'));
+    const newContent = document.createElement('div');
+    appendComponentDom(newContent, 'streamed', '{"changed":true}');
+
+    const streamed = document.getElementById('streamed') as Element;
+    expect(dispatchBeforeMorphElement(streamed, newContent.querySelector('[id="streamed"]') as Element)).toBe(
+      true,
+    );
+    expect(teardowns.get('streamed')).not.toHaveBeenCalled();
   });
 
   it('ignores morph events when turbo is not enabled', async () => {

@@ -676,6 +676,16 @@ export const hydrateCompleteStores = () =>
 export const hydrateAllStores = () =>
   forAllElementsAsync(`[${REACT_ON_RAILS_STORE_ATTRIBUTE}]`, hydrateStore);
 
+/**
+ * Hydrate the stores whose hydration data is inside `container`, such as a Turbo Frame that just
+ * rendered. A store already hydrated by name is left as is.
+ */
+export const hydrateStoresWithin = async (container: Element): Promise<void> => {
+  await Promise.all(
+    Array.from(container.querySelectorAll(`[${REACT_ON_RAILS_STORE_ATTRIBUTE}]`)).map(hydrateStore),
+  );
+};
+
 function unmountAllStores(): void {
   storeRenderers.forEach((storeRenderer) => storeRenderer.unmount());
   storeRenderers.clear();

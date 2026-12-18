@@ -30,6 +30,8 @@ export function reactOnRailsPageLoaded() {
 // startup (proClientStartup) with its own frame listeners; it mounts frame content through the
 // inline script each component emits.
 const componentIdsBeforeFrameRender = new WeakMap<Element, string[]>();
+// The frames a morph is updating, from turbo:before-frame-morph to turbo:frame-render (see below).
+const framesMorphing = new Set<Element>();
 
 function turboFrameTarget(event: Event): Element | null {
   if (!turboInstalled() || !(event.target instanceof Element)) return null;
@@ -45,6 +47,7 @@ function onTurboBeforeFrameRender(event: Event): void {
 function onTurboFrameRender(event: Event): void {
   const frame = turboFrameTarget(event);
   if (!frame) return;
+  framesMorphing.delete(frame);
   unmountDetachedComponents(componentIdsBeforeFrameRender.get(frame) ?? []);
   componentIdsBeforeFrameRender.delete(frame);
   renderComponentsWithin(frame);
@@ -58,8 +61,26 @@ function onTurboFrameRender(event: Event): void {
 // pageLifecycle), so here record the page's components before it and unmount the removed ones after.
 let componentIdsBeforePageMorph: string[] = [];
 
+// Only morphs that the listeners here follow up on may keep or unmount a component: a page morph
+// (between turbo:before-render and turbo:morph) or a frame morph (between turbo:before-frame-morph
+// and turbo:frame-render). A Turbo Stream with method="morph" fires the same element events but
+// no sweep follows it, so its morph events are left alone.
+let pageMorphInProgress = false;
+
+function onTurboBeforeFrameMorph(event: Event): void {
+  const frame = turboFrameTarget(event);
+  if (frame) framesMorphing.add(frame);
+}
+
+function isInFollowedMorph(element: Element): boolean {
+  if (pageMorphInProgress) return true;
+  return Array.from(framesMorphing).some((frame) => frame.contains(element));
+}
+
 function onTurboBeforeRender(event: Event): void {
-  if (!turboInstalled() || !isTurboMorphRender(event)) return;
+  if (!turboInstalled()) return;
+  pageMorphInProgress = isTurboMorphRender(event);
+  if (!pageMorphInProgress) return;
   componentIdsBeforePageMorph = mountedComponentIdsWithin(document.body);
 }
 
@@ -68,6 +89,7 @@ function onTurboMorph(): void {
   debugTurbolinks('turbo:morph: unmounting components the morph removed');
   unmountDetachedComponents(componentIdsBeforePageMorph);
   componentIdsBeforePageMorph = [];
+  pageMorphInProgress = false;
 }
 
 function onTurboBeforeMorphElement(event: Event): void {
@@ -75,6 +97,7 @@ function onTurboBeforeMorphElement(event: Event): void {
   if (
     newElement &&
     event.target instanceof Element &&
+    isInFollowedMorph(event.target) &&
     keepMountedComponentThroughMorph(event.target, newElement)
   ) {
     event.preventDefault();
@@ -100,6 +123,7 @@ export function clientStartup() {
   // Pro package: Can start hydration immediately or wait for page load
   onPageLoaded(reactOnRailsPageLoaded);
   document.addEventListener('turbo:before-frame-render', onTurboBeforeFrameRender);
+  document.addEventListener('turbo:before-frame-morph', onTurboBeforeFrameMorph);
   document.addEventListener('turbo:frame-render', onTurboFrameRender);
   document.addEventListener('turbo:before-render', onTurboBeforeRender);
   document.addEventListener('turbo:morph', onTurboMorph);
