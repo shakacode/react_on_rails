@@ -1,0 +1,29 @@
+<%# Content for the morph-frame on turbo_frame_morph. The spec sets the cookie before reloading the frame. %>
+<% step = cookies[:turbo_frame_morph_step] == "2" ? 2 : 1 %>
+
+<%= turbo_frame_tag "morph-frame" do %>
+  <%= react_component("HydrationSchedulingProbe",
+                      props: { label: "Kept frame island", mode: "immediate", testId: "frame-morph-kept" },
+                      prerender: false,
+                      auto_load_bundle: false,
+                      id: "frame-morph-kept") %>
+  <%= react_component("HydrationSchedulingProbe",
+                      props: { label: "Updated frame island v#{step}", mode: "immediate",
+                               testId: "frame-morph-updated" },
+                      prerender: false,
+                      auto_load_bundle: false,
+                      id: "frame-morph-updated") %>
+  <% if step == 1 %>
+    <%= react_component("HydrationSchedulingProbe",
+                        props: { label: "Removed frame island", mode: "immediate", testId: "frame-morph-removed" },
+                        prerender: false,
+                        auto_load_bundle: false,
+                        id: "frame-morph-removed") %>
+  <% else %>
+    <%= react_component("HydrationSchedulingProbe",
+                        props: { label: "Added frame island", mode: "immediate", testId: "frame-morph-added" },
+                        prerender: false,
+                        auto_load_bundle: false,
+                        id: "frame-morph-added") %>
+  <% end %>
+<% end %>

@@ -9465,7 +9465,18 @@ Check the browser's network tab — is the request to your RSC payload endpoint 
 
 If you are server-rendering any `RSCRoute` payloads, make sure the `.client.tsx` and `.server.tsx` wrapper files are registered as shown in the walkthrough.
 
-If you are using `RSCRoute ssr={false}` only to fetch payloads in the browser, the client still needs provider context. Generated client packs set up the default client provider automatically. Fully manual client entrypoints can mirror that setup by importing `react-on-rails-pro/registerDefaultRSCProvider/client` before calling `ReactOnRails.register`.
+For `RSCRoute ssr={false}`, the browser still needs a provider to fetch the payload. Generated client packs
+set up the default provider automatically. In a handwritten pack, use a static import before registering the
+component so the provider is ready when React attaches to the server HTML. This also works when the route
+itself loads lazily.
+
+```ts
+import 'react-on-rails-pro/registerDefaultRSCProvider/client';
+import ReactOnRails from 'react-on-rails-pro/client';
+import App from './App';
+
+ReactOnRails.register({ App });
+```
 
 **The bundler complains about importing a server component from a client component**
 

@@ -27,18 +27,34 @@ describe('proClientStartup Turbo Frame listeners', () => {
   let turboOption = true;
   const teardowns = new Map<string, jest.Mock>();
 
-  function appendComponentDom(parent: Element, domId: string): Element {
+  function appendComponentDom(parent: Element, domId: string, props = '{}'): Element {
     const componentSpec = document.createElement('div');
     componentSpec.className = 'js-react-on-rails-component';
     componentSpec.setAttribute('data-component-name', 'TestComponent');
     componentSpec.setAttribute('data-dom-id', domId);
-    componentSpec.textContent = '{}';
+    componentSpec.textContent = props;
     parent.appendChild(componentSpec);
 
     const mountNode = document.createElement('div');
     mountNode.id = domId;
     parent.appendChild(mountNode);
     return componentSpec;
+  }
+
+  // Dispatches turbo:before-morph-element as Turbo does; a removal carries no new element. Returns
+  // false when a listener cancelled the morph.
+  function dispatchBeforeMorphElement(target: Element, newElement?: Element): boolean {
+    return target.dispatchEvent(
+      new CustomEvent('turbo:before-morph-element', {
+        bubbles: true,
+        cancelable: true,
+        detail: { currentElement: target, newElement },
+      }),
+    );
+  }
+
+  function dispatchPageEvent(type: string, detail?: unknown): void {
+    document.documentElement.dispatchEvent(new CustomEvent(type, { bubbles: true, detail }));
   }
 
   function navigateFrame(frame: Element, newDomId: string): void {
@@ -85,6 +101,11 @@ describe('proClientStartup Turbo Frame listeners', () => {
 
     expect(teardowns.get('frame-old')).toHaveBeenCalledTimes(1);
     expect(teardowns.get('outside-frame')).not.toHaveBeenCalled();
+    // The new content mounts even when its inline script did not run (here, none exists).
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(teardowns.has('frame-new')).toBe(true);
   });
 
   it('leaves the frame components mounted when the frame render does not happen', async () => {
@@ -104,5 +125,52 @@ describe('proClientStartup Turbo Frame listeners', () => {
     navigateFrame(frame, 'frame-new');
 
     expect(teardowns.get('frame-old')).not.toHaveBeenCalled();
+  });
+
+  // Issue #5232: a Turbo 8 morph updates the page in place.
+  it('keeps unchanged components and unmounts changed and removed ones through a page morph', async () => {
+    const keptSpec = appendComponentDom(document.body, 'kept');
+    const updatedSpec = appendComponentDom(document.body, 'updated');
+    await renderOrHydrateComponent(keptSpec);
+    await renderOrHydrateComponent(updatedSpec);
+    await renderOrHydrateComponent(appendComponentDom(document.body, 'removed'));
+    const newPage = document.createElement('body');
+    appendComponentDom(newPage, 'kept');
+    appendComponentDom(newPage, 'updated', '{"changed":true}');
+    const newContainer = (domId: string) => newPage.querySelector(`[id="${domId}"]`) as Element;
+
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph' });
+    expect(dispatchBeforeMorphElement(document.getElementById('kept') as Element, newContainer('kept'))).toBe(
+      false,
+    );
+    expect(
+      dispatchBeforeMorphElement(document.getElementById('updated') as Element, newContainer('updated')),
+    ).toBe(true);
+    expect(teardowns.get('updated')).toHaveBeenCalledTimes(1);
+    const removed = document.getElementById('removed') as Element;
+    expect(dispatchBeforeMorphElement(removed)).toBe(true);
+    removed.remove();
+    dispatchPageEvent('turbo:morph');
+
+    expect(teardowns.get('kept')).not.toHaveBeenCalled();
+    expect(teardowns.get('removed')).toHaveBeenCalledTimes(1);
+
+    // The updated component mounts again from its new spec; the kept one is not mounted twice.
+    const teardownBeforeRemount = teardowns.get('updated');
+    await renderOrHydrateComponent(updatedSpec);
+    await renderOrHydrateComponent(keptSpec);
+    expect(teardowns.get('updated')).not.toBe(teardownBeforeRemount);
+    expect(teardowns.get('kept')).not.toHaveBeenCalled();
+  });
+
+  it('ignores morph events when turbo is not enabled', async () => {
+    await renderOrHydrateComponent(appendComponentDom(document.body, 'kept'));
+    const newPage = document.createElement('body');
+    appendComponentDom(newPage, 'kept', '{"changed":true}');
+    turboOption = false;
+
+    const kept = document.getElementById('kept') as Element;
+    expect(dispatchBeforeMorphElement(kept, newPage.querySelector('[id="kept"]') as Element)).toBe(true);
+    expect(teardowns.get('kept')).not.toHaveBeenCalled();
   });
 });

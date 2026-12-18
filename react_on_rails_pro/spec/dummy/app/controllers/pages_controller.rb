@@ -448,6 +448,19 @@ class PagesController < ApplicationController # rubocop:disable Metrics/ClassLen
     render layout: "turbo_frame"
   end
 
+  # Turbo morph pages (issue #5232), on the same @hotwired/turbo layout.
+  def turbo_morph_refresh
+    render layout: "turbo_frame"
+  end
+
+  def turbo_frame_morph
+    render layout: "turbo_frame"
+  end
+
+  def turbo_frame_morph_content
+    render layout: "turbo_frame"
+  end
+
   # See files in spec/dummy/app/views/pages
 
   helper_method :calc_slow_app_props_server_render, :error_hub_config_value
