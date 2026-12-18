@@ -127,6 +127,34 @@ describe('proClientStartup Turbo Frame listeners', () => {
     expect(StoreRegistry.getStore('FrameStore', false)).toEqual({ name: 'frame store' });
   });
 
+  it('mounts a frame component that depends on a store the same frame brings in, after the registry timed out', async () => {
+    document.getElementById('js-react-on-rails-context')!.textContent =
+      '{"serverSide":false,"rorPro":true,"componentRegistryTimeout":1}';
+    // Let the hydrated-store registry time out, as it does once a page stays open past the timeout.
+    await expect(StoreRegistry.getOrWaitForStore('NeverRegistered')).rejects.toThrow();
+    StoreRegistry.register({ TimedOutFrameStore: () => ({ name: 'frame store' }) as never });
+    const frame = document.getElementById('frame') as Element;
+
+    frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
+    const storeData = document.createElement('script');
+    storeData.setAttribute('type', 'application/json');
+    storeData.setAttribute('data-js-react-on-rails-store', 'TimedOutFrameStore');
+    storeData.textContent = '{}';
+    frame.appendChild(storeData);
+    appendComponentDom(frame, 'needs-store').setAttribute(
+      'data-store-dependencies',
+      '["TimedOutFrameStore"]',
+    );
+    frame.dispatchEvent(new Event('turbo:frame-render', { bubbles: true }));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(teardowns.has('needs-store')).toBe(true);
+    // Clear the timed-out state for the tests that follow.
+    StoreRegistry.clearHydratedStores();
+  });
+
   it('leaves the frame components mounted when the frame render does not happen', async () => {
     const frame = document.getElementById('frame') as Element;
     await renderOrHydrateComponent(appendComponentDom(frame, 'frame-old'));
