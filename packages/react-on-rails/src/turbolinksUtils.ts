@@ -134,3 +134,22 @@ export function unmountBeforeMorph(container: Element, unmount: () => void): voi
   unmount();
   if (nodes.some((node) => node.parentNode !== container)) container.replaceChildren(...nodes);
 }
+
+/**
+ * True for a `turbo:before-morph-element` event in which a Turbo morph is about to remove the top node of
+ * a React portal, such as an open dialog rendered into `document.body`. The new HTML never contains that
+ * node, but React still manages it: removing it would make React throw when the portal closes. React
+ * removes it itself when the component closes it or unmounts.
+ *
+ * React marks the nodes it renders with a `__reactFiber$` key (`__reactInternalInstance$` in React 16). A
+ * portal's top node is one whose parent React neither rendered nor uses as a root container.
+ */
+export function isTurboMorphRemovingPortal(event: Event): boolean {
+  if (!turboInstalled() || turboMorphNewElement(event)) return false;
+  const node = event.target;
+  if (!(node instanceof Element) || !node.parentElement) return false;
+  return (
+    Object.keys(node).some((key) => /^__react(Fiber|InternalInstance)\$/.test(key)) &&
+    !Object.keys(node.parentElement).some((key) => /^(__react|_reactRootContainer$)/.test(key))
+  );
+}

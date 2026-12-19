@@ -276,6 +276,19 @@ describe('proClientStartup Turbo Frame listeners', () => {
     dispatchPageEvent('turbo:morph');
   });
 
+  it('cancels the removal of a React portal during a morph', () => {
+    const portal = document.createElement('div');
+    const plain = document.createElement('div');
+    document.body.append(portal, plain);
+    // React marks the nodes it renders.
+    Object.assign(portal, { __reactFiber$test: {} });
+
+    expect(dispatchBeforeMorphElement(portal)).toBe(false);
+    expect(dispatchBeforeMorphElement(plain)).toBe(true);
+    turboOption = false;
+    expect(dispatchBeforeMorphElement(portal)).toBe(true);
+  });
+
   it('does not keep a component that failed to render through a page morph, so the sweep retries it', async () => {
     let failNextRender = true;
     ComponentRegistry.register({

@@ -8,9 +8,9 @@
     Each probe has a fixed id so the morph matches its container across refreshes. %>
 <% step = params[:step] == "2" ? 2 : 1 %>
 
-<%# Same component and props on both steps: the morph must leave it mounted. %>
+<%# Same component and props on both steps: the morph must leave it and its open dialog alone. %>
 <%= react_component("HydrationSchedulingProbe",
-                    props: { label: "Kept island", mode: "immediate", testId: "morph-kept" },
+                    props: { label: "Kept island", mode: "immediate", testId: "morph-kept", withDialog: true },
                     prerender: false,
                     auto_load_bundle: false,
                     id: "morph-kept") %>
@@ -32,7 +32,7 @@
 
 <% if step == 1 %>
   <%= react_component("HydrationSchedulingProbe",
-                      props: { label: "Removed island", mode: "immediate", testId: "morph-removed" },
+                      props: { label: "Removed island", mode: "immediate", testId: "morph-removed", withDialog: true },
                       prerender: false,
                       auto_load_bundle: false,
                       id: "morph-removed") %>

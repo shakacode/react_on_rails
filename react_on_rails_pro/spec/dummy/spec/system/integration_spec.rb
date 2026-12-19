@@ -605,6 +605,7 @@ describe "Turbo morph", :js do
   it "keeps, updates, removes, and adds components on a morph page refresh" do
     visit "/turbo_morph_refresh"
     %w[morph-kept morph-updated morph-field morph-removed].each { |test_id| expect_mounted(test_id) }
+    %w[morph-kept morph-removed].each { |test_id| expect(page).to have_css("[data-testid='#{test_id}-dialog']") }
     # Survives only if the refresh morphs the page instead of reloading it.
     page.execute_script("window.__TURBO_MORPH_MARKER__ = true")
 
@@ -626,6 +627,11 @@ describe "Turbo morph", :js do
     expect(probe_events("morph-field", "mounted")).to eq(2)
     expect(probe_events("morph-removed", "unmounted")).to eq(1)
     expect(probe_events("morph-added", "mounted")).to eq(1)
+    # React still owns the dialogs rendered into the body: the kept one closes, the removed one is gone.
+    expect(page).to have_no_css("[data-testid='morph-removed-dialog']")
+    click_on "Close Kept island"
+    expect(page).to have_no_css("[data-testid='morph-kept-dialog']")
+    expect_mounted("morph-kept")
   end
 
   it "keeps, updates, removes, and adds components when a frame reloads with a morph" do
@@ -634,6 +640,7 @@ describe "Turbo morph", :js do
       expect_mounted(test_id)
     end
     page.execute_script("window.__TURBO_MORPH_MARKER__ = true")
+    fill_in "frame-morph-kept-input", with: "typed"
 
     page.execute_script(<<~JS)
       document.cookie = "turbo_frame_morph_step=2; path=/";
@@ -644,6 +651,7 @@ describe "Turbo morph", :js do
     expect_mounted("frame-morph-updated", "Updated frame island v2")
     expect(page).to have_no_css("[data-testid='frame-morph-removed']")
     expect_mounted("frame-morph-kept")
+    expect(page).to have_field("frame-morph-kept-input", with: "typed", count: 1)
     expect(page.evaluate_script("window.__TURBO_MORPH_MARKER__")).to be(true)
     expect(probe_events("frame-morph-outside", "unmounted")).to eq(0)
     expect(probe_events("frame-morph-kept", "unmounted")).to eq(0)

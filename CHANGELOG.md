@@ -63,7 +63,8 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   state. One whose props change is mounted again with the new props, removed components are unmounted, and new
   ones are mounted. Previously a page morph unmounted and remounted every component, and a frame morph could
   overwrite a mounted component's DOM or leave it showing stale props. Components need a fixed `id:` to survive
-  a morph, because random DOM ids change on every response.
+  a morph, because random DOM ids change on every response. Redux stores also keep their state through a page
+  morph and no longer take new props from the refreshed page.
   Fixes [Issue 5232](https://github.com/shakacode/react_on_rails/issues/5232).
   [PR 5404](https://github.com/shakacode/react_on_rails/pull/5404) by [justin808](https://github.com/justin808).
 

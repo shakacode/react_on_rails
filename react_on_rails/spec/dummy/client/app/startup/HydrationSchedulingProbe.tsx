@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { excludeFromStrictMode } from '../strictModeSupport';
 
 type HydrationSchedulingEvent = {
@@ -18,6 +19,7 @@ type HydrationSchedulingProbeProps = {
   label: string;
   mode: string;
   testId: string;
+  withDialog?: boolean;
 };
 
 const hydrationSchedulingEventsKey = '__HYDRATION_SCHEDULING_EVENTS__';
@@ -27,7 +29,14 @@ const recordHydrationSchedulingEvent = (event: HydrationSchedulingEvent) => {
   window[hydrationSchedulingEventsKey].push(event);
 };
 
-function HydrationSchedulingProbe({ fieldId, label, mode, testId }: HydrationSchedulingProbeProps) {
+function HydrationSchedulingProbe({
+  fieldId,
+  label,
+  mode,
+  testId,
+  withDialog,
+}: HydrationSchedulingProbeProps) {
+  const [dialogOpen, setDialogOpen] = useState(Boolean(withDialog));
   const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
@@ -44,6 +53,17 @@ function HydrationSchedulingProbe({ fieldId, label, mode, testId }: HydrationSch
       <h2>{label}</h2>
       {/* An id inside the component lets a spec check that a Turbo morph copes with it. */}
       {fieldId ? <input id={fieldId} aria-label={fieldId} /> : null}
+      {/* An open dialog in document.body, outside the component's container, as dialog libraries do. */}
+      {hydrated && dialogOpen
+        ? createPortal(
+            <div data-testid={`${testId}-dialog`}>
+              <button type="button" onClick={() => setDialogOpen(false)}>
+                Close {label}
+              </button>
+            </div>,
+            document.body,
+          )
+        : null}
       <p>{hydrated ? `${mode} hydrated` : `${mode} server rendered`}</p>
       <button type="button" disabled={!hydrated}>
         {hydrated ? 'Hydrated button' : 'Waiting for hydration'}

@@ -22,9 +22,9 @@ https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE
 
 <% step = params[:step] == "2" ? 2 : 1 %>
 
-<%# Same component and props on both steps: the morph must leave it mounted. %>
+<%# Same component and props on both steps: the morph must leave it and its open dialog alone. %>
 <%= react_component("TurboFrameProbe",
-                    props: { label: "Kept island", testId: "morph-kept" },
+                    props: { label: "Kept island", testId: "morph-kept", withDialog: true },
                     prerender: false,
                     auto_load_bundle: false,
                     id: "morph-kept") %>
@@ -46,7 +46,7 @@ https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE
 
 <% if step == 1 %>
   <%= react_component("TurboFrameProbe",
-                      props: { label: "Removed island", testId: "morph-removed" },
+                      props: { label: "Removed island", testId: "morph-removed", withDialog: true },
                       prerender: false,
                       auto_load_bundle: false,
                       id: "morph-removed") %>

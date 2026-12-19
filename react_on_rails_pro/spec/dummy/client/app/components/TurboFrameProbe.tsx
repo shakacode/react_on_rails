@@ -14,8 +14,9 @@
  */
 
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 
-type TurboFrameProbeProps = { fieldId?: string; label: string; testId: string };
+type TurboFrameProbeProps = { fieldId?: string; label: string; testId: string; withDialog?: boolean };
 
 type TurboFrameProbeEvent = { event: 'mounted' | 'unmounted'; testId: string };
 
@@ -31,7 +32,8 @@ const recordEvent = (event: TurboFrameProbeEvent) => {
 };
 
 // Records its mount and unmount so the Turbo Frame navigation spec can check which roots are released.
-export default function TurboFrameProbe({ fieldId, label, testId }: TurboFrameProbeProps) {
+export default function TurboFrameProbe({ fieldId, label, testId, withDialog }: TurboFrameProbeProps) {
+  const [dialogOpen, setDialogOpen] = useState(Boolean(withDialog));
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -45,6 +47,17 @@ export default function TurboFrameProbe({ fieldId, label, testId }: TurboFramePr
       <h2>{label}</h2>
       {/* An id inside the component lets a spec check that a Turbo morph copes with it. */}
       {fieldId ? <input id={fieldId} aria-label={fieldId} /> : null}
+      {/* An open dialog in document.body, outside the component's container, as dialog libraries do. */}
+      {mounted && dialogOpen
+        ? createPortal(
+            <div data-testid={`${testId}-dialog`}>
+              <button type="button" onClick={() => setDialogOpen(false)}>
+                Close {label}
+              </button>
+            </div>,
+            document.body,
+          )
+        : null}
     </section>
   );
 }

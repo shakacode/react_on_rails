@@ -19,6 +19,7 @@ import { getRailsContext } from 'react-on-rails/context';
 import { onPageLoaded, onPageUnloaded } from 'react-on-rails/pageLifecycle';
 import {
   debugTurbolinks,
+  isTurboMorphRemovingPortal,
   isTurboMorphRender,
   turboInstalled,
   turboMorphNewElement,
@@ -138,6 +139,10 @@ function onTurboRender(event: Event): void {
 }
 
 function onTurboBeforeMorphElement(event: Event): void {
+  if (isTurboMorphRemovingPortal(event)) {
+    event.preventDefault();
+    return;
+  }
   const newElement = turboMorphNewElement(event);
   if (
     newElement &&

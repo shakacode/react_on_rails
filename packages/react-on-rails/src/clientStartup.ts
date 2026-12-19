@@ -11,6 +11,7 @@ import {
 import { onPageLoaded } from './pageLifecycle.ts';
 import {
   debugTurbolinks,
+  isTurboMorphRemovingPortal,
   isTurboMorphRender,
   turboInstalled,
   turboMorphNewElement,
@@ -108,6 +109,10 @@ function onTurboRender(event: Event): void {
 }
 
 function onTurboBeforeMorphElement(event: Event): void {
+  if (isTurboMorphRemovingPortal(event)) {
+    event.preventDefault();
+    return;
+  }
   const newElement = turboMorphNewElement(event);
   if (
     newElement &&

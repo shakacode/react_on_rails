@@ -1491,6 +1491,30 @@ describe('ClientRenderer', () => {
         expect(form.innerHTML).toBe('<label>Name</label><div><input id="name-field"></div>');
       });
 
+      it('cancels the removal of a React portal, and of nothing else', () => {
+        // React marks the nodes it renders and the containers it renders roots into.
+        const mark = (node: Element, key: string) => Object.assign(node, { [`${key}$test`]: {} });
+        document.body.innerHTML =
+          '<div id="portal"><p id="in-portal"></p></div><div id="root"><p id="in-root"></p></div><div id="plain"></div>';
+        const byId = (id: string) => document.getElementById(id) as Element;
+        ['portal', 'in-portal', 'in-root'].forEach((id) => mark(byId(id), '__reactFiber'));
+        mark(byId('root'), '__reactContainer');
+
+        // Without the `turbo` option, morph events are ignored like other Turbo events.
+        turboEnabled = false;
+        clientStartup();
+        expect(dispatchBeforeMorphElement(byId('portal'))).toBe(true);
+        turboEnabled = true;
+
+        // Returning false means a listener cancelled the removal.
+        expect(dispatchBeforeMorphElement(byId('portal'))).toBe(false);
+        expect(dispatchBeforeMorphElement(byId('in-portal'))).toBe(true);
+        expect(dispatchBeforeMorphElement(byId('in-root'))).toBe(true);
+        expect(dispatchBeforeMorphElement(byId('plain'))).toBe(true);
+        // Morphing into a new element is not a removal.
+        expect(dispatchBeforeMorphElement(byId('portal'), document.createElement('div'))).toBe(true);
+      });
+
       it('leaves containers alone that hold no mounted component or a different one', () => {
         appendComponent(document.body, 'mounted');
         renderAllComponents();

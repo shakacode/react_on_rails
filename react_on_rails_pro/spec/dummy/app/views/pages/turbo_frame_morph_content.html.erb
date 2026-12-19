@@ -17,8 +17,9 @@ https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE
 
 <turbo-frame id="morph-frame">
   <%= react_component("TurboFrameProbe",
-                      props: { label: "Kept frame island", testId: "frame-morph-kept" },
-                      prerender: false,
+                      props: { label: "Kept frame island", testId: "frame-morph-kept",
+                               fieldId: "frame-morph-kept-input" },
+                      prerender: true,
                       auto_load_bundle: false,
                       id: "frame-morph-kept") %>
   <%= react_component("TurboFrameProbe",
