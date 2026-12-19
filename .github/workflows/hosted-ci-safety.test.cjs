@@ -280,7 +280,7 @@ assertMatches(
   agentLint,
   /SHAKA_COMMAND="\$shaka_command" ruby script\/shaka_seam_check_test\.rb/,
 );
-assertMatches('agent workflow pointer heading', agentInstructions, /^## Agent Workflow Configuration$/m);
+assertMatches('agent workflow pointer heading', agentInstructions, /^## Shaka configuration$/m);
 assertMatches(
   'agent workflow trusted Shaka pointer',
   agentInstructions,
