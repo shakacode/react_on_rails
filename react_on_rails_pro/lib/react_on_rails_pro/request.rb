@@ -541,19 +541,7 @@ module ReactOnRailsPro
         return current_artifacts if current_ids == expected_ids && current_artifacts.length == expected_ids.length
 
         raise ReactOnRailsPro::Error,
-              "Renderer artifacts changed after this render request was prepared; refusing to upload different " \
-              "bytes. #{describe_artifact_id_changes(expected_ids, current_ids)}"
-      end
-
-      def describe_artifact_id_changes(expected_ids, current_ids)
-        changes = (expected_ids.keys | current_ids.keys).filter_map do |role|
-          expected = expected_ids.fetch(role, "none")
-          current = current_ids.fetch(role, "none")
-          "#{role}: expected #{expected}, current #{current}" unless expected == current
-        end
-        "Changed roles: #{changes.join('; ')}. The bundle or a companion file no longer matches the artifact IDs " \
-          "this request was prepared with. In development and test, later requests pick up the current artifacts; " \
-          "production-like processes keep their first artifact IDs, so restart them after replacing bundles."
+              "Renderer artifacts changed after this render request was prepared; refusing to upload different bytes"
       end
 
       def expected_artifact_ids(artifacts)

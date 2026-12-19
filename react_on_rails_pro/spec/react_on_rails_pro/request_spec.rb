@@ -272,7 +272,7 @@ describe ReactOnRailsPro::Request do
         expect { render_with(snapshot) }
           .to raise_error(
             ReactOnRailsPro::Error,
-            /refusing to upload different bytes.*Changed roles: rsc: expected #{id_for(snapshot, :rsc)}, current rorp-/m
+            /refusing to upload different bytes/
           )
       end
     end

@@ -53,7 +53,7 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   the renderer pool kept the pre-rebuild artifact IDs. Every later render then failed with "Renderer artifacts
   changed after this render request was prepared". Test processes now revalidate artifact IDs like development
   does. Production-like processes still keep their first IDs, and the guard still refuses bytes that change while
-  one request is in flight. Its error now names the roles that changed.
+  one request is in flight.
   Fixes [Issue 5290](https://github.com/shakacode/react_on_rails/issues/5290).
   [PR 5407](https://github.com/shakacode/react_on_rails/pull/5407) by [justin808](https://github.com/justin808).
 
