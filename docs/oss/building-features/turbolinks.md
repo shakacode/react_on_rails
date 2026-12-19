@@ -89,6 +89,8 @@ The DOM id is what lets a component survive a morph. With the default `random_do
 <%= react_component("Comments", props: { post_id: @post.id }, id: "post-comments") %>
 ```
 
+In the open-source package, a [renderer function](../api-reference/view-helpers-api.md#cleaning-up-on-turboturbolinks-navigation-optional-teardown) must return a teardown for this to work. Without one, React on Rails does not track what it mounted: the morph changes its DOM, and it runs again afterwards.
+
 A container with `data-turbo-permanent` is an exception: Turbo never morphs it, so its component stays mounted and does not take new props.
 
 A page morph does not unload the page, so Redux stores keep their state. A store already on the page does not take new props from the refreshed HTML.

@@ -1515,6 +1515,19 @@ describe('ClientRenderer', () => {
         expect(rootUnmounts.form).not.toHaveBeenCalled();
         expect(document.getElementById('added')).toBeNull();
       });
+      it('does not put back nodes without an id, since connecting them again can have side effects', () => {
+        appendComponent(document.body, 'form');
+        renderAllComponents();
+        const form = document.getElementById('form') as Element;
+        form.innerHTML = '<iframe title="old"></iframe>';
+        rootUnmounts.form.mockImplementation(() => form.replaceChildren());
+        const newPage = document.createElement('body');
+        appendComponent(newPage, 'form', 'new props');
+
+        expect(keepMountedComponentThroughMorph(form, containerIn(newPage, 'form'))).toBe(false);
+        expect(rootUnmounts.form).toHaveBeenCalledTimes(1);
+        expect(form.childNodes).toHaveLength(0);
+      });
       it('puts back nested nodes an unmount removed, such as by a renderer with its own root in a wrapper', () => {
         appendComponent(document.body, 'form');
         renderAllComponents();

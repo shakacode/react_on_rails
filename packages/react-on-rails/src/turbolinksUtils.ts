@@ -130,6 +130,11 @@ export function componentSpecTextWithin(root: Node, domNodeId: string): string |
  * as plain markup.
  */
 export function unmountBeforeMorph(container: Element, unmount: () => void): void {
+  // Putting nodes back connects custom elements and loads iframes again, so do it only when Turbo needs it.
+  if (!container.querySelector('[id]')) {
+    unmount();
+    return;
+  }
   // Every level, since a renderer may mount its own root in an element nested in the container.
   const childrenByParent = [container, ...Array.from(container.querySelectorAll('*'))].map(
     (parent) => [parent, Array.from(parent.childNodes)] as const,

@@ -650,7 +650,7 @@ export function unmountAllDetachedComponents(): void {
 
 /**
  * Called when a Turbo 8 morph is about to morph `container` into `newContainer`. Returns true when
- * `container` holds a mounted or rendering component and the new page renders the same component with
+ * `container` holds a mounted component and the new page renders the same component with
  * the same props there: the component stays mounted and the morph must leave its container alone, since
  * morphing would overwrite the DOM React manages. When the component or its props changed, unmounts it
  * and returns false, so the morph replaces the container's content and the sweep that follows mounts the
