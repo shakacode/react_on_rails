@@ -276,7 +276,7 @@ describe('proClientStartup Turbo Frame listeners', () => {
     dispatchPageEvent('turbo:morph');
   });
 
-  it('cancels the removal of a React portal during a morph', () => {
+  it('keeps a React portal as it is during a morph', () => {
     const portal = document.createElement('div');
     const plain = document.createElement('div');
     document.body.append(portal, plain);
@@ -284,6 +284,7 @@ describe('proClientStartup Turbo Frame listeners', () => {
     Object.assign(portal, { __reactFiber$test: {} });
 
     expect(dispatchBeforeMorphElement(portal)).toBe(false);
+    expect(dispatchBeforeMorphElement(portal, document.createElement('div'))).toBe(false);
     expect(dispatchBeforeMorphElement(plain)).toBe(true);
     turboOption = false;
     expect(dispatchBeforeMorphElement(portal)).toBe(true);

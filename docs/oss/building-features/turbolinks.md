@@ -91,7 +91,7 @@ The DOM id is what lets a component survive a morph. With the default `random_do
 
 A page morph does not unload the page, so Redux stores keep their state. A store already on the page does not take new props from the refreshed HTML.
 
-An open React portal, such as a dialog rendered into `document.body`, also survives a morph that would remove it: React keeps managing its DOM. If a portal renders into an element of your own page, add an `id` and `data-turbo-permanent` to that element, so that the morph never removes or reuses it.
+An open React portal, such as a dialog rendered into `document.body`, also survives a morph: React keeps managing its DOM. If a portal renders into an element of your own page, or into a container that your dialog library creates, add an `id` and `data-turbo-permanent` to that element, so that the morph never removes or reuses it.
 
 Turbo Stream actions that morph (`<turbo-stream method="morph">`) are not supported: React on Rails leaves mounted components alone during them and does not mount or unmount components after them.
 

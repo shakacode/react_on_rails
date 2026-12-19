@@ -1491,7 +1491,7 @@ describe('ClientRenderer', () => {
         expect(form.innerHTML).toBe('<label>Name</label><div><input id="name-field"></div>');
       });
 
-      it('cancels the removal of a React portal, and of nothing else', () => {
+      it('keeps a React portal as it is, and nothing else', () => {
         // React marks the nodes it renders and the containers it renders roots into.
         const mark = (node: Element, key: string) => Object.assign(node, { [`${key}$test`]: {} });
         document.body.innerHTML =
@@ -1511,8 +1511,13 @@ describe('ClientRenderer', () => {
         expect(dispatchBeforeMorphElement(byId('in-portal'))).toBe(true);
         expect(dispatchBeforeMorphElement(byId('in-root'))).toBe(true);
         expect(dispatchBeforeMorphElement(byId('plain'))).toBe(true);
-        // Morphing into a new element is not a removal.
-        expect(dispatchBeforeMorphElement(byId('portal'), document.createElement('div'))).toBe(true);
+        // A morph may reuse the portal's node for a new element: keep the node and insert a copy of the element.
+        const added = document.createElement('div');
+        added.id = 'added';
+        expect(dispatchBeforeMorphElement(byId('portal'), added)).toBe(false);
+        expect(byId('added').nextElementSibling).toBe(byId('portal'));
+        expect(added.isConnected).toBe(false);
+        expect(dispatchBeforeMorphElement(byId('plain'), document.createElement('div'))).toBe(true);
       });
 
       it('leaves containers alone that hold no mounted component or a different one', () => {

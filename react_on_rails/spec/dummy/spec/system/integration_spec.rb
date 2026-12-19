@@ -192,7 +192,9 @@ shared_examples "Turbo morph with React components" do
     # Survives only if the refresh morphs the page instead of reloading it.
     page.execute_script("window.__TURBO_MORPH_MARKER__ = true")
 
-    click_on "Refresh with morph"
+    # Click from script so the link takes no focus, as in a broadcast refresh. Turbo stops looking for elements
+    # to reuse at the focused one, which would keep it from reaching the open dialogs.
+    find_link("Refresh with morph").execute_script("this.click()")
 
     expect_mounted("morph-added")
     expect_mounted("morph-updated", "Updated island v2")
@@ -214,6 +216,7 @@ shared_examples "Turbo morph with React components" do
     expect(page).to have_no_css("[data-testid='morph-removed-dialog']")
     click_on "Close Kept island"
     expect(page).to have_no_css("[data-testid='morph-kept-dialog']")
+    expect_mounted("morph-added")
     expect_mounted("morph-kept")
   end
 

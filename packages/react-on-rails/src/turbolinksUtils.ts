@@ -136,20 +136,32 @@ export function unmountBeforeMorph(container: Element, unmount: () => void): voi
 }
 
 /**
- * True for a `turbo:before-morph-element` event in which a Turbo morph is about to remove the top node of
- * a React portal, such as an open dialog rendered into `document.body`. The new HTML never contains that
- * node, but React still manages it: removing it would make React throw when the portal closes. React
- * removes it itself when the component closes it or unmounts.
+ * Whether `node` is the top node of a React portal, such as an open dialog rendered into `document.body`.
  *
  * React marks the nodes it renders with a `__reactFiber$` key (`__reactInternalInstance$` in React 16). A
  * portal's top node is one whose parent React neither rendered nor uses as a root container.
  */
-export function isTurboMorphRemovingPortal(event: Event): boolean {
-  if (!turboInstalled() || turboMorphNewElement(event)) return false;
-  const node = event.target;
-  if (!(node instanceof Element) || !node.parentElement) return false;
+function isReactPortalTopNode(node: Element): boolean {
   return (
+    !!node.parentElement &&
     Object.keys(node).some((key) => /^__react(Fiber|InternalInstance)\$/.test(key)) &&
     !Object.keys(node.parentElement).some((key) => /^(__react|_reactRootContainer$)/.test(key))
   );
+}
+
+/**
+ * For a `turbo:before-morph-element` event, keeps the top node of a React portal as it is and returns true;
+ * returns false for any other node. The new HTML never contains a portal, but React still manages it, so
+ * the morph must not touch it. React removes it itself when the component closes it or unmounts.
+ *
+ * A morph either removes the node or, as it has no match, reuses it for an unrelated new element with the
+ * same tag. Then insert a copy of that element, as the morph does when it finds nothing to reuse.
+ */
+export function keepPortalThroughMorph(event: Event): boolean {
+  const node = event.target;
+  if (!turboInstalled() || !(node instanceof Element) || !isReactPortalTopNode(node)) return false;
+  event.preventDefault();
+  const newElement = turboMorphNewElement(event);
+  if (newElement) node.before(document.importNode(newElement, true));
+  return true;
 }
