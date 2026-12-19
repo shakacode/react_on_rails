@@ -87,7 +87,7 @@ function onTurboFrameRender(event: Event): void {
 // page loaded (see pageLifecycle), so here unmount the components it removed once it is done.
 // Only morphs that the listeners here follow up on may keep or unmount a component: a page morph
 // refresh or a frame morph. A Turbo Stream with method="morph" fires the same element events, but
-// no sweep follows it, so its morph events are left alone. A page morph is told apart by its new
+// no sweep follows it, so it leaves components alone. A page morph is told apart by its new
 // body, recorded on turbo:before-render, which can wait while an app pauses the render. A frame
 // morph runs synchronously right after turbo:before-frame-morph, so the frame counts as morphing
 // until the next microtask.
@@ -139,6 +139,9 @@ function onTurboRender(event: Event): void {
 }
 
 function onTurboBeforeMorphElement(event: Event): void {
+  // An app's own listener already told Turbo to leave this element as it is.
+  if (event.defaultPrevented) return;
+  // Unlike components, portals need no sweep after the morph, so keep them in a Turbo Stream morph too.
   if (keepPortalThroughMorph(event)) return;
   const newElement = turboMorphNewElement(event);
   if (

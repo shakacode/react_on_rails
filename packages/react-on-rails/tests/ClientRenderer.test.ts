@@ -1491,6 +1491,49 @@ describe('ClientRenderer', () => {
         expect(form.innerHTML).toBe('<label>Name</label><div><input id="name-field"></div>');
       });
 
+      it('does nothing for an element whose morph an app listener already cancelled', () => {
+        clientStartup();
+        turboEnabled = true;
+        appendComponent(document.body, 'form');
+        renderAllComponents();
+        const form = document.getElementById('form') as Element;
+        const portal = document.createElement('div');
+        Object.assign(portal, { __reactFiber$test: {} });
+        document.body.append(portal);
+        const newPage = document.createElement('body');
+        appendComponent(newPage, 'form', 'new props');
+        const added = document.createElement('div');
+        added.id = 'added';
+        const cancel = (event: Event) => event.preventDefault();
+
+        dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
+        document.addEventListener('turbo:before-morph-element', cancel, true);
+        dispatchBeforeMorphElement(form, containerIn(newPage, 'form'));
+        dispatchBeforeMorphElement(portal, added);
+        document.removeEventListener('turbo:before-morph-element', cancel, true);
+
+        expect(rootUnmounts.form).not.toHaveBeenCalled();
+        expect(document.getElementById('added')).toBeNull();
+      });
+      it('puts back nested nodes an unmount removed, such as by a renderer with its own root in a wrapper', () => {
+        appendComponent(document.body, 'form');
+        renderAllComponents();
+        const form = document.getElementById('form') as Element;
+        const html = '<section><label>Name</label><div><input id="name-field"></div></section><p></p>';
+        form.innerHTML = html;
+        const field = document.getElementById('name-field');
+        rootUnmounts.form.mockImplementation(() => {
+          field?.remove();
+          form.querySelector('section')?.replaceChildren();
+        });
+        const newPage = document.createElement('body');
+        appendComponent(newPage, 'form', 'new props');
+
+        expect(keepMountedComponentThroughMorph(form, containerIn(newPage, 'form'))).toBe(false);
+        expect(document.getElementById('name-field')).toBe(field);
+        expect(form.innerHTML).toBe(html);
+      });
+
       it('keeps a React portal as it is, and nothing else', () => {
         // React marks the nodes it renders and the containers it renders roots into.
         const mark = (node: Element, key: string) => Object.assign(node, { [`${key}$test`]: {} });
@@ -1499,6 +1542,8 @@ describe('ClientRenderer', () => {
         const byId = (id: string) => document.getElementById(id) as Element;
         ['portal', 'in-portal', 'in-root'].forEach((id) => mark(byId(id), '__reactFiber'));
         mark(byId('root'), '__reactContainer');
+        // React 17 marks the element a portal renders into too.
+        mark(document.body, '__reactEvents');
 
         // Without the `turbo` option, morph events are ignored like other Turbo events.
         turboEnabled = false;

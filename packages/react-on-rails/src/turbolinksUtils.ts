@@ -130,22 +130,30 @@ export function componentSpecTextWithin(root: Node, domNodeId: string): string |
  * as plain markup.
  */
 export function unmountBeforeMorph(container: Element, unmount: () => void): void {
-  const nodes = Array.from(container.childNodes);
+  // Every level, since a renderer may mount its own root in an element nested in the container.
+  const childrenByParent = [container, ...Array.from(container.querySelectorAll('*'))].map(
+    (parent) => [parent, Array.from(parent.childNodes)] as const,
+  );
   unmount();
-  if (nodes.some((node) => node.parentNode !== container)) container.replaceChildren(...nodes);
+  childrenByParent.forEach(([parent, nodes]) => {
+    if (nodes.some((node) => node.parentNode !== parent)) parent.replaceChildren(...nodes);
+  });
 }
 
 /**
  * Whether `node` is the top node of a React portal, such as an open dialog rendered into `document.body`.
  *
  * React marks the nodes it renders with a `__reactFiber$` key (`__reactInternalInstance$` in React 16). A
- * portal's top node is one whose parent React neither rendered nor uses as a root container.
+ * portal's top node is one whose parent React neither rendered nor uses as a root container. The parent may
+ * have other React keys: React 17 stores its event listeners there as `__reactEvents$`.
  */
 function isReactPortalTopNode(node: Element): boolean {
   return (
     !!node.parentElement &&
     Object.keys(node).some((key) => /^__react(Fiber|InternalInstance)\$/.test(key)) &&
-    !Object.keys(node.parentElement).some((key) => /^(__react|_reactRootContainer$)/.test(key))
+    !Object.keys(node.parentElement).some((key) =>
+      /^(__react(Fiber|InternalInstance|Container)|_reactRootContainer$)/.test(key),
+    )
   );
 }
 

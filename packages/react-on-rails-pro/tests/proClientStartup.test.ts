@@ -276,6 +276,22 @@ describe('proClientStartup Turbo Frame listeners', () => {
     dispatchPageEvent('turbo:morph');
   });
 
+  it('does not unmount a component whose morph an app listener already cancelled', async () => {
+    await renderOrHydrateComponent(appendComponentDom(document.body, 'form'));
+    const newPage = document.createElement('body');
+    appendComponentDom(newPage, 'form', '{"label":"new"}');
+    const cancel = (event: Event) => event.preventDefault();
+
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
+    document.addEventListener('turbo:before-morph-element', cancel, true);
+    const form = document.getElementById('form') as Element;
+    expect(dispatchBeforeMorphElement(form, newPage.querySelector('[id="form"]') as Element)).toBe(false);
+    document.removeEventListener('turbo:before-morph-element', cancel, true);
+
+    expect(teardowns.get('form')).not.toHaveBeenCalled();
+    dispatchPageEvent('turbo:morph');
+  });
+
   it('keeps a React portal as it is during a morph', () => {
     const portal = document.createElement('div');
     const plain = document.createElement('div');

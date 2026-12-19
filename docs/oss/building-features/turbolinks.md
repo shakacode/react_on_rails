@@ -89,6 +89,8 @@ The DOM id is what lets a component survive a morph. With the default `random_do
 <%= react_component("Comments", props: { post_id: @post.id }, id: "post-comments") %>
 ```
 
+A container with `data-turbo-permanent` is an exception: Turbo never morphs it, so its component stays mounted and does not take new props.
+
 A page morph does not unload the page, so Redux stores keep their state. A store already on the page does not take new props from the refreshed HTML.
 
 An open React portal, such as a dialog rendered into `document.body`, also survives a morph: React keeps managing its DOM. If a portal renders into an element of your own page, or into a container that your dialog library creates, add an `id` and `data-turbo-permanent` to that element, so that the morph never removes or reuses it.
