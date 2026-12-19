@@ -257,6 +257,25 @@ describe('proClientStartup Turbo Frame listeners', () => {
     expect(teardowns.get('removed')).toHaveBeenCalledTimes(1);
   });
 
+  it('puts back the nodes an unmount removed during a page morph, since Turbo looks up their ids later', async () => {
+    await renderOrHydrateComponent(appendComponentDom(document.body, 'form'));
+    const form = document.getElementById('form') as Element;
+    form.innerHTML = '<input id="name-field">';
+    const field = document.getElementById('name-field');
+    // React empties the container when it unmounts.
+    teardowns.get('form')?.mockImplementation(() => form.replaceChildren());
+    const newPage = document.createElement('body');
+    appendComponentDom(newPage, 'form', '{"label":"new"}');
+
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
+    expect(dispatchBeforeMorphElement(form, newPage.querySelector('[id="form"]') as Element)).toBe(true);
+
+    expect(teardowns.get('form')).toHaveBeenCalledTimes(1);
+    // The same node, not a copy: Turbo indexed it before the morph.
+    expect(document.getElementById('name-field')).toBe(field);
+    dispatchPageEvent('turbo:morph');
+  });
+
   it('does not keep a component that failed to render through a page morph, so the sweep retries it', async () => {
     let failNextRender = true;
     ComponentRegistry.register({

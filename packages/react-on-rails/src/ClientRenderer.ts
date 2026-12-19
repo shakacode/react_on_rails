@@ -20,7 +20,12 @@ import { isRendererTeardownResult } from './rendererTeardown.ts';
 import { buildRootErrorCallbackOptions } from './rootErrorHandlers.ts';
 import { convertToError } from './errorUtils.ts';
 import { isThenable } from './isThenable.ts';
-import { componentSpecText, componentSpecTextWithin, sameComponentSpec } from './turbolinksUtils.ts';
+import {
+  componentSpecText,
+  componentSpecTextWithin,
+  sameComponentSpec,
+  unmountBeforeMorph,
+} from './turbolinksUtils.ts';
 
 const REACT_ON_RAILS_STORE_ATTRIBUTE = 'data-js-react-on-rails-store';
 // Emitted by generate_component_script in lib/react_on_rails/pro_helper.rb
@@ -727,11 +732,13 @@ export function keepMountedComponentThroughMorph(container: Element, newContaine
   const newSpec = componentSpecTextWithin(newContainer.getRootNode(), domNodeId);
   if (sameComponentSpec(newSpec, renderedSpecs.get(container))) return true;
 
-  try {
-    teardownEntry(entry, domNodeId);
-  } catch (error) {
-    console.error(teardownErrorLabel(entry, domNodeId), error);
-  }
+  unmountBeforeMorph(container, () => {
+    try {
+      teardownEntry(entry, domNodeId);
+    } catch (error) {
+      console.error(teardownErrorLabel(entry, domNodeId), error);
+    }
+  });
   renderedRoots.delete(domNodeId);
   return false;
 }

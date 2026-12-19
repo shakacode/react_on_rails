@@ -14,6 +14,7 @@ declare global {
 }
 
 type HydrationSchedulingProbeProps = {
+  fieldId?: string;
   label: string;
   mode: string;
   testId: string;
@@ -26,7 +27,7 @@ const recordHydrationSchedulingEvent = (event: HydrationSchedulingEvent) => {
   window[hydrationSchedulingEventsKey].push(event);
 };
 
-function HydrationSchedulingProbe({ label, mode, testId }: HydrationSchedulingProbeProps) {
+function HydrationSchedulingProbe({ fieldId, label, mode, testId }: HydrationSchedulingProbeProps) {
   const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
@@ -41,6 +42,8 @@ function HydrationSchedulingProbe({ label, mode, testId }: HydrationSchedulingPr
   return (
     <section data-testid={testId} data-hydrated={hydrated ? 'true' : 'false'}>
       <h2>{label}</h2>
+      {/* An id inside the component lets a spec check that a Turbo morph copes with it. */}
+      {fieldId ? <input id={fieldId} aria-label={fieldId} /> : null}
       <p>{hydrated ? `${mode} hydrated` : `${mode} server rendered`}</p>
       <button type="button" disabled={!hydrated}>
         {hydrated ? 'Hydrated button' : 'Waiting for hydration'}

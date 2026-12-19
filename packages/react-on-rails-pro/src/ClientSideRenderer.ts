@@ -31,6 +31,7 @@ import reactHydrateOrRender from 'react-on-rails/reactHydrateOrRender';
 import {
   componentSpecText,
   componentSpecTextWithin,
+  unmountBeforeMorph,
   sameComponentSpec,
   debugTurbolinks,
 } from 'react-on-rails/turbolinksUtils';
@@ -667,7 +668,7 @@ export function keepMountedComponentThroughMorph(container: Element, newContaine
   )
     return true;
 
-  root.unmount();
+  unmountBeforeMorph(container, () => root.unmount());
   renderedRoots.delete(domNodeId);
   return false;
 }

@@ -22,6 +22,14 @@
                     auto_load_bundle: false,
                     id: "morph-updated") %>
 
+<%# Server rendered, with an element id in both responses. Turbo looks that element up while it morphs. %>
+<%= react_component("HydrationSchedulingProbe",
+                    props: { label: "Field island v#{step}", mode: "immediate", testId: "morph-field",
+                             fieldId: "morph-field-input" },
+                    prerender: true,
+                    auto_load_bundle: false,
+                    id: "morph-field") %>
+
 <% if step == 1 %>
   <%= react_component("HydrationSchedulingProbe",
                       props: { label: "Removed island", mode: "immediate", testId: "morph-removed" },

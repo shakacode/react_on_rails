@@ -122,3 +122,15 @@ export function componentSpecTextWithin(root: Node, domNodeId: string): string |
   }
   return null;
 }
+
+/**
+ * Runs `unmount` for the component in `container` while a Turbo morph is about to morph it, then puts
+ * back the nodes it removed. Turbo indexes the page's element ids before it morphs and throws if an
+ * indexed element is gone when it looks for it, so the same nodes must stay. The morph then updates them
+ * as plain markup.
+ */
+export function unmountBeforeMorph(container: Element, unmount: () => void): void {
+  const nodes = Array.from(container.childNodes);
+  unmount();
+  if (nodes.some((node) => node.parentNode !== container)) container.replaceChildren(...nodes);
+}

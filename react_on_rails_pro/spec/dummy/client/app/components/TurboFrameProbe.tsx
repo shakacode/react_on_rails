@@ -15,6 +15,8 @@
 
 import React, { useEffect, useState } from 'react';
 
+type TurboFrameProbeProps = { fieldId?: string; label: string; testId: string };
+
 type TurboFrameProbeEvent = { event: 'mounted' | 'unmounted'; testId: string };
 
 declare global {
@@ -29,7 +31,7 @@ const recordEvent = (event: TurboFrameProbeEvent) => {
 };
 
 // Records its mount and unmount so the Turbo Frame navigation spec can check which roots are released.
-export default function TurboFrameProbe({ label, testId }: { label: string; testId: string }) {
+export default function TurboFrameProbe({ fieldId, label, testId }: TurboFrameProbeProps) {
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -41,6 +43,8 @@ export default function TurboFrameProbe({ label, testId }: { label: string; test
   return (
     <section data-testid={testId} data-mounted={mounted ? 'true' : 'false'}>
       <h2>{label}</h2>
+      {/* An id inside the component lets a spec check that a Turbo morph copes with it. */}
+      {fieldId ? <input id={fieldId} aria-label={fieldId} /> : null}
     </section>
   );
 }

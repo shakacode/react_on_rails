@@ -1473,6 +1473,24 @@ describe('ClientRenderer', () => {
         );
       });
 
+      it('puts back the nodes an unmount removed, since Turbo looks up their ids later in the morph', () => {
+        appendComponent(document.body, 'form');
+        renderAllComponents();
+        const form = document.getElementById('form') as Element;
+        form.innerHTML = '<label>Name</label><div><input id="name-field"></div>';
+        const field = document.getElementById('name-field');
+        // React empties the container when it unmounts.
+        rootUnmounts.form.mockImplementation(() => form.replaceChildren());
+        const newPage = document.createElement('body');
+        appendComponent(newPage, 'form', 'new props');
+
+        expect(keepMountedComponentThroughMorph(form, containerIn(newPage, 'form'))).toBe(false);
+        expect(rootUnmounts.form).toHaveBeenCalledTimes(1);
+        // The same nodes, not copies: Turbo indexed them before the morph.
+        expect(document.getElementById('name-field')).toBe(field);
+        expect(form.innerHTML).toBe('<label>Name</label><div><input id="name-field"></div>');
+      });
+
       it('leaves containers alone that hold no mounted component or a different one', () => {
         appendComponent(document.body, 'mounted');
         renderAllComponents();

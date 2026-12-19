@@ -187,7 +187,7 @@ shared_examples "Turbo morph with React components" do
 
   it "keeps, updates, removes, and adds components on a morph page refresh" do
     visit "/turbo_morph_refresh"
-    %w[morph-kept morph-updated morph-removed].each { |test_id| expect_mounted(test_id) }
+    %w[morph-kept morph-updated morph-field morph-removed].each { |test_id| expect_mounted(test_id) }
     # Survives only if the refresh morphs the page instead of reloading it.
     page.execute_script("window.__TURBO_MORPH_MARKER__ = true")
 
@@ -203,13 +203,17 @@ shared_examples "Turbo morph with React components" do
     expect(probe_events("morph-kept", "hydrated")).to eq(1)
     expect(probe_events("morph-updated", "unmounted")).to eq(1)
     expect(probe_events("morph-updated", "hydrated")).to eq(2)
+    expect_mounted("morph-field", "Field island v2")
+    expect(page).to have_css("#morph-field-input", count: 1)
+    expect(probe_events("morph-field", "unmounted")).to eq(1)
+    expect(probe_events("morph-field", "hydrated")).to eq(2)
     expect(probe_events("morph-removed", "unmounted")).to eq(1)
     expect(probe_events("morph-added", "hydrated")).to eq(1)
   end
 
   it "keeps, updates, removes, and adds components when a frame reloads with a morph" do
     visit "/turbo_frame_morph"
-    %w[frame-morph-outside frame-morph-kept frame-morph-updated frame-morph-removed].each do |test_id|
+    %w[frame-morph-outside frame-morph-kept frame-morph-updated frame-morph-field frame-morph-removed].each do |test_id|
       expect_mounted(test_id)
     end
     page.execute_script("window.__TURBO_MORPH_MARKER__ = true")
@@ -229,6 +233,10 @@ shared_examples "Turbo morph with React components" do
     expect(probe_events("frame-morph-kept", "hydrated")).to eq(1)
     expect(probe_events("frame-morph-updated", "unmounted")).to eq(1)
     expect(probe_events("frame-morph-updated", "hydrated")).to eq(2)
+    expect_mounted("frame-morph-field", "Frame field island v2")
+    expect(page).to have_css("#frame-morph-field-input", count: 1)
+    expect(probe_events("frame-morph-field", "unmounted")).to eq(1)
+    expect(probe_events("frame-morph-field", "hydrated")).to eq(2)
     expect(probe_events("frame-morph-removed", "unmounted")).to eq(1)
     expect(probe_events("frame-morph-added", "hydrated")).to eq(1)
   end
