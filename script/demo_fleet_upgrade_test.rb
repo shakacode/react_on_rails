@@ -1128,6 +1128,43 @@ class DemoFleetUpgradeHardeningTest < Minitest::Test
     assert_match(/needs agent.*declares unlisted coordinated package react-on-rails/, out)
   end
 
+  def test_rerun_after_failed_attempt_fast_forwards_when_default_branch_advances
+    @runner.fail_steps = ["bundle lock"]
+    _out, code = run_cli("--execute")
+    assert_equal 1, code
+
+    push_to_main(write: { "baseline_fix.txt" => "fixed on main\n" })
+    @runner.fail_steps = []
+    out, code = run_cli("--execute")
+
+    assert_equal 0, code, out
+    assert_equal "fixed on main", sh("git", "--git-dir", @remote, "show", "#{BRANCH}:baseline_fix.txt")
+  end
+
+  def test_empty_js_lockfile_and_pnpm_yarn_lock_inspectors
+    assert_raises(JSON::ParserError) do
+      DemoFleetUpgrade::JsLockfileInspector.locked_versions("package-lock.json", "", ["react-on-rails-pro"])
+    end
+    pnpm = "importers:\n  .:\n    dependencies:\n      react-on-rails-pro:\n        version: 17.2.0(react@19.0.0)\n"
+    assert_equal({ "react-on-rails-pro" => "17.2.0" },
+                 DemoFleetUpgrade::JsLockfileInspector.locked_versions("pnpm-lock.yaml", pnpm, ["react-on-rails-pro"]))
+    yarn = "\"react-on-rails-pro@17.2.0\":\n  version \"17.2.0\"\n"
+    assert_equal({ "react-on-rails-pro" => "17.2.0" },
+                 DemoFleetUpgrade::JsLockfileInspector.locked_versions("yarn.lock", yarn, ["react-on-rails-pro"]))
+  end
+
+  def test_step_logs_redact_credentials
+    @runner.fail_outputs = { "bundle lock" => "REACT_ON_RAILS_PRO_LICENSE=secret_lic_123 https://u:tok_456@example.com\n" }
+    _out, code = run_cli("--execute")
+
+    assert_equal 1, code
+    log_text = File.read(File.join(@tmp, "work", "logs", "demo-app", "bundle-lock.log"))
+    refute_includes log_text, "secret_lic_123"
+    refute_includes log_text, "tok_456"
+    assert_includes log_text, "REACT_ON_RAILS_PRO_LICENSE=[REDACTED]"
+    assert_includes log_text, "https://***@example.com"
+  end
+
   private
 
   def manifest = @manifest_override || super

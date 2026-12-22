@@ -12,6 +12,7 @@ require "fileutils"
 require "json"
 require "net/http"
 require "open3"
+require "openssl"
 require "optparse"
 require "shellwords"
 require "timeout"
@@ -36,6 +37,9 @@ module DemoFleetUpgrade
   }.freeze
   EXTRA_LOCKFILES = %w[.pnp.cjs .pnp.loader.mjs].freeze
   TRUSTED_COMMENT_ASSOCIATIONS = %w[OWNER MEMBER COLLABORATOR].freeze
+  SENSITIVE_LOG_PATTERN = /
+    (\b[A-Z0-9_]*(?:SECRET|TOKEN|KEY|PASSWORD|CREDENTIAL|PASSPHRASE|LICENSE)[A-Z0-9_]*\s*[=:]\s*)(\S+)
+  /ix
   # Strips the parent process's Bundler and repo-local Git state so each demo runs in its own worktree.
   CHILD_ENV = %w[
     BUNDLE_GEMFILE BUNDLE_BIN_PATH BUNDLER_SETUP BUNDLER_VERSION RUBYOPT RUBYLIB
@@ -235,7 +239,7 @@ module DemoFleetUpgrade
     module_function
 
     def locked_versions(filename, text, names)
-      return {} if names.empty? || text.nil? || text.empty?
+      return {} if names.empty? || text.nil?
 
       case filename
       when "package-lock.json" then npm_locked(text, names)
@@ -943,14 +947,18 @@ module DemoFleetUpgrade
       File.realpath(File.expand_path(raw, dir))
     end
 
-    # Brings the local branch up to the verified remote SHA without ever rewriting history.
+    # Brings the local branch up to the verified remote SHA (or default branch if no remote branch exists)
+    # without ever rewriting history.
     def fast_forward_to_remote
-      return unless @verified_remote_sha
+      if @verified_remote_sha
+        merged = git("merge", "--ff-only", @verified_remote_sha, chdir: @worktree, allow_failure: true)
+        return if merged.success
 
-      merged = git("merge", "--ff-only", @verified_remote_sha, chdir: @worktree, allow_failure: true)
-      return if merged.success
+        raise Error, "Local #{@branch} and origin/#{@branch} diverged; resolve by hand (never force-pushed)"
+      end
+      return unless ancestor?("HEAD", "origin/#{@default_branch}", chdir: @worktree)
 
-      raise Error, "Local #{@branch} and origin/#{@branch} diverged; resolve by hand (never force-pushed)"
+      git("merge", "--ff-only", "origin/#{@default_branch}", chdir: @worktree)
     end
 
     # Re-plans from the worktree, which can hold local commits the remote ref did not show.
@@ -958,6 +966,7 @@ module DemoFleetUpgrade
       plan = read_plan("HEAD", chdir: @worktree)
       raise NeedsAgent, plan[:errors].join("; ") unless plan[:errors].empty?
 
+      result.changes = plan.fetch(:changes)
       plan.fetch(:files).keys.to_h do |path|
         full_path = File.join(@worktree, path)
         editor = path.end_with?("Gemfile") ? GemfileEditor : PackageJsonEditor
@@ -1039,7 +1048,7 @@ module DemoFleetUpgrade
     def step(name, argv, chdir: @worktree, env: {}, fatal: false)
       outcome = runner.run(argv, chdir:, env:, timeout: options.fetch(:timeout))
       log = File.join(@log_dir, "#{name}.log")
-      File.write(log, "$ #{argv.shelljoin}\n#{outcome.output}")
+      File.write(log, redact_log("$ #{argv.shelljoin}\n#{outcome.output}"))
       result.logs << log
       untrusted = outcome.output[UNTRUSTED_CONFIG, 1] unless outcome.success
       if untrusted
@@ -1049,6 +1058,11 @@ module DemoFleetUpgrade
       raise Error, "#{name} failed (see #{log})" if fatal && !outcome.success
 
       outcome
+    end
+
+    def redact_log(text)
+      text.gsub(%r{([a-z][a-z0-9+.-]*://)[^/\s@]+@}i, '\1***@')
+          .gsub(SENSITIVE_LOG_PATTERN, '\1[REDACTED]')
     end
 
     def changed_files
@@ -1235,7 +1249,8 @@ module DemoFleetUpgrade
       raise Error, "RubyGems lookup for #{name} returned HTTP #{response.code}" unless response.is_a?(Net::HTTPSuccess)
 
       JSON.parse(response.body).map { |v| v["number"] }
-    rescue SocketError, SystemCallError, Timeout::Error, IOError, JSON::ParserError => e
+    rescue SocketError, SystemCallError, Timeout::Error, IOError, JSON::ParserError,
+           OpenSSL::SSL::SSLError, Net::ProtocolError => e
       raise Error, "RubyGems lookup for #{name} failed: #{e.message}"
     end
 
@@ -1245,7 +1260,7 @@ module DemoFleetUpgrade
       return false if response.is_a?(Net::HTTPNotFound)
 
       raise Error, "npm lookup for #{name}@#{version} returned HTTP #{response.code}"
-    rescue SocketError, SystemCallError, Timeout::Error, IOError => e
+    rescue SocketError, SystemCallError, Timeout::Error, IOError, OpenSSL::SSL::SSLError, Net::ProtocolError => e
       raise Error, "npm lookup for #{name}@#{version} failed: #{e.message}"
     end
   end
