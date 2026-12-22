@@ -48,6 +48,15 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 #### Fixed
 
+- **[Pro]** **Node Renderer SSR no longer fails for the rest of a test run after bundles are rebuilt in place**:
+  When a Rails test process recompiled its bundles (for example Shakapacker `compile: true` with a stale digest),
+  the renderer pool kept the pre-rebuild artifact IDs. Every later render then failed with "Renderer artifacts
+  changed after this render request was prepared". Test processes now revalidate artifact IDs like development
+  does. Production-like processes still keep their first IDs, and the guard still refuses bytes that change while
+  one request is in flight.
+  Fixes [Issue 5290](https://github.com/shakacode/react_on_rails/issues/5290).
+  [PR 5407](https://github.com/shakacode/react_on_rails/pull/5407) by [justin808](https://github.com/justin808).
+
 - **`react_component` prerenders no longer replay console output logged after an earlier render returned**: With
   an ExecJS runtime that keeps its JavaScript context between calls and runs promise callbacks after a call (such as
   `mini_racer`), console output from an earlier render's promise callbacks was replayed by the next prerender,

@@ -323,7 +323,7 @@ RSpec.describe ReactOnRailsPro::ServerRenderingJsCode do
         end
       end
 
-      it "uses stable pool identities in Rails test when development mode is disabled" do
+      it "takes lightweight identities from the pool in Rails test when development mode is disabled" do
         server_id = "rorp-v2-s-#{'c' * 64}"
         rsc_id = "rorp-v2-r-#{'d' * 64}"
         allow(Rails).to receive(:env).and_return(ActiveSupport::StringInquirer.new("test"))
