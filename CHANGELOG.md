@@ -26,6 +26,144 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 #### Improved
 
+- **[Pro]** Apps that import only `react-on-rails-pro/client` ship less JavaScript. The browser loads React Server
+  Components hydration and error handling code only when the app imports an RSC entry point.
+  [PR 5396](https://github.com/shakacode/react_on_rails/pull/5396) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
+- **Production builds of React on Rails and React on Rails Pro ship less JavaScript.**
+  They omit the extra hydration and owner stack logs and keep startup errors to one line.
+  Applications still receive their registered error callbacks.
+  [PR 5395](https://github.com/shakacode/react_on_rails/pull/5395) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
+- The browser can start hydrating server-rendered React components without serializing their entire DOM subtree.
+  This applies to React on Rails, React on Rails Pro, and React Server Components.
+  [PR 5370](https://github.com/shakacode/react_on_rails/pull/5370) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
+- **[Pro]** **Large async-props render requests no longer cost quadratic CPU in the Node Renderer**: The renderer
+  buffered each incremental-render (NDJSON) line by rescanning the whole partial line on every 16 KB chunk, so a
+  5 MB first line (the rendering request with its props) took about 0.7 s to reach the render and a 9 MB line
+  about 2.2 s. Lines are now buffered in linear time: about 40 ms and 65 ms. Line size limits and all other
+  request handling are unchanged.
+  [PR 5360](https://github.com/shakacode/react_on_rails/pull/5360) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
+#### Fixed
+
+- **`react_component` prerenders no longer replay console output logged after an earlier render returned**: With
+  an ExecJS runtime that keeps its JavaScript context between calls and runs promise callbacks after a call (such as
+  `mini_racer`), console output from an earlier render's promise callbacks was replayed by the next prerender,
+  possibly for another request. Both React on Rails and React on Rails Pro (`server_renderer = "ExecJS"`) now clear
+  the console history at the start of the generated render JS, before `ssr_pre_hook_js` and Redux store
+  initialization, so output logged by the current render is still replayed.
+  Fixes [Issue 5374](https://github.com/shakacode/react_on_rails/issues/5374).
+  [PR 5382](https://github.com/shakacode/react_on_rails/pull/5382) by [justin808](https://github.com/justin808)
+  (building on [PR 5379](https://github.com/shakacode/react_on_rails/pull/5379) by
+  [O1sumitkumar](https://github.com/O1sumitkumar)).
+
+- **`server_render_js` no longer replays console output from earlier calls**: With an ExecJS runtime that
+  keeps its JavaScript context between calls (such as `mini_racer`), each `server_render_js` call replayed the
+  console output of earlier calls, including error messages and stack traces, into its own response and the
+  Rails log. The generated JS now clears the console history before and after each call.
+  Fixes [Issue 5356](https://github.com/shakacode/react_on_rails/issues/5356).
+  [PR 5357](https://github.com/shakacode/react_on_rails/pull/5357) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
+- **`server_render_js` renders error HTML for non-`Error` throws**: Throwing `null`, `undefined`, or an object
+  without a prototype no longer makes Rails raise, and a thrown string or number is shown in the error HTML
+  instead of `Message: undefined`.
+  [PR 5358](https://github.com/shakacode/react_on_rails/pull/5358) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
+- **[Pro]** **TanStack Router pages return the correct HTTP status**: On a full page load, server-rendered
+  TanStack Router pages now return `404` for not-found pages, `500` for loader errors and a real redirect when
+  a route redirects, instead of always `200`. URLs with a trailing slash are now server-rendered instead of
+  returning an empty page. **Upgrade note:** a route guard that depends on browser-only state, such as a token
+  in `localStorage`, can now redirect signed-in users. Pass `apply_http_response: false` to `react_component`
+  to keep the old behavior.
+  Fixes [Issue 5125](https://github.com/shakacode/react_on_rails/issues/5125).
+  [PR 5355](https://github.com/shakacode/react_on_rails/pull/5355) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
+### [17.3.0] - 2026-12-04
+
+#### Security
+
+- **[Pro]** **The RSC generator pins `react-on-rails-rsc` 19.3.2, which requires the patched Flight runtime**:
+  Published `react-on-rails-rsc` 19.3.1 depends on `react-server-dom-webpack` `~19.3.0`, so an existing app could
+  upgrade and still resolve Flight 19.3.0, which React's 2026-10-14 advisories (critical RCE
+  [GHSA-xqc2-xf4c-x3h3](https://github.com/react/react/security/advisories/GHSA-xqc2-xf4c-x3h3) and DoS
+  [GHSA-h3gv-c5rc-p453](https://github.com/react/react/security/advisories/GHSA-h3gv-c5rc-p453)) affect.
+  `react-on-rails-rsc` [19.3.2](https://github.com/shakacode/react_on_rails_rsc/releases/tag/19.3.2) depends on
+  `~19.3.1` and peers on React `^19.3.1`. New RSC apps now install it, and Doctor and the Node renderer's startup
+  check now require React 19.3.x at 19.3.1 or later with `react-on-rails-rsc` 19.3.x at 19.3.2 or later. Apps on
+  `react-on-rails-rsc` 19.3.1 keep working with React 19.3.0, and Doctor still warns about a vulnerable lockfile.
+  **Action required for upgraders:** upgrade `react-on-rails-rsc` to 19.3.2 together with `react` and `react-dom`
+  19.3.1, remove or update any override or resolution that pins `react-server-dom-webpack` below 19.3.1, and confirm
+  the refreshed lockfile resolves only patched `react-server-dom-webpack` copies.
+  [PR 5339](https://github.com/shakacode/react_on_rails/pull/5339) by [justin808](https://github.com/justin808).
+- **[Pro]** **Doctor and the Node renderer name a patched release for superseded RSC prereleases**: the error
+  for a rejected `react-on-rails-rsc` 19.3.1-rc.x soak prerelease used to recommend stable 19.3.1 with React
+  19.3.0, which can keep vulnerable Flight 19.3.0. It now recommends 19.3.2 with React 19.3.1. The error for the
+  19.3.0-rc.4 pin that React on Rails 17.1.0 generated still recommends stable 19.3.0, now with React 19.2.9 so
+  its `~19.2.8` Flight range resolves the patched 19.2.9. Both errors now tell you to refresh the
+  lockfile so every `react-server-dom-webpack` copy is patched for its React line.
+  **Action required for upgraders:** apps still on the 17.0 `react-on-rails-rsc` 19.2.1 set should move React and
+  React DOM to 19.2.9 together and refresh the lockfile so every `react-server-dom-webpack` copy is patched: 19.2.9 or later on
+  19.2.x, or 19.3.1 or later on 19.3.x.
+  [PR 5342](https://github.com/shakacode/react_on_rails/pull/5342) by [justin808](https://github.com/justin808).
+- **`create-react-on-rails-app` no longer commits the Rails master key**: The CLI runs `rails new --skip-git` and then
+  writes `.gitignore` itself, but Rails adds its key-file ignore rule only when `.gitignore` already exists. When the
+  CLI rendered `.gitignore` from the installed Rails template, its first generated commit therefore tracked
+  `config/master.key`, the key that decrypts `config/credentials.yml.enc`. Only the CLI's bundled fallback
+  `.gitignore`, used when that template cannot be rendered, already ignored the key.
+  Generated apps now ignore `/config/*.key` and `/config/credentials/*.key` before the first commit.
+  **Action required for upgraders:** an app generated by `create-react-on-rails-app` 16.6.0-rc.0 through 17.2.1 may
+  have committed `config/master.key`. Run these steps from the app’s root directory, because Git resolves the
+  `config/` paths below from the current directory:
+  1. Untracking key files deletes them from each teammate’s working tree on their next pull and breaks any deploy
+     that reads them from the Git checkout. First back up every tracked `config/*.key` and `config/credentials/*.key`
+     file outside the repository, for teammates to restore after that pull, and move such deploys to a
+     `RAILS_MASTER_KEY` environment variable or secret.
+  2. Add `/config/*.key` and `/config/credentials/*.key` to the app’s `.gitignore`. Then run `git add .gitignore` and
+     `git rm --cached --ignore-unmatch ':(glob)config/*.key' ':(glob)config/credentials/*.key'`, and commit both
+     changes together, so no key file those rules cover stays tracked. The `:(glob)` prefix keeps `*` from also
+     matching keys in other `config/` subfolders.
+  3. In the app's own checkout, run
+     `git log --all --full-history --oneline -- ':(glob)config/*.key' ':(glob)config/credentials/*.key'`.
+     This search includes unpushed local branches and any history that a fetch might remove from the search.
+     Use your remote's name in place of `origin` in these commands.
+     - In a shallow checkout or one that fetches only selected branches, run `git remote set-branches origin '*'`.
+       This replaces the remote's existing fetch rules. Then run `git fetch --no-prune origin`, adding
+       `--unshallow` if the checkout is shallow. Repeat the same `git log` command in the app checkout.
+     - In a full checkout that already fetches every branch, search the remote in a temporary bare clone.
+       Copy the clone URL from the remote repository. Run `audit_dir=$(mktemp -d)`, then run
+       `git clone --bare "REMOTE_URL" "$audit_dir"` with the copied URL in place of `REMOTE_URL`.
+       Search the bare clone with
+       `git --git-dir="$audit_dir" log --all --full-history --oneline -- ':(glob)config/*.key' ':(glob)config/credentials/*.key'`.
+       The clone leaves the app's refs and fetch rules in place. Remove the temporary directory when you finish.
+
+     Resolve any fetch or clone error before treating an empty result as conclusive.
+
+  4. If either search lists a commit, rotate the credentials. Put each new key in the `RAILS_MASTER_KEY` secret of every
+     deploy that reads its credentials file and give it to teammates, then remove the old keys from the history
+     before publishing the repository. If a commit containing the key was ever pushed, including on a branch
+     deleted since, treat the key as compromised.
+
+  [PR 5182](https://github.com/shakacode/react_on_rails/pull/5182) by [justin808](https://github.com/justin808).
+
+#### Added
+
+- **[Pro]** **Async props on the RSC payload endpoint**:
+  `config.register_async_props("ComponentName", "ProviderClassName")` registers the provider that supplies a
+  component's async props when the RSC payload endpoint renders it, so `RSCRoute.refetch()` works for
+  components that read `getReactOnRailsAsyncProp`. Previously the built-in endpoint template rendered
+  every component without async props, so such a refetch failed unless the app shadowed that template.
+  The provider is called as `.call(emit, props, controller)`. To build the async props in the payload
+  controller itself, override `rsc_payload_async_props_block_override`; it takes precedence over the
+  registry for the components it handles. The endpoint now also returns HTTP 400 when `props` is a non-empty value that is not a string, such as bracket-notation
+  `props[key]=value` (previously HTTP 500), or is JSON that is not an object. Fixes
+  [Issue 5075](https://github.com/shakacode/react_on_rails/issues/5075).
+  [PR 5091](https://github.com/shakacode/react_on_rails/pull/5091) by
+  [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
+#### Improved
+
 - **[Pro]** **Uncached server renders no longer hash the render code**: Pro now computes the MD5
   request digest over `js_code` and its serialized props only when prerender caching needs it as a
   cache key. Uncached renders send the Node Renderer a cheap `Component-pid-counter` id in the same
@@ -35,8 +173,106 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   [PR 5223](https://github.com/shakacode/react_on_rails/pull/5223) by
   [justin808](https://github.com/justin808). Fixes
   [Issue 4880](https://github.com/shakacode/react_on_rails/issues/4880).
+- **[Pro]** **Node Renderer server bundles read globals faster**: on Node 20.18+ and 22.8+, the
+  Node Renderer builds each bundle's VM context with `vm.constants.DONT_CONTEXTIFY`, so global
+  lookups inside the bundle skip V8's sandbox interceptors. Renders of three real application
+  bundles used about 20-25% less CPU in a local A/B. Rendered HTML and request isolation are
+  unchanged, and older Node versions keep the previous context.
+  [PR 5313](https://github.com/shakacode/react_on_rails/pull/5313) by
+  [alexeyr-ci2](https://github.com/alexeyr-ci2) and [justin808](https://github.com/justin808).
+
+#### Changed
+
+- **[Pro] The Node renderer now requires Node.js 20.19 or later**: `react-on-rails-pro-node-renderer`
+  raises `engines.node` from `>=18.19.0` to `>=20.19.0`. Fresh installs already resolved Fastify 5
+  dependencies that declare Node 20 or later, and the renderer already exited at startup on Node 18.
+  The documented Node 18 workaround, overriding `fastify` to `^4.29.0`, is no longer supported
+  because Fastify 4 is affected by
+  [GHSA-p68q-wchp-6fh7](https://github.com/advisories/GHSA-p68q-wchp-6fh7).
+  **Action required for upgraders:** run the Node renderer on Node.js 20.19 or later, and remove any
+  `fastify`, `@fastify/formbody`, or `@fastify/multipart` overrides or resolutions that pin Fastify 4. On Node.js 20 with npm `engine-strict`, a fresh install can still reject
+  `cookie` 2.x, which needs Node.js 22; the Node renderer docs show an override. A new weekly CI
+  check fails when a fresh install resolves a package that rejects the advertised floor.
+  [PR 5317](https://github.com/shakacode/react_on_rails/pull/5317) by
+  [justin808](https://github.com/justin808). Part of
+  [Issue 5305](https://github.com/shakacode/react_on_rails/issues/5305).
+
+- **[Pro]** **React on Rails Pro adopts The ShakaStack License, version 1.0:** ShakaStack Pro covers React on Rails Pro, ShakaPerf, and Inertia Rails SSR Cache for the whole organization with no size limit. React on Rails Pro remains free in development, test, CI, and staging when preparing an application before production. Releases before 17.3.0 keep the terms they shipped with.
+  [PR 5346](https://github.com/shakacode/react_on_rails/pull/5346) by
+  [sashakhar1](https://github.com/sashakhar1).
+
+- **[Pro]** **`RSCRoute` takes `ref` as a regular prop instead of `forwardRef`**: The public
+  `<RSCRoute ref={…}>` handle API and `onRefetchError` behavior are unchanged, and no minimum React
+  version changes — the core package still supports React >= 16, and the RSC client path keeps its
+  existing React 19 floor (now enforced: rendering `<RSCRoute>` on older React fails fast with a
+  branded error naming the React >= 19 requirement and the version it found, instead of a cryptic
+  `use is not a function`, and CI re-runs the RSC client suite against real pinned React installs —
+  18.3.1 below the floor plus 19.0.x/19.1.x/19.2.x — with no mocks). `useEffectEvent` was deliberately not adopted to keep that floor. Calling
+  `useEffectEvent`, `useFormStatus`, or `useFormState` in a server component without `'use client'`
+  now gets the branded missing-directive diagnostic. Implements
+  [Issue 5030](https://github.com/shakacode/react_on_rails/issues/5030).
+  [PR 5031](https://github.com/shakacode/react_on_rails/pull/5031) by
+  [AbanoubGhadban](https://github.com/AbanoubGhadban).
 
 #### Fixed
+
+- **[Pro]** TanStack Router loader errors now hydrate consistently after JSON transport. Production SSR and hydration use a generic error message, omitting private error details. Development preserves names, messages, and stacks, and warns about non-JSON loader data such as Date values.
+  [PR 5340](https://github.com/shakacode/react_on_rails/pull/5340) by [justin808](https://github.com/justin808).
+
+- **[Pro]** **Every published Pro JavaScript file carries the Pro license header**: The compiled
+  `registerServerComponent/client.js` and `registerServerComponent/server.js` in `react-on-rails-pro` shipped
+  without the header because TypeScript dropped it with an unused import. CI now packs both Pro npm packages and
+  fails if any packed `.js` file lacks the header. Fixes [Issue 5308](https://github.com/shakacode/react_on_rails/issues/5308).
+  [PR 5316](https://github.com/shakacode/react_on_rails/pull/5316) by [justin808](https://github.com/justin808).
+
+- **[Pro]** **Production refetch recovery handles streamed boundary errors.** HTTP 200 Flight
+  responses whose root resolves before a descendant fails now restore the previous route content,
+  report `refetchError` and `onRefetchError`, and keep Retry available. Restoring content can remount
+  descendant client components and reset their local state. Incomplete records are classified as failed
+  streams and restore prior content even when the decoded root never throws. Scalar return values stay
+  unchanged. Initial-load
+  render failures still propagate to the outer error boundary. Fixes
+  [Issue 5078](https://github.com/shakacode/react_on_rails/issues/5078).
+  [PR 5135](https://github.com/shakacode/react_on_rails/pull/5135) by
+  [Justin Gordon](https://github.com/justin808).
+
+- **Server rendering works when Bun is installed**: ExecJS 2.9+ picks Bun ahead of Node.js, and Bun fails to
+  evaluate some server bundles ("Expected CommonJS module to have a function wrapper"), so a freshly generated
+  `--standard` app returned HTTP 500 on its server-rendered page. When ExecJS autodetects Bun and Node.js is
+  installed, React on Rails now renders with Node.js. `ExecJS.runtime` itself is unchanged for other ExecJS users,
+  and an explicit `EXECJS_RUNTIME` still wins; set `EXECJS_RUNTIME=Bun` to force Bun (assigning
+  `ExecJS.runtime` in Ruby code is treated like autodetection). `react_on_rails:doctor` reports the runtime server
+  rendering uses and warns when it is Bun. Pro apps that render through the Node Renderer change only on their ExecJS
+  fallback path.
+  Fixes [Issue 5288](https://github.com/shakacode/react_on_rails/issues/5288).
+  [PR 5319](https://github.com/shakacode/react_on_rails/pull/5319) by [justin808](https://github.com/justin808).
+
+- **[Pro]** **TanStack Router SSR now passes `dehydrate` output to `hydrate`**: `react-on-rails-pro/tanstack-router`
+  now calls the router's `dehydrate` option once on the server after `router.load()`, and passes its result to the
+  `hydrate` option on the client. Previously the helper probed a `router.dehydrate()` method that TanStack Router
+  does not have, so `hydrate` always received `undefined` and a TanStack Query cache or other external state never
+  reached the client. The value travels as JSON, so `Date`, `Error`, and `Map` values lose their types. The helper
+  no longer calls custom `router.dehydrate()` or `router.hydrate()` methods.
+  Fixes [Issue 5126](https://github.com/shakacode/react_on_rails/issues/5126).
+  [PR 5312](https://github.com/shakacode/react_on_rails/pull/5312) by [justin808](https://github.com/justin808).
+
+- **npm packages no longer ship `sourceMappingURL` pointers to missing `.map` files**: The published
+  `create-react-on-rails-app` and `react-on-rails-pro-node-renderer` `.js` and `.d.ts` files, and the `.d.ts` files in
+  `react-on-rails` and `react-on-rails-pro`, ended with `//# sourceMappingURL=` comments for maps the packages never
+  shipped. `node --enable-source-maps`, debuggers, and error trackers that followed them looked for a file that
+  isn't there. The packages' `tsc` builds no longer emit source or declaration maps, and CI now packs all four
+  packages and fails on any dangling pointer. Fixes [Issue 5307](https://github.com/shakacode/react_on_rails/issues/5307).
+  [PR 5321](https://github.com/shakacode/react_on_rails/pull/5321) by [justin808](https://github.com/justin808).
+
+- **`bin/dev` pack generation keeps variables that `bin/dev` sets after Bundler loads**: The
+  `react_on_rails:generate_packs` child now receives every variable that changed since Bundler
+  loaded, and loses any that were deleted. Bundler's own variables stay out, so the child still
+  runs unbundled. Previously `Bundler.with_unbundled_env` reset the child to Bundler's startup
+  snapshot. An initializer that needed a variable set after `require "bundler/setup"`, or under
+  `bundle exec bin/dev`, then failed at "Generating packs". Fixes
+  [Issue 5297](https://github.com/shakacode/react_on_rails/issues/5297).
+  [PR 5320](https://github.com/shakacode/react_on_rails/pull/5320) by
+  [justin808](https://github.com/justin808).
 
 - **Components inside a Turbo Frame now mount after a frame navigation**: With `turbo: true`, the `react-on-rails`
   package now handles `turbo:frame-render`. It unmounts the components the frame render removed and mounts the ones
@@ -52,13 +288,6 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   Fixes [Issue 5128](https://github.com/shakacode/react_on_rails/issues/5128).
   [PR 5227](https://github.com/shakacode/react_on_rails/pull/5227) by [justin808](https://github.com/justin808).
 
-- **[Pro]** **Concurrent SSR keeps hydrated Redux stores separate**: Async rendering, streaming,
-  and RSC Client Component providers now read only their request's stores in a shared Node Renderer
-  worker. **Action required for upgraders:** Upgrade the Node Renderer and React on Rails JavaScript packages together. Move module-scope `setStore` calls into per-render hydration. Browser store
-  APIs and page lifecycle behavior are unchanged. Set `isolateHydratedStores: false` or
-  `RENDERER_ISOLATE_HYDRATED_STORES=false` to restore the shared registry temporarily. Fixes [Issue 5124](https://github.com/shakacode/react_on_rails/issues/5124).
-  [PR 5133](https://github.com/shakacode/react_on_rails/pull/5133) by [justin808](https://github.com/justin808).
-
 - **A failed load of `react-dom/client` is reported instead of swallowed**: With React 18 or later, when
   `react-dom/client` exists but one of its own dependencies fails to load, React on Rails now rethrows that
   error when the bundle loads. Previously it was discarded and surfaced later as
@@ -70,6 +299,38 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   Fixes [Issue 5180](https://github.com/shakacode/react_on_rails/issues/5180).
   [PR 5181](https://github.com/shakacode/react_on_rails/pull/5181) by [justin808](https://github.com/justin808).
 
+- **[Pro]** **Generated Pro apps ignore the Node renderer bundle cache**: `react_on_rails:install --pro` and `--rsc`,
+  including the default Pro and `--rsc` setups of `create-react-on-rails-app`, now add `.node-renderer-bundles` and its preseed lock/snapshot siblings to
+  `.gitignore`, so the server bundles that the generated `renderer/node-renderer.js` caches there stay out of commits.
+  [PR 5182](https://github.com/shakacode/react_on_rails/pull/5182) by [justin808](https://github.com/justin808).
+
+- **Doctor recognizes more static watcher commands**: With a shared output path and a dev-server `Procfile.dev`,
+  `rake react_on_rails:doctor` exited 1 reporting `Procfile.dev-static-assets` missing unless that file contained the
+  exact text `bin/shakapacker --watch`. It now accepts `--watch` or `-w` on `bin/shakapacker` or the generated
+  `bin/shakapacker-watch`, and ignores commented-out commands.
+  [PR 5304](https://github.com/shakacode/react_on_rails/pull/5304) by [justin808](https://github.com/justin808).
+
+- **Single render results reject incomplete trailing records**: Server rendering now raises
+  `ReactOnRails::JsonParseError` when a complete result is followed by a partial length-prefixed record, instead
+  of silently discarding the remainder.
+  Valid producer responses and warning-only streaming flush behavior are unchanged.
+  [PR 5206](https://github.com/shakacode/react_on_rails/pull/5206) by [justin808](https://github.com/justin808).
+
+- **[Pro]** **Streams reject non-object metadata**: The TypeScript length-prefixed parser now rejects JSON
+  null, arrays, and scalar metadata before yielding a chunk, matching Ruby's existing object requirement.
+  Valid object metadata, control frames, and blank or CRLF separators retain their behavior.
+  [PR 5206](https://github.com/shakacode/react_on_rails/pull/5206) by [justin808](https://github.com/justin808).
+
+### [17.2.1] - 2026-11-05
+
+#### Fixed
+
+- **pnpm lockfiles are read on Psych older than 5.2.5**: The version check and doctor read `pnpm-lock.yaml` with
+  `YAML.safe_load_stream`, which Psych added in 5.2.5 (Ruby 3.4 ships 5.2.2). On older Psych every pnpm lockfile
+  read failed silently, so the version check fell back to `package.json` and doctor's `react-server-dom-webpack`
+  check reported "could not check". Older Psych now parses the stream and safe-loads each document. Fixes
+  [Issue 5300](https://github.com/shakacode/react_on_rails/issues/5300).
+  [PR 5301](https://github.com/shakacode/react_on_rails/pull/5301) by [justin808](https://github.com/justin808).
 - **Rspack server bundles no longer write a stray `ssr-generated/manifest.json`**: The generated
   `serverWebpackConfig.js` removed client-only plugins by webpack class names only, so Rspack apps kept
   `rspack-manifest-plugin` and `CssExtractRspackPlugin` in the server compilation and in the RSC compilations
@@ -79,15 +340,6 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   [Issue 5184](https://github.com/shakacode/react_on_rails/issues/5184).
   [PR 5185](https://github.com/shakacode/react_on_rails/pull/5185) by [justin808](https://github.com/justin808).
 
-- **[Pro]** Inline RSC payloads now suppress console replay outside development and test whenever
-  `renderingError` is present, including null, empty, and malformed values. This matches fetched RSC payloads
-  and prevents console replay from exposing server diagnostics that error metadata omits. Ruby diagnostics now use JavaScript trim whitespace rules:
-  NUL/NEL-only errors count as nonblank, while BOM-only errors do not. Clean-chunk replay is unchanged. See [Issue 4991](https://github.com/shakacode/react_on_rails/issues/4991).
-
-- **[Pro]** **Fix CSP nonce handling in fragment-cached components**: The `cached_*` helpers now refresh executable inline script nonces on cache hits, preventing CSP from blocking hydration, console replay, and streaming scripts.
-  **Upgrade notes:** Do not embed request nonces in cached props or text; only matching double-quoted `nonce="…"` attributes are refreshed. Overrides of `normalize_cached_pro_attribution` or `normalize_cached_pro_attribution_html` must accept and forward the new `cached_csp_nonce` parameter. See [CSP caching caveats](docs/pro/strict-csp.md#caching-caveats) for details.
-  Fixes [Issue 5021](https://github.com/shakacode/react_on_rails/issues/5021). [PR 5025](https://github.com/shakacode/react_on_rails/pull/5025) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
-
 - **[Pro]** **`unstable_cache` no longer crashes on RSC payload-endpoint requests**: `BUILD_ID` was initialized only
   on page-render requests, so any `/rsc_payload/*` request (e.g. `RSCRoute.refetch()`) that landed on a renderer
   worker which had not yet served a full page render threw `BUILD_ID not set`. The RSC bundle hash is now published
@@ -96,6 +348,23 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   [PR 5141](https://github.com/shakacode/react_on_rails/pull/5141),
   [PR 5142](https://github.com/shakacode/react_on_rails/pull/5142) by
   [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
+- **[Pro]** **Fix CSP nonce handling in fragment-cached components**: The `cached_*` helpers now refresh executable inline script nonces on cache hits, preventing CSP from blocking hydration, console replay, and streaming scripts.
+  Only nonces the framework emitted are refreshed. A cached render gives framework scripts a random placeholder nonce, and every response swaps it for its own nonce. App markup that carries the request's nonce, such as stored HTML injected while the nonce generator is session-derived, keeps its stale nonce for CSP to block on cache hits.
+  **Upgrade notes:** App code that needs a nonce inside a cached component should read `railsContext.cspNonce`; a nonce passed in through props or Rails helpers is not refreshed. Overrides of these private Pro helpers must accept and forward their new parameters: `normalize_cached_pro_attribution` and `normalize_cached_pro_attribution_html` (`cached_csp_nonce`), `append_cached_csp_nonce_marker` (`placeholder`), `consumer_stream_async` (`live_chunk_rewriter:` keyword), and `process_stream_chunks` (`live_chunk_rewriter`); `fetch_cache_entry` now returns a fourth value. Framework emitters read the nonce through `ReactOnRails::Helper#csp_nonce`, which returns the placeholder during cached renders; code that overrides or stubs it should use the new `request_csp_nonce` for the request's own nonce. Component cache keys use a new `csp-nonce-placeholder` partition segment, so nonce-rendered entries written before upgrading are not reused. See [CSP caching caveats](docs/pro/strict-csp.md#caching-caveats) for details.
+  Fixes [Issue 5021](https://github.com/shakacode/react_on_rails/issues/5021) and [Issue 5267](https://github.com/shakacode/react_on_rails/issues/5267). [PR 5025](https://github.com/shakacode/react_on_rails/pull/5025) by [AbanoubGhadban](https://github.com/AbanoubGhadban) and [PR 5270](https://github.com/shakacode/react_on_rails/pull/5270) by [justin808](https://github.com/justin808).
+- **[Pro]** Inline RSC payloads now suppress console replay outside development and test whenever
+  `renderingError` is present, including null, empty, and malformed values. This matches fetched RSC payloads
+  and prevents console replay from exposing server diagnostics that error metadata omits. Ruby diagnostics
+  now use JavaScript trim whitespace rules: NUL/NEL-only errors count as nonblank, while BOM-only errors do not.
+  Clean-chunk replay is unchanged. Backports [PR 5210](https://github.com/shakacode/react_on_rails/pull/5210)
+  by [justin808](https://github.com/justin808).
+- **[Pro]** **Concurrent SSR keeps hydrated Redux stores separate**: Async rendering, streaming,
+  and RSC Client Component providers now read only their request's stores in a shared Node Renderer
+  worker. **Action required for upgraders:** Upgrade the Node Renderer and React on Rails JavaScript packages together. Move module-scope `setStore` calls into per-render hydration. Browser store
+  APIs and page lifecycle behavior are unchanged. Set `isolateHydratedStores: false` or
+  `RENDERER_ISOLATE_HYDRATED_STORES=false` to restore the shared registry temporarily. Fixes [Issue 5124](https://github.com/shakacode/react_on_rails/issues/5124).
+  [PR 5133](https://github.com/shakacode/react_on_rails/pull/5133) by [justin808](https://github.com/justin808).
 
 #### Security
 
@@ -120,6 +389,35 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   existing app has React 19.3.0, the generator now warns and gives one command that upgrades `react`, `react-dom`, and
   `react-server-dom-webpack` together, so a retained lockfile cannot keep the vulnerable copy.
   [PR 5252](https://github.com/shakacode/react_on_rails/pull/5252) by [justin808](https://github.com/justin808).
+
+- **[Pro]** **Doctor's `react-server-dom-webpack` check no longer skips pnpm tarball, git, or `file:` copies**:
+  `pnpm-lock.yaml` copies installed from a tarball URL, a git repository, or a local file, and pnpm 5 and 6 copies
+  from a non-default registry, are now read too. Doctor warns that it cannot tell whether a non-registry copy includes the
+  fixes, instead of reporting the lockfile as not affected.
+  [PR 5275](https://github.com/shakacode/react_on_rails/pull/5275) by [justin808](https://github.com/justin808).
+
+- **[Pro]** **The Node Renderer requires `fastify` 5.12.6 or later**: The `react-on-rails-pro-node-renderer` package
+  now depends on `fastify` `^5.12.6` instead of `^5.8.5`, so an app upgrading with an existing lockfile cannot keep a
+  `fastify` release affected by the 5.12.x security fixes, including authentication bypass through malformed URLs
+  ([GHSA-p68q-wchp-6fh7](https://github.com/advisories/GHSA-p68q-wchp-6fh7)), request-validation bypasses
+  ([GHSA-hwr6-493r-vm6h](https://github.com/advisories/GHSA-hwr6-493r-vm6h)), and a header-validation bypass fixed
+  in 5.12.6 ([GHSA-389g-gv7q-r4x8](https://github.com/advisories/GHSA-389g-gv7q-r4x8)). Fresh 17.2.0 installs
+  already pick up a fixed `fastify`. If your app pins a `fastify` 5 release below 5.12.6 through pnpm `overrides`,
+  npm `overrides`, or Yarn `resolutions`, raise or remove that pin. Node 18.19 apps that use the documented Fastify 4
+  override keep it, but no Fastify 4 release fixes the authentication and request-validation bypasses, so
+  move to Node 20 or later to get the fixed Fastify 5.
+  [PR 5274](https://github.com/shakacode/react_on_rails/pull/5274) by [justin808](https://github.com/justin808).
+
+- **[Pro]** **Refresh `react-server-dom-webpack` for React's October 14 RSC advisories**: React published
+  [GHSA-xqc2-xf4c-x3h3](https://github.com/react/react/security/advisories/GHSA-xqc2-xf4c-x3h3) (critical, remote
+  code execution) and [GHSA-h3gv-c5rc-p453](https://github.com/react/react/security/advisories/GHSA-h3gv-c5rc-p453)
+  (high, denial of service) against `react-server-dom-webpack` 19.0 through 19.3, in every version below its line's patched release (19.0.9, 19.1.10, 19.2.9, or 19.3.1). React on Rails does not pin that
+  package, so fresh installs already resolve a fixed version, but existing lockfiles keep the old one. **Action
+  required for upgraders:** RSC apps should update `react`, `react-dom`, and `react-server-dom-webpack` together to
+  19.3.1 (or all three to 19.2.9 on the 19.2 line) and commit the refreshed lockfile. If a copy nested under
+  `react-on-rails-rsc` stays behind, pin it with npm `overrides`, pnpm `pnpm.overrides`, or Yarn `resolutions`. Check with
+  `pnpm why react-server-dom-webpack` (or the npm or Yarn equivalent).
+  [PR 5276](https://github.com/shakacode/react_on_rails/pull/5276) by [justin808](https://github.com/justin808).
 
 ### [17.2.0] - 2026-10-13
 
@@ -3587,7 +3885,9 @@ such as:
 
 - Fix several generator-related issues.
 
-[unreleased]: https://github.com/shakacode/react_on_rails/compare/v17.2.0...main
+[unreleased]: https://github.com/shakacode/react_on_rails/compare/v17.3.0...main
+[17.3.0]: https://github.com/shakacode/react_on_rails/compare/v17.2.1...v17.3.0
+[17.2.1]: https://github.com/shakacode/react_on_rails/compare/v17.2.0...v17.2.1
 [17.2.0]: https://github.com/shakacode/react_on_rails/compare/v17.1.0...v17.2.0
 [17.1.0]: https://github.com/shakacode/react_on_rails/compare/v17.0.1...v17.1.0
 [17.0.1]: https://github.com/shakacode/react_on_rails/compare/v17.0.0...v17.0.1

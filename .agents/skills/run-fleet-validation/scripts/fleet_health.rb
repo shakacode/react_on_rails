@@ -32,6 +32,7 @@ module FleetValidation
       create-react-on-rails-app
     ].freeze
     RSC_NPM = "react-on-rails-rsc"
+    LATEST_STABLE_SOURCE = "#{RUBYGEMS}/api/v1/versions/react_on_rails.json".freeze
 
     def initialize(fetcher:)
       @fetcher = fetcher
@@ -41,8 +42,7 @@ module FleetValidation
       gem_version = ProductVersion.normalize(release, "gem")
       npm_version = ProductVersion.normalize(release, "npm")
       gem_artifacts = PRODUCT_GEMS.map do |name|
-        versions = @fetcher.call("#{RUBYGEMS}/api/v1/versions/#{name}.json")
-        unless Array(versions).any? { |entry| entry["number"] == gem_version && entry["yanked"] != true }
+        unless Array(gem_versions(name)).any? { |entry| entry["number"] == gem_version && entry["yanked"] != true }
           raise ManifestError, "#{name} #{gem_version} is not a public non-yanked RubyGems artifact"
         end
 
@@ -64,7 +64,28 @@ module FleetValidation
       gem_artifacts + npm_artifacts + [registry_artifact("npm", RSC_NPM, rsc_version, NPM)]
     end
 
+    # The newest non-yanked, non-prerelease react_on_rails on RubyGems. The
+    # standing-health pin should never be older than this release. It shares
+    # the release list that resolve verifies, so the list is fetched once.
+    def latest_stable_release
+      stable = Array(gem_versions("react_on_rails")).filter_map do |entry|
+        number = entry["number"].to_s
+        next if entry["yanked"] == true || !Gem::Version.correct?(number)
+
+        version = Gem::Version.new(number)
+        version unless version.prerelease?
+      end
+      raise ManifestError, "react_on_rails has no public non-yanked stable RubyGems release" if stable.empty?
+
+      stable.max.to_s
+    end
+
     private
+
+    def gem_versions(name)
+      @gem_versions ||= {}
+      @gem_versions[name] ||= @fetcher.call("#{RUBYGEMS}/api/v1/versions/#{name}.json")
+    end
 
     def registry_artifact(ecosystem, name, version, source)
       {
@@ -196,6 +217,9 @@ module FleetValidation
     DEPENDABOT_PATHS = %w[.github/dependabot.yml .github/dependabot.yaml].freeze
     REPOSITORY_WORKFLOW_PATH = %r{\A\.github/workflows/[^/]+\.ya?ml\z}
     MAX_PAGES = 20
+    # Distinct head SHAs looked up per review-app workflow before selection stops as incomplete.
+    MAX_PULL_REQUEST_LOOKUPS = 20
+    COMMIT_PULLS_PAGE_SIZE = 100
 
     def initialize(client:, max_default_age_days:)
       @client = client
@@ -450,11 +474,21 @@ module FleetValidation
         "workflow_runs"
       )
       run = nil
+      pull_request_evidence = nil
+      incomplete = false
       rejections = []
+      lookups = {}
       runs.each_with_index do |candidate, index|
-        identity_error = review_run_identity_error(candidate, default_branch:, observed_at:)
+        identity_error = review_run_identity_error(candidate, observed_at:)
+        unless identity_error
+          pull_request_evidence, identity_error, incomplete = review_run_pull_request(
+            repo, candidate, default_branch:, lookups:
+          )
+        end
         if identity_error
           rejections << "run[#{index}]: #{identity_error}"
+          break if incomplete
+
           next
         end
 
@@ -462,7 +496,10 @@ module FleetValidation
         break
       end
       unless run
-        evidence = if rejections.empty?
+        evidence = if incomplete
+                     "#{workflow_evidence}; review-app run selection is incomplete; " \
+                       "rejected candidates: #{rejections.join(', ')}"
+                   elsif rejections.empty?
                      "#{workflow_evidence}; no public workflow run targeting #{default_branch}"
                    else
                      "#{workflow_evidence}; no identity-valid public workflow run targeting #{default_branch}; " \
@@ -476,6 +513,7 @@ module FleetValidation
         run["html_url"],
         ("event=#{run['event']}" if run["event"]),
         ("actor=#{run.dig('actor', 'login')}" if run.dig("actor", "login")),
+        pull_request_evidence,
         ("head_branch=#{run['head_branch']}" if run["head_branch"]),
         ("head_sha=#{run['head_sha']}" if run["head_sha"]),
         ("run_started_at=#{run['run_started_at']}" if run["run_started_at"]),
@@ -489,7 +527,9 @@ module FleetValidation
       evidence_status("unknown", "#{workflow_evidence}; workflow run unavailable: #{e.class}")
     end
 
-    def review_run_identity_error(run, default_branch:, observed_at:)
+    # Checks that need no request. Binding a run to its pull request comes after these pass,
+    # so bot, non-PR, malformed, and stale runs never cost a commit lookup.
+    def review_run_identity_error(run, observed_at:)
       actor = run["actor"]
       unless actor.is_a?(Hash) && present_string?(actor["login"]) && present_string?(actor["type"])
         return "run actor identity is unavailable"
@@ -497,18 +537,8 @@ module FleetValidation
       return "run actor is a bot" if actor["type"] == "Bot" || actor["login"].end_with?("[bot]")
 
       return "event is not pull_request" unless run["event"] == "pull_request"
-
-      pull_request = Array(run["pull_requests"]).find do |candidate|
-        candidate.dig("base", "ref") == default_branch
-      end
-      return "run is not bound to a pull request targeting #{default_branch}" unless pull_request
-      unless present_string?(run["head_branch"]) && run["head_branch"] == pull_request.dig("head", "ref")
-        return "head branch does not match the pull request"
-      end
-      unless run["head_sha"].to_s.match?(/\A[0-9a-f]{40}\z/) &&
-             run["head_sha"] == pull_request.dig("head", "sha")
-        return "head SHA does not match the pull request"
-      end
+      return "run head branch is unavailable" unless present_string?(run["head_branch"])
+      return "run head SHA is invalid" unless run["head_sha"].to_s.match?(/\A[0-9a-f]{40}\z/)
 
       started_at = Time.iso8601(run["run_started_at"].to_s)
       age_seconds = Time.iso8601(observed_at) - started_at
@@ -520,6 +550,201 @@ module FleetValidation
       nil
     rescue ArgumentError
       "run start or observation time is invalid"
+    end
+
+    # Returns [evidence, rejection, incomplete]. GitHub empties a run's pull_requests once its
+    # pull request closes, so a run without a listed default-branch pull request is bound through
+    # the public commit-to-pull-request lookup. That binding needs a same-repository pull request
+    # into the default branch that is open or merged and whose head branch and SHA equal the run's.
+    # A malformed listed entry, an ambiguous binding, or a failed, exhausted, truncated, or
+    # malformed lookup marks selection incomplete so an older run cannot stand in.
+    def review_run_pull_request(repo, run, default_branch:, lookups:)
+      # A pull_requests value that is not a list cannot show which pull requests the run names.
+      if run.key?("pull_requests") && !run["pull_requests"].is_a?(Array)
+        return [nil, "run pull_requests is not a list", true]
+      end
+
+      listed = run.fetch("pull_requests", [])
+      # An entry that cannot show its base branch can neither bind nor rule out this run.
+      return [nil, "run lists a malformed pull request entry", true] unless listed.all? { |entry| base_ref(entry) }
+
+      embedded = listed.find { |candidate| base_ref(candidate) == default_branch }
+      return embedded_pull_request_binding(repo, run, embedded) if embedded
+
+      head_repository = repository_name(run, "head_repository")
+      return [nil, "run head repository is unavailable", true] if head_repository == :malformed
+      return [nil, "run head repository is not #{repo}", false] unless same_repository?(head_repository, repo)
+
+      evidence, rejection, incomplete = commit_lookup_binding(repo, run, default_branch, lookups)
+      return [evidence, rejection, incomplete] if listed.empty? || incomplete
+      return [nil, "run is not bound to a pull request targeting #{default_branch}", false] unless evidence
+
+      # The run lists only pull requests into other branches, yet its commit also matches a
+      # default-branch pull request. It cannot show which one triggered it, so it decides nothing.
+      [nil, "run lists only pull requests into other branches but its commit matches #{evidence}", true]
+    end
+
+    def embedded_pull_request_binding(repo, run, embedded)
+      head = embedded["head"]
+      unless head.is_a?(Hash) && present_string?(head["ref"]) && head["sha"].to_s.match?(/\A[0-9a-f]{40}\z/)
+        return [nil, "run lists a malformed pull request entry", true]
+      end
+
+      # GitHub omits fork pull requests from this list, but a run that names another repository is
+      # still rejected as a fork.
+      if run.key?("head_repository")
+        head_repository = repository_name(run, "head_repository")
+        return [nil, "run head repository is unavailable", true] if head_repository == :malformed
+        return [nil, "run head repository is not #{repo}", false] unless same_repository?(head_repository, repo)
+      end
+
+      error = pull_request_head_error(run, embedded, "the pull request")
+      return [nil, error, false] if error
+
+      [("pull_request=##{embedded['number']}" if embedded["number"]), nil, false]
+    end
+
+    def commit_lookup_binding(repo, run, default_branch, lookups)
+      result = commit_pull_requests(repo, run.fetch("head_sha"), lookups)
+      return [nil, result.fetch("error"), true] if result.key?("error")
+
+      pulls = result.fetch("pulls")
+      verdicts = pulls.map { |pull| commit_pull_request_verdict(repo, run, default_branch, pull) }
+      match = verdicts.find { |verdict| verdict.first == :match }
+      return ["pull_request=##{match[1]} (#{match[2]}; bound by commit lookup)", nil, false] if match
+
+      malformed = verdicts.find { |verdict| verdict.first == :malformed }
+      return [nil, "pull request lookup returned a malformed entry: #{malformed[1]}", true] if malformed
+      # The lookup reads one page, so a full page without a match may hide the matching pull request.
+      if pulls.length >= COMMIT_PULLS_PAGE_SIZE
+        return [nil, "pull request lookup filled one page of #{COMMIT_PULLS_PAGE_SIZE} without a match", true]
+      end
+
+      mismatch = verdicts.find { |verdict| verdict.first == :mismatch }
+      return [nil, mismatch[1], false] if mismatch
+
+      [nil, "commit lookup found no pull request into #{default_branch}", false]
+    end
+
+    def commit_pull_requests(repo, sha, lookups)
+      return lookups.fetch(sha) if lookups.key?(sha)
+      if lookups.length >= MAX_PULL_REQUEST_LOOKUPS
+        return { "error" => "pull request lookup limit of #{MAX_PULL_REQUEST_LOOKUPS} reached" }
+      end
+
+      pulls = @client.get("/repos/#{repo}/commits/#{sha}/pulls?per_page=#{COMMIT_PULLS_PAGE_SIZE}")
+      lookups[sha] = if pulls.is_a?(Array)
+                       { "pulls" => pulls }
+                     else
+                       { "error" => "pull request lookup returned #{pulls.class}" }
+                     end
+    rescue StandardError => e
+      status = " (HTTP #{e.status})" if e.respond_to?(:status)
+      lookups[sha] = { "error" => "pull request lookup failed: #{e.class}#{status}" }
+    end
+
+    # Returns [:match, number, state], [:mismatch, reason], [:other_base], or [:malformed, fields].
+    # Any present, well-typed field that differs from the run rules the entry out as a mismatch.
+    # Only when nothing rules it out does a missing or mistyped field make it malformed, because
+    # that entry might still be the run's pull request.
+    def commit_pull_request_verdict(repo, run, default_branch, pull)
+      return [:malformed, "entry"] unless pull.is_a?(Hash)
+
+      ref = base_ref(pull)
+      return [:other_base] if ref && ref != default_branch
+
+      base = pull["base"].is_a?(Hash) ? pull["base"] : {}
+      head = pull["head"].is_a?(Hash) ? pull["head"] : {}
+      number = pull["number"]
+      label = "commit-lookup pull request ##{number.is_a?(Integer) ? number : 'unknown'}"
+      mismatches = []
+      malformed = []
+      malformed << "base.ref" unless ref
+      malformed << "number" unless number.is_a?(Integer)
+
+      base_repository = repository_name(base, "repo")
+      if !present_string?(base_repository)
+        malformed << "base.repo"
+      elsif !same_repository?(base_repository, repo)
+        mismatches << "#{label} base is not in #{repo}"
+      end
+
+      head_repository = repository_name(head, "repo")
+      if head_repository == :malformed
+        malformed << "head.repo"
+      elsif !same_repository?(head_repository, repo)
+        mismatches << "#{label} head is not in #{repo}"
+      end
+
+      state = pull_request_state(pull)
+      if state.nil?
+        malformed << "state or merged_at"
+      elsif state == "closed"
+        mismatches << "#{label} was closed without merging"
+      end
+
+      head_ref = head["ref"]
+      if !present_string?(head_ref)
+        malformed << "head.ref"
+      elsif run["head_branch"] != head_ref
+        mismatches << "head branch does not match #{label}"
+      end
+
+      head_sha = head["sha"]
+      if !(head_sha.is_a?(String) && head_sha.match?(/\A[0-9a-f]{40}\z/))
+        malformed << "head.sha"
+      elsif run["head_sha"] != head_sha
+        mismatches << "head SHA does not match #{label}"
+      end
+
+      return [:mismatch, mismatches.first] if mismatches.any?
+      return [:malformed, malformed.join(", ")] if malformed.any?
+
+      [:match, number, state]
+    end
+
+    # The base branch name of a pull request entry, or nil when the entry cannot show one.
+    def base_ref(pull)
+      base = pull["base"] if pull.is_a?(Hash)
+      ref = base["ref"] if base.is_a?(Hash)
+      ref if present_string?(ref)
+    end
+
+    # "open", "merged", or "closed" (closed without merging); nil when the fields cannot say which.
+    def pull_request_state(pull)
+      return nil unless %w[open closed].include?(pull["state"]) && pull.key?("merged_at")
+
+      merged_at = pull["merged_at"]
+      return pull["state"] if merged_at.nil?
+      return nil unless merged_at.is_a?(String)
+
+      Time.iso8601(merged_at)
+      "merged"
+    rescue ArgumentError
+      nil
+    end
+
+    # The full_name under container[key], nil when the key holds null (a deleted fork), or
+    # :malformed when the key is missing or holds anything else.
+    def repository_name(container, key)
+      return :malformed unless container.key?(key)
+
+      repository = container[key]
+      return nil if repository.nil?
+      return :malformed unless repository.is_a?(Hash) && present_string?(repository["full_name"])
+
+      repository["full_name"]
+    end
+
+    def pull_request_head_error(run, pull_request, label)
+      return "head branch does not match #{label}" unless run["head_branch"] == pull_request.dig("head", "ref")
+      return "head SHA does not match #{label}" unless run["head_sha"] == pull_request.dig("head", "sha")
+
+      nil
+    end
+
+    def same_repository?(name, repo)
+      present_string?(name) && name.casecmp?(repo)
     end
 
     def dependabot_status(repo, head, packages)
@@ -578,6 +803,8 @@ module FleetValidation
   end
 
   class FleetHealth
+    # Version 2 added the required top-level pin section.
+    EVIDENCE_SCHEMA_VERSION = 2
     PRODUCT_PACKAGES = {
       "gem" => %w[react_on_rails react_on_rails_pro],
       "npm" => %w[
@@ -613,8 +840,11 @@ module FleetValidation
       @targets = build_targets
     end
 
-    def evaluate(observations:, registry_artifacts:)
+    # latest_stable_release comes from the live RubyGems release list. Offline
+    # evidence has no such list, so the pin is reported as not_checked.
+    def evaluate(observations:, registry_artifacts:, latest_stable_release: nil)
       registry = evaluate_registry(registry_artifacts)
+      pin = pin_currency(latest_stable_release)
       evaluated_targets = targets.map do |target|
         evaluate_target(target, observations.fetch(target.fetch("id"), {}))
       end
@@ -623,10 +853,11 @@ module FleetValidation
       end
       aggregate_findings = []
       aggregate_findings << "registry" unless registry.fetch("status") == "passed"
+      aggregate_findings << "stale_pin" if pin.fetch("status") == "stale"
       aggregate_findings << "active_targets" unless blocking_targets.empty?
 
       {
-        "schema_version" => 1,
+        "schema_version" => EVIDENCE_SCHEMA_VERSION,
         "pack" => {
           "pack_id" => @pack_id,
           "release" => @release,
@@ -635,6 +866,7 @@ module FleetValidation
           "generated_at" => @generated_at
         },
         "registry" => registry,
+        "pin" => pin,
         "targets" => evaluated_targets,
         "aggregate" => {
           "status" => aggregate_findings.empty? ? "passed" : "blocked",
@@ -644,15 +876,36 @@ module FleetValidation
       }
     end
 
+    # Compares the release under check with the newest stable react_on_rails.
+    # rsc_version is versioned independently, so it is only named in the
+    # message for review alongside stable_release, never compared.
+    def pin_currency(latest_stable_release)
+      release = normalized_release("gem")
+      status = if latest_stable_release.nil?
+                 "not_checked"
+               elsif parse_version(release, "release") < parse_version(latest_stable_release, "latest stable release")
+                 "stale"
+               else
+                 "current"
+               end
+      {
+        "status" => status,
+        "release" => release,
+        "latest_stable_release" => latest_stable_release,
+        "source" => latest_stable_release && PublicRegistryResolver::LATEST_STABLE_SOURCE,
+        "message" => status == "stale" ? stale_pin_message(release, latest_stable_release) : nil
+      }
+    end
+
     def schema
       {
         "$schema" => "https://json-schema.org/draft/2020-12/schema",
         "title" => "React on Rails public demo fleet standing-health evidence",
         "type" => "object",
         "additionalProperties" => false,
-        "required" => %w[schema_version pack registry targets aggregate],
+        "required" => %w[schema_version pack registry pin targets aggregate],
         "properties" => {
-          "schema_version" => { "const" => 1 },
+          "schema_version" => { "const" => EVIDENCE_SCHEMA_VERSION },
           "pack" => object_schema(
             %w[pack_id release rsc_version policy_commit generated_at],
             {
@@ -673,6 +926,16 @@ module FleetValidation
                 "items" => registry_artifact_schema
               },
               "findings" => string_array
+            }
+          ),
+          "pin" => object_schema(
+            %w[status release latest_stable_release source message],
+            {
+              "status" => { "enum" => %w[current stale not_checked] },
+              "release" => nonempty_string,
+              "latest_stable_release" => nullable_string,
+              "source" => nullable_string,
+              "message" => nullable_string
             }
           ),
           "targets" => { "type" => "array", "items" => target_schema },
@@ -914,6 +1177,18 @@ module FleetValidation
       ProductVersion.normalize(@release, ecosystem)
     end
 
+    def parse_version(value, label)
+      raise ManifestError, "#{label} #{value.inspect} is not a valid version" unless Gem::Version.correct?(value)
+
+      Gem::Version.new(value)
+    end
+
+    def stale_pin_message(release, latest_stable_release)
+      "Checked release #{release} is older than the newest stable react_on_rails #{latest_stable_release} " \
+        "on RubyGems. Update standing_health.stable_release in internal/contributor-info/demo-fleet.yml " \
+        "and review standing_health.rsc_version with it."
+    end
+
     def normalize_evidence_status(value)
       value = {} unless value.is_a?(Hash)
       status = value["status"]
@@ -977,11 +1252,22 @@ module FleetValidation
         Release: `#{escape(evidence.dig('pack', 'release'))}`
         RSC: `#{escape(evidence.dig('pack', 'rsc_version'))}`
         Aggregate: **#{escape(evidence.dig('aggregate', 'status').upcase)}**
+        #{render_pin_summary(evidence.fetch('pin'))}
 
         | Target | Disposition | GitHub archived | Status | Findings |
         | --- | --- | --- | --- | --- |
         #{rows.join("\n")}
       MARKDOWN
+    end
+
+    def render_pin_summary(pin)
+      status = pin.fetch("status")
+      return "Pin check: not checked (offline evidence has no RubyGems release list)" if status == "not_checked"
+
+      latest = "newest stable react_on_rails on RubyGems is `#{escape(pin.fetch('latest_stable_release'))}`"
+      return "Pin check: **CURRENT** (#{latest})" if status == "current"
+
+      "Pin check: **STALE** (#{latest}). #{escape(pin.fetch('message'))}"
     end
 
     def target_schema

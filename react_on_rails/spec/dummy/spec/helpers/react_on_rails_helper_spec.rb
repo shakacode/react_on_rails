@@ -609,6 +609,64 @@ describe ReactOnRailsHelper do
       end
     end
 
+    context "when server rendering returns httpResponse" do
+      def stub_server_render(http_response)
+        allow(ReactOnRails::ServerRenderingPool).to receive(:server_render_js_with_console_logging).and_return(
+          "html" => "<div>SSR App</div>",
+          "consoleReplayScript" => "",
+          "httpResponse" => http_response
+        )
+        allow(ReactOnRails::ServerRenderingJsCode).to receive(:js_code_renderer)
+          .and_return(ReactOnRails::ServerRenderingJsCode)
+      end
+
+      it "sets the response status and still returns the rendered HTML" do
+        stub_server_render({ "status" => 404 })
+
+        result = react_component("App", props:, prerender: true)
+
+        expect(controller.response.status).to eq(404)
+        expect(result).to include('<div id="App-react-component"><div>SSR App</div></div>')
+      end
+
+      it "sets the status and the Location header for a redirect" do
+        stub_server_render({ "status" => 307, "location" => "/login" })
+
+        react_component("App", props:, prerender: true)
+
+        expect(controller.response.status).to eq(307)
+        expect(controller.response.location).to eq("/login")
+      end
+
+      it "keeps the status that the controller already chose" do
+        controller.response.status = 403
+        stub_server_render({ "status" => 404 })
+
+        react_component("App", props:, prerender: true)
+
+        expect(controller.response.status).to eq(403)
+      end
+
+      it "does nothing when apply_http_response is false" do
+        stub_server_render({ "status" => 404 })
+
+        result = react_component("App", props:, prerender: true, apply_http_response: false)
+
+        expect(controller.response.status).to eq(200)
+        expect(result).not_to include("apply_http_response")
+      end
+
+      it "does not raise when the helper runs without a controller" do
+        plain_helper = PlainReactOnRailsHelper.new
+        render_options = ReactOnRails::ReactComponent::RenderOptions.new(react_component_name: "App", options: {})
+
+        expect do
+          plain_helper.send(:apply_server_render_http_response, render_options,
+                            { "httpResponse" => { "status" => 404 } })
+        end.not_to raise_error
+      end
+    end
+
     describe "API with component name only (no props or other options)" do
       subject(:react_app) { react_component("App") }
 
@@ -931,6 +989,102 @@ describe ReactOnRailsHelper do
     end
   end
 
+  describe "#server_render_js console history" do
+    let(:runtime_available) do
+      ExecJS.runtime&.available?
+    rescue ExecJS::RuntimeUnavailable
+      false
+    end
+
+    # Generated calls run inside one ExecJS call so they share one JS context, like a pooled mini_racer
+    # context. ExecJS's Node runtime starts a fresh process for every call.
+    let(:shared_js_context) do
+      ExecJS.compile(<<~JS)
+        #{ReactOnRails::ServerRenderingPool::RubyEmbeddedJavaScript.console_polyfill}
+        var ReactOnRails = {
+          handleError: function() { return ''; },
+          getConsoleReplayScript: function() {
+            return console.history.map(function(entry) { return entry.arguments.join(' '); }).join('\\n');
+          },
+          prepareRenderResult: function(html, consoleReplayScript, hasErrors) {
+            return JSON.stringify({ html: html, consoleReplayScript: consoleReplayScript, hasErrors: hasErrors });
+          }
+        };
+        function runInOneContext(generatedCodes) {
+          return generatedCodes.map(function(generatedCode) {
+            try {
+              return JSON.parse(eval(generatedCode));
+            } catch (e) {
+              return { thrown: String(e) };
+            }
+          });
+        }
+      JS
+    end
+
+    let(:console_history_length) { "JSON.stringify(console.history.length)" }
+
+    before do
+      skip "ExecJS runtime not available" unless runtime_available
+    end
+
+    def generated_server_render_js_code
+      generated_codes = []
+      allow(ReactOnRails::ServerRenderingPool)
+        .to receive(:server_render_js_with_console_logging) do |js_code, _opts|
+          generated_codes << js_code
+          { "html" => "", "consoleReplayScript" => "", "hasErrors" => false }
+        end
+      yield
+      generated_codes
+    end
+
+    it "clears the console history after a call, so a later call does not replay it" do
+      first_code, second_code = generated_server_render_js_code do
+        server_render_js('(function() { console.log("first call"); return "a"; })()')
+        server_render_js('"b"')
+      end
+
+      first_result, length_after_first, second_result =
+        shared_js_context.call("runInOneContext", [first_code, console_history_length, second_code])
+
+      expect(first_result["consoleReplayScript"]).to eq("[SERVER] first call")
+      expect(length_after_first).to eq(0)
+      expect(second_result["consoleReplayScript"]).to eq("")
+    end
+
+    it "clears console output when the expression throws, with or without throw_js_errors" do
+      handled_code, rethrown_code = generated_server_render_js_code do
+        server_render_js('(function() { console.log("handled throw"); throw new Error("boom"); })()')
+        server_render_js('(function() { console.log("rethrown"); throw new Error("boom"); })()',
+                         throw_js_errors: true)
+      end
+
+      handled_result, length_after_handled, rethrown_result, length_after_rethrown =
+        shared_js_context.call("runInOneContext",
+                               [handled_code, console_history_length, rethrown_code, console_history_length])
+
+      expect(handled_result).to include("hasErrors" => true, "consoleReplayScript" => "[SERVER] handled throw")
+      expect(length_after_handled).to eq(0)
+      expect(rethrown_result["thrown"]).to include("boom")
+      expect(length_after_rethrown).to eq(0)
+    end
+
+    it "does not replay console output logged after an earlier call returned" do
+      first_code, second_code = generated_server_render_js_code do
+        server_render_js('"a"')
+        server_render_js('"b"')
+      end
+      # Stands in for a promise callback of the first call that the runtime runs after that call returned.
+      late_log = '(function() { console.log("late"); return "null"; })()'
+
+      _first_result, _late_log_result, second_result =
+        shared_js_context.call("runInOneContext", [first_code, late_log, second_code])
+
+      expect(second_result["consoleReplayScript"]).to eq("")
+    end
+  end
+
   describe "#server_render_js error serialization" do
     let(:runtime_available) do
       ExecJS.runtime&.available?
@@ -982,6 +1136,8 @@ describe ReactOnRailsHelper do
       throw_cases = [
         { expression: "(function() { throw null; })()", message: "null", stack: nil },
         { expression: "(function() { throw { code: 42 }; })()", message: "[object Object]", stack: nil },
+        # An object without a prototype has no toString, so String() throws on it.
+        { expression: "(function() { throw Object.create(null); })()", message: "[object Object]", stack: nil },
         { expression: "(function() { throw new Error(\"boom\"); })()", message: "boom", stack: :present }
       ]
 
@@ -1214,6 +1370,26 @@ describe ReactOnRailsHelper do
 
     it { is_expected.to be_an_instance_of ActiveSupport::SafeBuffer }
     it { is_expected.to eq hello_world }
+
+    it "renders the real error HTML when the expression throws a non-Error value" do
+      {
+        "null" => "null",
+        "undefined" => "undefined",
+        "'plain string failure'" => "plain string failure",
+        "{ message: 'object failure' }" => "object failure"
+      }.each do |thrown_value, expected_message|
+        result = server_render_js("(function() { throw #{thrown_value}; })()")
+
+        expect(result).to match(/<pre>Exception in rendering!\s+Message: #{Regexp.escape(expected_message)}\s/),
+                          "expected error HTML for `throw #{thrown_value}`, got: #{result}"
+      end
+    end
+
+    it "renders the real error HTML when the expression throws an object without a prototype" do
+      result = server_render_js("(function() { throw Object.create(null); })()")
+
+      expect(result).to include("<pre>Exception in rendering!")
+    end
   end
 
   describe "#rails_context" do
@@ -1557,6 +1733,43 @@ describe ReactOnRailsHelper do
 
       it "returns nil" do
         expect(helper.send(:csp_nonce)).to be_nil
+      end
+    end
+
+    context "when React on Rails Pro renders a component for its cache" do
+      before do
+        def helper.respond_to?(method_name, *args)
+          return true if method_name == :content_security_policy_nonce
+
+          super
+        end
+
+        def helper.content_security_policy_nonce(_directive = nil)
+          "request-nonce"
+        end
+      end
+
+      around do |example|
+        key = ReactOnRails::Helper::CSP_NONCE_OVERRIDE_FIBER_KEY
+        previous = Fiber[key]
+        example.run
+      ensure
+        Fiber[key] = previous
+      end
+
+      it "returns the fiber-scoped placeholder while keeping the request nonce available" do
+        # The dummy app's rendering extension needs a controller this plain helper lacks.
+        allow(ReactOnRails.configuration).to receive(:rendering_extension).and_return(nil)
+        Fiber[ReactOnRails::Helper::CSP_NONCE_OVERRIDE_FIBER_KEY] = "placeholder"
+
+        expect(helper.send(:csp_nonce)).to eq("placeholder")
+        expect(helper.send(:request_csp_nonce)).to eq("request-nonce")
+        expect(helper.send(:rails_context, server_side: true)[:cspNonce]).to eq("placeholder")
+
+        Fiber[ReactOnRails::Helper::CSP_NONCE_OVERRIDE_FIBER_KEY] = nil
+
+        # The memoized context does not keep the placeholder for later renders.
+        expect(helper.send(:rails_context, server_side: true)[:cspNonce]).to eq("request-nonce")
       end
     end
 

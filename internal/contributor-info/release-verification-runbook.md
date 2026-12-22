@@ -221,8 +221,14 @@ also dependencies, not substitutes: they shorten individual gates but do not own
 identities, combined audit, merge authority, or promotion closeout.
 
 After stable publication, update `standing_health.stable_release` and `standing_health.rsc_version`
-in `demo-fleet.yml` and commit that manifest change. Generate evidence only from a clean working
-tree so the policy commit names the exact checked-in manifest:
+in `demo-fleet.yml` and commit that manifest change. The live check reads the newest non-yanked,
+non-prerelease `react_on_rails` on RubyGems. When the checked release is older, it reports a
+`stale_pin` aggregate finding and a `Pin check: **STALE**` line in `fleet-health.md`. In GitHub
+Actions it also adds a run-page error annotation. So a skipped update shows on the next weekly run
+instead of hiding behind per-demo `currency` blocks. `rsc_version` is versioned independently and is
+never compared automatically; review it whenever you bump `stable_release`. Offline evidence reports
+the pin as `not_checked`. Generate evidence only from a clean working tree so the policy commit names
+the exact checked-in manifest:
 
 ```bash
 test -z "$(git status --porcelain)" || {
@@ -244,8 +250,11 @@ relationships; mixed direct versions block and missing root identity fails close
 prereleases use ecosystem-normalized hyphen notation. Default CI stays bound to the public default
 head. Smoke passes only after the workflow containing the shared smoke contract succeeds for that
 exact head, with nonblank required commands and every required stage successful. PR-only
-review-app capability uses the exact `standing_health.review_app_workflow` public path and a recent
-`pull_request` run whose base branch, head branch, and head SHA agree with its PR metadata. Staging,
+review-app capability uses the exact `standing_health.review_app_workflow` public path and the newest
+recent human `pull_request` run whose base branch, head branch, and head SHA agree with its PR
+metadata. A run whose PR link GitHub dropped after the PR closed is matched through the public
+commit-to-PR lookup, so a merged PR's final-head run counts; a failed, capped, truncated, or
+malformed lookup, or an ambiguous PR binding, leaves it unknown. Staging,
 cleanup, delete, help, and promotion workflows never substitute for that path. GitHub archival of
 an active target blocks as manifest drift. Dependabot requires one enabled weekly root entry per
 required ecosystem; separate disabled, non-root, or differently scheduled entries cannot combine

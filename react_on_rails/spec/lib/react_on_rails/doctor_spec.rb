@@ -4278,6 +4278,73 @@ RSpec.describe ReactOnRails::Doctor do
       expect(warning_messages).not_to include(a_string_including("Development server Procfile.dev"))
     end
 
+    describe "static Procfile watcher detection" do
+      def static_procfile_available_with(content)
+        write_project_file("Procfile.dev-static-assets", content)
+        doctor.send(:static_procfile_available?)
+      end
+
+      [
+        "js: bin/shakapacker --watch\n",
+        "js: bin/shakapacker -w\n",
+        "js: ./bin/shakapacker -w\n",
+        "js: bin/shakapacker-watch --watch\n",
+        "js: bin/shakapacker-watch -w\n",
+        "js: bin/shakapacker --progress --watch\n",
+        "js: RAILS_ENV=development bin/shakapacker -w --progress\n",
+        "js: sh -c 'bundle exec rake react_on_rails:locale && bin/shakapacker -w'\n",
+        "js: sh -c 'echo \"# Starting watcher\"; exec bin/shakapacker --watch'\n",
+        "js: echo \"# Starting watcher\"; bin/shakapacker -w\n",
+        "js: ASSET_URL=https://cdn.example/app#v1 bin/shakapacker --watch\n",
+        "js: echo it\\'s up; bin/shakapacker -w\n"
+      ].each do |content|
+        it "accepts #{content.strip.inspect}" do
+          expect(static_procfile_available_with(content)).to be(true)
+        end
+      end
+
+      [
+        "web: bin/rails server\n",
+        "js: bin/shakapacker\n",
+        "js: bin/shakapacker-watch\n",
+        "js: bin/shakapacker --watch-options-stdin\n",
+        "js: bin/shakapacker-dev-server --watch\n",
+        "js: bin/shakapacker && echo -w\n",
+        "# js: bin/shakapacker -w\nweb: bin/rails server\n",
+        "# js: bin/shakapacker --watch\nweb: bin/rails server\n",
+        "js: bin/shakapacker # add -w to rebuild on save\n",
+        "web: bin/rails server # bin/shakapacker -w\n",
+        "js: echo \"built\" # bin/shakapacker --watch\n",
+        "web: bin/rails server;# bin/shakapacker -w\n"
+      ].each do |content|
+        it "rejects #{content.strip.inspect}" do
+          expect(static_procfile_available_with(content)).to be(false)
+        end
+      end
+
+      it "applies the same comment rule to the other Procfile checks" do
+        expect(doctor.send(:procfile_serves_rails_pages?, "web: APP_URL=http://x/a#b bin/rails server\n")).to be(true)
+        expect(doctor.send(:procfile_serves_rails_pages?, "web: echo \"# up\"; bin/rails server\n")).to be(true)
+        expect(doctor.send(:procfile_serves_rails_pages?, "web: echo up # bin/rails server\n")).to be(false)
+      end
+
+      it "returns false when Procfile.dev-static-assets does not exist" do
+        expect(doctor.send(:static_procfile_available?)).to be(false)
+      end
+
+      it "reports the high-risk warning, not the missing-Procfile error, for a -w watcher" do
+        write_project_file("Procfile.dev", "dev-server: bin/shakapacker-dev-server\n")
+        write_project_file("Procfile.dev-static-assets", "js: bin/shakapacker -w\n")
+
+        doctor.send(:add_shared_output_path_procfile_guidance)
+
+        error_messages = checker.messages.select { |msg| msg[:type] == :error }.map { |msg| msg[:content] }
+        warning_messages = checker.messages.select { |msg| msg[:type] == :warning }.map { |msg| msg[:content] }
+        expect(error_messages).not_to include(a_string_including("Procfile.dev-static-assets is missing"))
+        expect(warning_messages).to include(a_string_including("Shared output path is high-risk"))
+      end
+    end
+
     context "with fix enabled" do
       let(:fix_mode) { true }
 
@@ -5033,6 +5100,77 @@ RSpec.describe ReactOnRails::Doctor do
 
         info_messages = checker.messages.select { |msg| msg[:type] == :info }.map { |msg| msg[:content] }
         expect(info_messages).to include(a_string_including("ExecJS Runtime:"))
+      end
+    end
+
+    # Issue #5288: Bun fails to evaluate some server bundles.
+    context "when ExecJS selected Bun" do
+      let(:bun_runtime) { Struct.new(:name).new("Bun.sh") }
+      let(:node_runtime) { Struct.new(:name).new("Node.js (V8)") }
+      let(:info_messages) { checker.messages.select { |m| m[:type] == :info }.map { |m| m[:content] } }
+      let(:warning_messages) { checker.messages.select { |m| m[:type] == :warning }.map { |m| m[:content] } }
+
+      around do |example|
+        original = ENV.fetch("EXECJS_RUNTIME", nil)
+        ENV.delete("EXECJS_RUNTIME")
+        example.run
+      ensure
+        original.nil? ? ENV.delete("EXECJS_RUNTIME") : ENV["EXECJS_RUNTIME"] = original
+      end
+
+      before do
+        allow(ReactOnRails::Utils).to receive(:react_on_rails_pro?).and_return(false)
+        stub_const("ExecJS", Struct.new(:runtime).new(bun_runtime))
+      end
+
+      it "reports Node.js as the server rendering runtime when React on Rails switches to it" do
+        allow(ReactOnRails::ExecJSRuntime).to receive(:for_server_rendering).and_return(node_runtime)
+
+        doctor.send(:check_server_rendering_engine)
+
+        expect(info_messages).to include(a_string_including("ExecJS Runtime: Node.js (V8)"))
+        expect(info_messages).to include(a_string_including("ExecJS autodetected Bun.sh"))
+        expect(warning_messages).to be_empty
+      end
+
+      it "warns and suggests installing Node.js when Bun stays selected" do
+        allow(ReactOnRails::ExecJSRuntime).to receive(:for_server_rendering).and_return(bun_runtime)
+
+        doctor.send(:check_server_rendering_engine)
+
+        expect(warning_messages).to include(a_string_including("Server rendering uses Bun.sh"))
+        expect(info_messages).to include(a_string_including("Put node on the PATH"))
+      end
+
+      it "reports Node.js as the Pro NodeRenderer fallback runtime when React on Rails switches to it" do
+        allow(doctor).to receive(:resolved_pro_server_renderer).and_return("NodeRenderer")
+        allow(ReactOnRails::ExecJSRuntime).to receive(:for_server_rendering).and_return(node_runtime)
+
+        doctor.send(:check_server_rendering_engine)
+
+        expect(info_messages).to include(a_string_including("ExecJS available as fallback: Node.js (V8)"))
+        expect(info_messages).to include(a_string_including("ExecJS autodetected Bun.sh"))
+      end
+
+      it "does not warn about Bun when the Pro NodeRenderer fallback is disabled" do
+        allow(doctor).to receive_messages(resolved_pro_server_renderer: "NodeRenderer",
+                                          pro_execjs_fallback_enabled?: false)
+        allow(ReactOnRails::ExecJSRuntime).to receive(:for_server_rendering).and_return(bun_runtime)
+
+        doctor.send(:check_server_rendering_engine)
+
+        expect(info_messages).to include(a_string_including("ExecJS available as fallback: Bun.sh"))
+        expect(warning_messages).to be_empty
+      end
+
+      it "suggests EXECJS_RUNTIME=Node when EXECJS_RUNTIME explicitly selects Bun" do
+        ENV["EXECJS_RUNTIME"] = "Bun"
+        allow(ReactOnRails::ExecJSRuntime).to receive(:for_server_rendering).and_return(bun_runtime)
+
+        doctor.send(:check_server_rendering_engine)
+
+        expect(warning_messages).to include(a_string_including("Server rendering uses Bun.sh"))
+        expect(info_messages).to include(a_string_including("Set EXECJS_RUNTIME=Node"))
       end
     end
   end
@@ -11591,6 +11729,26 @@ RSpec.describe ReactOnRails::Doctor do
       )
     end
 
+    it "does not report success when a pnpm tarball copy sits beside a patched one" do
+      File.write("pnpm-lock.yaml", <<~YAML)
+        lockfileVersion: '9.0'
+        importers:
+          .: {}
+        snapshots:
+          react-server-dom-webpack@19.3.1(react@19.3.1):
+            dependencies: {}
+          react-server-dom-webpack@https://example.com/rsdw-19.3.0.tgz(react@19.3.0):
+            dependencies: {}
+      YAML
+
+      doctor.send(:check_rsc_flight_advisories)
+
+      expect(messages_of(:success)).to be_empty
+      expect(messages_of(:warning)).to contain_exactly(
+        a_string_including("Could not tell whether react-server-dom-webpack react-server-dom-webpack@https://example.com/rsdw-19.3.0.tgz")
+      )
+    end
+
     it "warns that the check did not run when no lockfile lists react-server-dom-webpack" do
       File.write("pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .: {}\nsnapshots: {}\n")
 
@@ -11691,9 +11849,24 @@ RSpec.describe ReactOnRails::Doctor do
         rsc_support.match(/minimumVersion:\s*'(?<version>[^']+)'/)[:version]
       )
       expect(rsc_support).not_to include("minimumPrereleaseVersion")
-      successor_lines = rsc_support.match(/prereleaseLinesWithStableSuccessor:\s*\[(?<lines>[\d\s,\[\]]+)\]/)[:lines]
-      expect(described_class::RSC_PRERELEASE_LINES_WITH_STABLE_SUCCESSOR).to eq(
-        successor_lines.scan(/\[\s*(\d+),\s*(\d+),\s*(\d+)\s*\]/).map { |line| line.map(&:to_i) }
+      successors = support_source.scan(
+        /
+          prereleaseLine:\s*\[\s*(\d+),\s*(\d+),\s*(\d+)\s*\],\s*
+          rscVersion:\s*'([^']+)',\s*
+          reactVersion:\s*'([^']+)'
+        /x
+      )
+      expect(successors).not_to be_empty
+      patched_flight = support_source.match(/patchedFlightVersions:\s*\[(?<versions>[^\]]+)\]/)[:versions]
+      expect(patched_flight.scan(/'([^']+)'/).flatten).to eq(
+        described_class::RSC_SUPPORTED_REACT_MINORS.map do |minor|
+          described_class::RSC_FLIGHT_PATCHED_VERSIONS.fetch([described_class::RSC_SUPPORTED_REACT_MAJOR, minor])
+        end
+      )
+      expect(described_class::RSC_PRERELEASE_STABLE_SUCCESSORS).to eq(
+        successors.to_h do |major, minor, patch, rsc, react|
+          [[major.to_i, minor.to_i, patch.to_i], { rsc:, react: }]
+        end
       )
       expect(described_class::RSC_SUPPORTED_PACKAGE_MAJOR).to eq(
         rsc_support.match(/supportedMajor:\s*(?<major>\d+)/)[:major].to_i
@@ -11720,6 +11893,20 @@ RSpec.describe ReactOnRails::Doctor do
           "#{described_class::RSC_SUPPORTED_REACT_MAJOR}.#{range.fetch(:minor)}.x"
         end.uniq.join(" or ")
       )
+    end
+
+    it "names stable RSC successors whose React floor admits only patched Flight" do
+      described_class::RSC_PRERELEASE_STABLE_SUCCESSORS.each_value do |successor|
+        rsc_version = successor.fetch(:rsc)
+        react_version = successor.fetch(:react)
+        react_major, react_minor, = doctor.send(:npm_version_tuple, react_version)
+        patched_flight = described_class::RSC_FLIGHT_PATCHED_VERSIONS.fetch([react_major, react_minor])
+
+        expect(doctor.send(:rsc_stable_package_version_supported?, rsc_version)).to be true
+        expect(doctor.send(:npm_version_compare, react_version,
+                           doctor.send(:recommended_react_install_version_for_rsc_package, rsc_version))).to be >= 0
+        expect(doctor.send(:npm_version_compare, react_version, patched_flight)).to be >= 0
+      end
     end
 
     it "derives the RSC React support predicate from the configured floor and line" do
@@ -12086,12 +12273,13 @@ RSpec.describe ReactOnRails::Doctor do
       end
 
       describe "React 19.3 support table" do
-        # Peer ranges match the published packages: 19.3.0 bundles Flight 19.2.8 and
-        # 19.3.1 bundles Flight 19.3.0.
+        # Peer ranges match the published packages: 19.3.0 bundles Flight 19.2.8,
+        # 19.3.1 bundles Flight ~19.3.0, and 19.3.2 bundles the patched Flight ~19.3.1.
         published_rsc_react_peers = {
           "19.2.1" => "^19.2.7",
           "19.3.0" => "^19.2.8",
-          "19.3.1" => "^19.3.0"
+          "19.3.1" => "^19.3.0",
+          "19.3.2" => "^19.3.1"
         }
 
         def rsc_errors_for(rsc_version:, react_version:, react_peer:, react_dom_version: react_version)
@@ -12126,7 +12314,9 @@ RSpec.describe ReactOnRails::Doctor do
 
         [
           %w[19.3.0 19.2.8],
-          %w[19.3.1 19.3.0]
+          %w[19.3.1 19.3.0],
+          %w[19.3.1 19.3.1],
+          %w[19.3.2 19.3.1]
         ].each do |rsc_version, react_version|
           it "accepts react-on-rails-rsc #{rsc_version} with React #{react_version}" do
             errors = rsc_errors_for(rsc_version:, react_version:,
@@ -12156,15 +12346,17 @@ RSpec.describe ReactOnRails::Doctor do
         end
 
         %w[19.3.1-rc.0 19.3.1-rc.1].each do |rsc_version|
-          it "rejects the superseded #{rsc_version} soak prerelease and points the Fix at stable 19.3.1" do
+          it "rejects the superseded #{rsc_version} soak prerelease and points the Fix at patched stable 19.3.2" do
             errors = rsc_errors_for(rsc_version:, react_version: "19.3.0", react_peer: "^19.3.0")
 
             expect(errors).to contain_exactly(
               a_string_including(
                 "react-on-rails-rsc #{rsc_version} is not supported by React on Rails Pro 17 RSC",
                 "requires react-on-rails-rsc >= 19.2.1 (stable releases only)\non the supported",
-                "with React/React DOM 19.3.0+.",
-                "Fix: npm install react@~19.3.0 react-dom@~19.3.0 react-on-rails-rsc@19.3.1 --save-exact"
+                "with React/React DOM 19.3.1+.",
+                "Fix: npm install react@~19.3.1 react-dom@~19.3.1 react-on-rails-rsc@19.3.2 --save-exact",
+                "Then refresh the lockfile so every react-server-dom-webpack copy is patched: " \
+                "19.2.9 or later on 19.2.x, 19.3.1 or later on 19.3.x."
               )
             )
             expect(errors.none? { |error| error.include?("RC soak") }).to be true
@@ -12179,6 +12371,18 @@ RSpec.describe ReactOnRails::Doctor do
               "react-on-rails-rsc 19.3.1 is installed with unsupported React 19.2.8",
               "React/React DOM 19.3.x with patch >= 19.3.0 (stable releases only).",
               "Fix: npm install react@~19.3.0 react-dom@~19.3.0 --save-exact"
+            )
+          )
+        end
+
+        it "rejects react-on-rails-rsc 19.3.2 with React 19.3.0 when the package peers would allow it" do
+          errors = rsc_errors_for(rsc_version: "19.3.2", react_version: "19.3.0", react_peer: "^19.3.0")
+
+          expect(errors).to contain_exactly(
+            a_string_including(
+              "react-on-rails-rsc 19.3.2 is installed with unsupported React 19.3.0",
+              "React/React DOM 19.3.x with patch >= 19.3.1 (stable releases only).",
+              "Fix: npm install react@~19.3.1 react-dom@~19.3.1 --save-exact"
             )
           )
         end
@@ -12232,23 +12436,25 @@ RSpec.describe ReactOnRails::Doctor do
             expect(errors).to contain_exactly(
               a_string_including(
                 "requires react-on-rails-rsc >= 19.2.1 (stable releases only)\non the supported",
-                "with React/React DOM 19.3.0+.",
-                "Fix: npm install react@~19.3.0 react-dom@~19.3.0 " \
-                "react-on-rails-rsc@19.3.1 --save-exact"
+                "with React/React DOM 19.3.1+.",
+                "Fix: npm install react@~19.3.1 react-dom@~19.3.1 " \
+                "react-on-rails-rsc@19.3.2 --save-exact"
               )
             )
           end
         end
 
-        it "rejects the superseded 19.3.0-rc.4 prerelease that React on Rails 17.1.0 accepted" do
+        it "rejects the superseded 19.3.0-rc.4 prerelease and names React 19.2.9 for the patched Flight" do
           errors = rsc_errors_for(rsc_version: "19.3.0-rc.4", react_version: "19.2.8", react_peer: "^19.2.8")
 
           expect(errors).to contain_exactly(
             a_string_including(
               "react-on-rails-rsc 19.3.0-rc.4 is not supported by React on Rails Pro 17 RSC",
               "requires react-on-rails-rsc >= 19.2.1 (stable releases only)\non the supported",
-              "with React/React DOM 19.2.8+.",
-              "Fix: npm install react@~19.2.8 react-dom@~19.2.8 react-on-rails-rsc@19.3.0 --save-exact"
+              "with React/React DOM 19.2.9+.",
+              "Fix: npm install react@~19.2.9 react-dom@~19.2.9 react-on-rails-rsc@19.3.0 --save-exact",
+              "Then refresh the lockfile so every react-server-dom-webpack copy is patched: " \
+              "19.2.9 or later on 19.2.x, 19.3.1 or later on 19.3.x."
             )
           )
         end

@@ -297,12 +297,12 @@ Ensure you're using a coordinated React line in your `package.json`. New apps us
 
 ```json
 "dependencies": {
-  "react": "19.3.0",
-  "react-dom": "19.3.0"
+  "react": "19.3.1",
+  "react-dom": "19.3.1"
 }
 ```
 
-> Note: React on Rails Pro 17 RSC requires React/React DOM `>= 19.2.7` on the line that matches your stable `react-on-rails-rsc` package: 19.3.x for 19.3.x starting at 19.3.1, 19.2.x at 19.2.8 or newer for 19.3.0, and 19.2.x at 19.2.7 or newer for 19.2.x.
+> Note: React on Rails Pro 17 RSC requires React/React DOM `>= 19.2.7` on the line that matches your stable `react-on-rails-rsc` package: 19.3.x at 19.3.1 or newer for 19.3.x at 19.3.2 and later (the first release that requires the patched Flight runtime for GHSA-xqc2-xf4c-x3h3 and GHSA-h3gv-c5rc-p453), 19.3.x for 19.3.1, 19.2.x at 19.2.8 or newer for 19.3.0, and 19.2.x at 19.2.7 or newer for 19.2.x.
 
 ### 2. Prepare Your React Components
 
@@ -958,7 +958,7 @@ React on Rails Pro hydrates components during the page loading state (before `DO
 - Optimal Time to Interactive (TTI) for both streaming and non-streaming pages
 - Works seamlessly with React's Selective Hydration
 
-**Note:** Early hydration requires a React on Rails Pro license. It is always enabled for Pro users and unavailable in OSS — no per-component toggle is exposed.
+**Note:** Early hydration requires React on Rails Pro under The ShakaStack License. It is enabled for Pro users and unavailable in OSS. There is no setting for individual components.
 
 **generated_component_packs_loading_strategy Option:**
 

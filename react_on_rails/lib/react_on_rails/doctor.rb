@@ -10,6 +10,7 @@ require "timeout"
 require "uri"
 require "yaml"
 require_relative "utils"
+require_relative "exec_js_runtime"
 require_relative "version"
 require_relative "config_path_resolver"
 require_relative "shakapacker_config_helpers"
@@ -73,6 +74,10 @@ module ReactOnRails
     SERVER_BUNDLE_SOURCE_EXTENSIONS = %w[.js .jsx .ts .tsx .mjs .cjs].freeze
     CUSTOM_LAUNCHER_INDICATOR_FILES = %w[dev].freeze
     RAILS_SERVER_COMMAND_REGEX = %r{\b(?:(?:bin/)?rails\s+(?:server|s)|puma|unicorn|rackup|passenger\s+start)\b}
+    # As in the shell, "#" starts a comment only at the beginning of a word and outside quotes.
+    PROCFILE_TEXT_BEFORE_COMMENT_REGEX = /\A(?:\\.|[^'"#\\]|(?<![\s;&|()])#|'[^']*'|"(?:\\.|[^"\\])*")*/
+    # The flag must belong to the same shell command as the binstub, hence no ; & | between them.
+    STATIC_WATCHER_COMMAND_REGEX = %r{\bbin/shakapacker(?:-watch)?\s(?:[^;&|]*\s)?(?:--watch|-w)(?![\w-])}
     TEMPLATE_HTML_COMMENT_PATTERN = /<!--.*?-->/m
     TEMPLATE_COMMENT_PATTERN = /<!--.*?-->|<%#.*?%>/m
     ERB_EXPRESSION_PATTERN = /<%(?![#%])={0,2}\s*(?<expression>.*?)-?%>/m
@@ -2032,6 +2037,45 @@ module ReactOnRails
       @shakapacker_manifest_data = nil
     end
 
+    # The runtime React on Rails server rendering uses; it can differ from ExecJS.runtime only
+    # when ExecJS selected Bun.
+    def server_rendering_execjs_runtime_name(execjs_name)
+      return execjs_name unless execjs_name == ReactOnRails::ExecJSRuntime::BUN_NAME
+
+      ReactOnRails::ExecJSRuntime.for_server_rendering.name
+    end
+
+    # The Pro Node Renderer's ExecJS fallback renders through the same pool, so it uses the same runtime.
+    # With the fallback disabled, ExecJS never renders, so there is no runtime to explain or warn about.
+    def report_execjs_fallback_runtime(execjs_name)
+      unless pro_execjs_fallback_enabled?
+        checker.add_info("  ExecJS available as fallback: #{execjs_name}")
+        return
+      end
+
+      runtime_name = server_rendering_execjs_runtime_name(execjs_name)
+      checker.add_info("  ExecJS available as fallback: #{runtime_name}")
+      report_execjs_bun_runtime(execjs_name, runtime_name) if execjs_name == ReactOnRails::ExecJSRuntime::BUN_NAME
+    end
+
+    # Bun cannot evaluate every server bundle (issue #5288). Explains which runtime React on
+    # Rails server rendering uses after ExecJS selected Bun.
+    def report_execjs_bun_runtime(bun_name, runtime_name)
+      if runtime_name == bun_name
+        checker.add_warning("  ⚠️  Server rendering uses #{bun_name}, which fails on some server bundles " \
+                            "(\"Expected CommonJS module to have a function wrapper\")")
+        fix = if ENV["EXECJS_RUNTIME"].to_s.empty?
+                "Put node on the PATH of the Rails process; React on Rails then uses it instead of Bun"
+              else
+                "Set EXECJS_RUNTIME=Node"
+              end
+        checker.add_info("  💡 #{fix}")
+      else
+        checker.add_info("  ℹ️  ExecJS autodetected #{bun_name}; React on Rails server rendering uses " \
+                         "#{runtime_name} instead. Set EXECJS_RUNTIME to choose explicitly.")
+      end
+    end
+
     # rubocop:disable Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
     def check_server_rendering_engine
       return unless defined?(ReactOnRails)
@@ -2045,7 +2089,7 @@ module ReactOnRails
         if uses_node_renderer
           checker.add_info("  Pro uses NodeRenderer for server rendering")
           if defined?(ExecJS) && ExecJS.runtime
-            checker.add_info("  ExecJS available as fallback: #{ExecJS.runtime.name}")
+            report_execjs_fallback_runtime(ExecJS.runtime.name)
           elsif pro_execjs_fallback_enabled?
             checker.add_warning("  ⚠️  ExecJS fallback is enabled but ExecJS is not available")
             checker.add_info("  💡 Install mini_racer or set renderer_use_fallback_exec_js = false")
@@ -2053,7 +2097,8 @@ module ReactOnRails
             checker.add_info("  ℹ️  ExecJS fallback is disabled (renderer_use_fallback_exec_js = false)")
           end
         elsif defined?(ExecJS)
-          runtime_name = ExecJS.runtime.name if ExecJS.runtime
+          execjs_name = ExecJS.runtime.name if ExecJS.runtime
+          runtime_name = server_rendering_execjs_runtime_name(execjs_name)
           if runtime_name
             checker.add_info("  ExecJS Runtime: #{runtime_name}")
 
@@ -2067,6 +2112,7 @@ module ReactOnRails
             else
               checker.add_info("    ℹ️  JavaScript runtime: #{runtime_name}")
             end
+            report_execjs_bun_runtime(execjs_name, runtime_name) if execjs_name == ReactOnRails::ExecJSRuntime::BUN_NAME
           else
             checker.add_warning("  ⚠️  ExecJS runtime not detected")
           end
@@ -2657,7 +2703,7 @@ module ReactOnRails
     end
 
     def active_procfile_lines(content)
-      content.each_line.grep_v(/^\s*#/).map { |line| line.sub(/#.*/, "") }
+      content.each_line.grep_v(/^\s*#/).map { |line| line[PROCFILE_TEXT_BEFORE_COMMENT_REGEX] }
     end
 
     def node_renderer_procfile_command(filename)
@@ -3109,7 +3155,9 @@ module ReactOnRails
     def static_procfile_available?
       return false unless File.exist?("Procfile.dev-static-assets")
 
-      File.read("Procfile.dev-static-assets").include?("bin/shakapacker --watch")
+      active_procfile_lines(File.read("Procfile.dev-static-assets")).any? do |line|
+        line.match?(STATIC_WATCHER_COMMAND_REGEX)
+      end
     rescue StandardError
       false
     end
@@ -5071,11 +5119,13 @@ module ReactOnRails
     # Each row covers react-on-rails-rsc patches rsc_min_patch..rsc_max_patch (nil = open-ended)
     # on rsc_minor. React must match the Flight line the RSC package bundles:
     # 19.2.x ships Flight 19.2, published 19.3.0 ships Flight 19.2.8 (React on Rails 17.1.0),
-    # and 19.3.1+ ships Flight 19.3.0. Only stable react-on-rails-rsc releases are supported.
+    # 19.3.1 ships Flight ~19.3.0, and 19.3.2+ ships the patched Flight ~19.3.1, whose own peers
+    # require React 19.3.1+. Only stable react-on-rails-rsc releases are supported.
     RSC_REACT_SUPPORT_RANGES = [
       { rsc_minor: 2, rsc_min_patch: 1, rsc_max_patch: nil, minor: 2, min_patch: 7 },
       { rsc_minor: 3, rsc_min_patch: 0, rsc_max_patch: 0, minor: 2, min_patch: 8 },
-      { rsc_minor: 3, rsc_min_patch: 1, rsc_max_patch: nil, minor: 3, min_patch: 0 }
+      { rsc_minor: 3, rsc_min_patch: 1, rsc_max_patch: 1, minor: 3, min_patch: 0 },
+      { rsc_minor: 3, rsc_min_patch: 2, rsc_max_patch: nil, minor: 3, min_patch: 1 }
     ].freeze
     RSC_SUPPORTED_PACKAGE_MINORS = RSC_REACT_SUPPORT_RANGES.map { |range| range.fetch(:rsc_minor) }.uniq.freeze
     RSC_SUPPORTED_PACKAGE_LINE = RSC_SUPPORTED_PACKAGE_MINORS.map do |minor|
@@ -5098,10 +5148,18 @@ module ReactOnRails
       [19, 2] => "19.2.9",
       [19, 3] => "19.3.1"
     }.freeze
-    # Rejected prerelease lines with a known published stable successor: the 19.3.0-rc.4 pin that
-    # React on Rails 17.1.0 generated, and the 19.3.1-rc.x soak that 17.2.0.rc.0 and rc.1 admitted.
-    # Mirrors prereleaseLinesWithStableSuccessor in rscPeerSupport.ts.
-    RSC_PRERELEASE_LINES_WITH_STABLE_SUCCESSOR = [[19, 3, 0], [19, 3, 1]].freeze
+    # Rejected prerelease lines with a known published stable successor, and the React version to
+    # install with it. Each React version is at or above the patched Flight release for its line, so
+    # a fresh install cannot resolve vulnerable react-server-dom-webpack:
+    # - The 19.3.0-rc.4 pin that React on Rails 17.1.0 generated moves to stable 19.3.0, whose Flight
+    #   range ~19.2.8 resolves to patched 19.2.9 with React 19.2.9.
+    # - The 19.3.1-rc.x soak that 17.2.0.rc.0 and rc.1 admitted skips stable 19.3.1 (Flight ~19.3.0)
+    #   for 19.3.2, which requires patched Flight ~19.3.1.
+    # Mirrors prereleaseSuccessors in rscPeerSupport.ts.
+    RSC_PRERELEASE_STABLE_SUCCESSORS = {
+      [19, 3, 0] => { rsc: "19.3.0", react: "19.2.9" },
+      [19, 3, 1] => { rsc: "19.3.2", react: "19.3.1" }
+    }.freeze
     RSC_MINIMUM_REACT_VERSION = "19.2.7"
     RSC_MINIMUM_REACT_VERSION_TUPLE = RSC_MINIMUM_REACT_VERSION.split(".").map(&:to_i).freeze
     RSC_SUPPORTED_REACT_MAJOR = RSC_MINIMUM_REACT_VERSION_TUPLE.fetch(0)
@@ -5109,6 +5167,12 @@ module ReactOnRails
     RSC_SUPPORTED_REACT_LINE = RSC_REACT_SUPPORT_RANGES.map do |range|
       "#{RSC_SUPPORTED_REACT_MAJOR}.#{range.fetch(:minor)}.x"
     end.uniq.join(" or ")
+    # Numerically later is not enough: Flight 19.3.0 sorts after 19.2.9 and is still vulnerable, so name
+    # the patched floor for each supported React line. Mirrors patchedFlightVersions in rscPeerSupport.ts.
+    RSC_FLIGHT_PATCHED_FLOORS = RSC_SUPPORTED_REACT_MINORS.map do |minor|
+      "#{RSC_FLIGHT_PATCHED_VERSIONS.fetch([RSC_SUPPORTED_REACT_MAJOR, minor])} or later on " \
+        "#{RSC_SUPPORTED_REACT_MAJOR}.#{minor}.x"
+    end.join(", ").freeze
     RSC_DIST_TAGS_TO_CHECK = %w[next rc].freeze
     NPM_VIEW_FETCH_TIMEOUT_MS = 5_000
     NPM_VIEW_FETCH_TIMEOUT_SECONDS = NPM_VIEW_FETCH_TIMEOUT_MS / 1000.0
@@ -5527,21 +5591,19 @@ module ReactOnRails
         with React/React DOM #{react_install}+.
 
         Fix: npm install react@~#{react_install} react-dom@~#{react_install} #{RSC_PACKAGE_NAME}@#{rsc_install} --save-exact
+        Then refresh the lockfile so every #{RSC_FLIGHT_PACKAGE_NAME} copy is patched: #{RSC_FLIGHT_PATCHED_FLOORS}.
       MSG
       false
     end
 
-    # Only the lines in RSC_PRERELEASE_LINES_WITH_STABLE_SUCCESSOR have a known published stable
-    # successor. Compatibility does not establish publication for other rejected prereleases; use the
-    # generator pin for those versions.
+    # Only the lines in RSC_PRERELEASE_STABLE_SUCCESSORS have a known published stable successor.
+    # Compatibility does not establish publication for other rejected prereleases; use the generator
+    # pin for those versions.
     # Returns [rsc_version_to_install, react_version_to_install].
     def rsc_package_floor_install_versions(rsc_version)
-      if npm_prerelease(rsc_version).present? &&
-         RSC_PRERELEASE_LINES_WITH_STABLE_SUCCESSOR.include?(npm_version_tuple(rsc_version))
-        stable_version = npm_version_tuple(rsc_version).join(".")
-        if rsc_stable_package_version_supported?(stable_version)
-          return [stable_version, recommended_react_install_version_for_rsc_package(stable_version)]
-        end
+      if npm_prerelease(rsc_version).present?
+        successor = RSC_PRERELEASE_STABLE_SUCCESSORS[npm_version_tuple(rsc_version)]
+        return [successor.fetch(:rsc), successor.fetch(:react)] if successor
       end
 
       [RSC_PACKAGE_INSTALL_VERSION, recommended_react_install_version_for_rsc_package(RSC_PACKAGE_INSTALL_VERSION)]

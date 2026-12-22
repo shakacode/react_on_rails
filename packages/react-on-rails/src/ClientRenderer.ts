@@ -11,6 +11,7 @@ import ComponentRegistry from './ComponentRegistry.ts';
 import StoreRegistry from './StoreRegistry.ts';
 import createReactOutput from './createReactOutput.ts';
 import reactHydrateOrRender from './reactHydrateOrRender.ts';
+import hasServerRenderedContent from './hasServerRenderedContent.ts';
 import { getRailsContext } from './context.ts';
 import { isServerRenderHash } from './isServerRenderResult.ts';
 import { onPageUnloaded } from './pageLifecycle.ts';
@@ -481,7 +482,7 @@ function renderElement(el: Element, railsContext: RailsContext): void {
         // Hydrate if the DOM node has content (server-rendered HTML)
         // Since we skip already-rendered components above, this check now correctly
         // identifies only server-rendered content, not previously client-rendered content
-        const shouldHydrate = !!domNode.innerHTML;
+        const shouldHydrate = hasServerRenderedContent(domNode);
 
         const reactElementOrRouterResult = createReactOutput({
           componentObj,

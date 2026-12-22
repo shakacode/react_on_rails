@@ -77,6 +77,12 @@ GITHUB_TOKEN="$(gh auth token)" \
 ```
 
 Pass `--release` and/or `--rsc-version` only for an intentional manual override.
+A live run compares the release it checks with the newest non-yanked, non-prerelease
+`react_on_rails` on RubyGems. An older release yields a `stale_pin` aggregate finding, a
+`Pin check: **STALE**` line in `fleet-health.md`, and a GitHub Actions error annotation. The
+annotation prints before registry artifacts are verified or any demo is probed. `rsc_version` is never compared automatically because
+it is versioned independently; review it with `stable_release`. Offline evidence reports the pin
+as `not_checked`.
 The command verifies both `react_on_rails` gems and all four unified-version npm packages, plus the
 independently versioned `react-on-rails-rsc`, before inspecting public default heads. It writes
 `fleet-health.json`, `fleet-health.schema.json`, and `fleet-health.md`. Currency uses only direct
@@ -85,8 +91,14 @@ root identity fails closed. npm prereleases use the repository's dot-to-hyphen e
 normalization. CI remains exact-default-head. Reusable-smoke evidence requires a successful
 exact-head execution of the workflow that actually calls the shared contract; required commands
 must be nonblank and required stages must all succeed. PR-only review-app capability uses the exact
-`standing_health.review_app_workflow` public path and a recent `pull_request` run whose base branch,
-head branch, and head SHA agree with its public PR metadata. Staging, cleanup, delete, help, and
+`standing_health.review_app_workflow` public path and the newest recent human `pull_request` run
+whose base branch, head branch, and head SHA agree with its public PR metadata. GitHub drops the
+PR link from runs once a PR closes, so a run without one is matched through the public
+commit-to-PR lookup: only an open or merged same-repository PR into the default branch whose head
+branch and SHA equal the run's counts, which makes a merged PR's final-head run valid evidence.
+A failed, capped, truncated, or malformed lookup, a malformed PR entry on the run, or a run whose
+only listed PRs target other branches while its commit matches a default-branch PR leaves the
+status unknown, so an older run never stands in. Staging, cleanup, delete, help, and
 promotion workflows never substitute for that path. GitHub archival of an active target is
 surfaced as blocking manifest drift. Active public targets block on missing, stale, failed, or
 unknown required evidence.

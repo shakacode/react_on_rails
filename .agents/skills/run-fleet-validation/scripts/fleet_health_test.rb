@@ -18,7 +18,7 @@ class FleetHealthTest < Minitest::Test
   RC_PLAN = File.expand_path("../../../../internal/contributor-info/rc-testing-plan.md", __dir__)
   RELEASE_RUNBOOK = File.expand_path("../../../../internal/contributor-info/release-verification-runbook.md", __dir__)
   MANIFEST = File.expand_path("../../../../internal/contributor-info/demo-fleet.yml", __dir__)
-  RUBY_SETUP_SHA = "9eb537ca036ebaed86729dcb9309076e4c5c3b74"
+  RUBY_SETUP_SHA = "145243922b4465b78e04dd66294782c7de45901f"
 
   def setup
     fixture = YAML.safe_load_file(FIXTURE, aliases: false)
@@ -309,6 +309,68 @@ class FleetHealthTest < Minitest::Test
     end
   end
 
+  def test_pin_is_stale_when_rubygems_has_a_newer_stable_release
+    %w[17.2.1 17.0.1].each do |latest|
+      evidence = @contract.evaluate(
+        observations: @observations,
+        registry_artifacts: stable_registry_artifacts,
+        latest_stable_release: latest
+      )
+      pin = evidence.fetch("pin")
+
+      assert_equal "stale", pin.fetch("status"), latest
+      assert_equal "17.0.0", pin.fetch("release")
+      assert_equal latest, pin.fetch("latest_stable_release")
+      assert_includes pin.fetch("message"), "standing_health.stable_release"
+      assert_includes pin.fetch("message"), "standing_health.rsc_version"
+      assert_includes evidence.dig("aggregate", "findings"), "stale_pin"
+      assert_equal "blocked", evidence.dig("aggregate", "status")
+      assert_empty FleetValidation::SchemaValidator.new(@contract.schema).errors(evidence)
+    end
+  end
+
+  def test_pin_is_current_when_it_matches_or_leads_the_newest_stable_release
+    %w[17.0.0 16.9.0].each do |latest|
+      evidence = @contract.evaluate(
+        observations: @observations,
+        registry_artifacts: stable_registry_artifacts,
+        latest_stable_release: latest
+      )
+
+      assert_equal "current", evidence.dig("pin", "status"), latest
+      assert_nil evidence.dig("pin", "message")
+      refute_includes evidence.dig("aggregate", "findings"), "stale_pin"
+      assert_empty FleetValidation::SchemaValidator.new(@contract.schema).errors(evidence)
+    end
+  end
+
+  def test_pin_is_not_checked_without_a_registry_release_list
+    evidence = @contract.evaluate(observations: @observations, registry_artifacts: stable_registry_artifacts)
+
+    assert_equal 2, evidence.fetch("schema_version")
+    assert_equal 2, @contract.schema.dig("properties", "schema_version", "const")
+    assert_equal "not_checked", evidence.dig("pin", "status")
+    assert_nil evidence.dig("pin", "latest_stable_release")
+    refute_includes evidence.dig("aggregate", "findings"), "stale_pin"
+    assert_empty FleetValidation::SchemaValidator.new(@contract.schema).errors(evidence)
+  end
+
+  def test_summary_headlines_a_stale_pin
+    evidence = @contract.evaluate(
+      observations: @observations,
+      registry_artifacts: stable_registry_artifacts,
+      latest_stable_release: "17.2.1"
+    )
+
+    Dir.mktmpdir do |directory|
+      @contract.write_pack(directory, evidence)
+      summary = File.read(File.join(directory, "fleet-health.md"))
+
+      assert_includes summary, "Pin check: **STALE**"
+      assert_includes summary, "`17.2.1`"
+    end
+  end
+
   def test_sanitized_rc12_replay_detects_standing_health_drift
     stdout, stderr, status = Open3.capture3("bundle", "exec", "ruby", RC12_REPLAY)
 
@@ -343,6 +405,8 @@ class FleetHealthTest < Minitest::Test
       evidence = JSON.parse(File.read(File.join(output_dir, "fleet-health.json")))
       assert_equal "v17.0.0", evidence.dig("pack", "release")
       assert_equal "19.2.1", evidence.dig("pack", "rsc_version")
+      assert_equal "not_checked", evidence.dig("pin", "status")
+      assert_includes File.read(File.join(output_dir, "fleet-health.md")), "Pin check: not checked"
     end
   end
 
@@ -374,6 +438,76 @@ class FleetHealthTest < Minitest::Test
       assert_equal 1, result
       assert_match(/\AERROR: live public request failed: SocketError: temporary DNS failure\n\z/, stderr)
       refute_includes stderr, CHECK_FLEET_HEALTH
+    end
+  end
+
+  def test_live_cli_annotates_a_stale_pin_before_probing_demos
+    Dir.mktmpdir do |directory|
+      manifest = Marshal.load(Marshal.dump(@manifest))
+      manifest.fetch("standing_health").merge!("stable_release" => "v17.0.0", "rsc_version" => "19.2.1")
+      manifest_path = File.join(directory, "manifest.yml")
+      File.write(manifest_path, YAML.dump(manifest))
+      client = Object.new
+      client.define_singleton_method(:json) do |url|
+        case URI(url).host
+        when "rubygems.org" then [{ "number" => "17.0.0", "yanked" => false }, { "number" => "17.2.1", "yanked" => false }]
+        when "registry.npmjs.org" then { "versions" => { "17.0.0" => {}, "17.2.1" => {}, "19.2.1" => {} } }
+        # A non-public demo aborts the run before any pack is written.
+        else { "visibility" => "private" }
+        end
+      end
+      run = lambda do |extra|
+        arguments = [
+          "--manifest", manifest_path,
+          "--live",
+          *extra,
+          "--policy-commit", "e" * 40,
+          "--output-dir", File.join(directory, "pack")
+        ]
+        result = nil
+        stdout, = capture_io do
+          result = FleetValidation::FleetHealthCLI.run(arguments, http: client, env: { "GITHUB_ACTIONS" => "true" })
+        end
+        [result, stdout]
+      end
+
+      result, stdout = run.call([])
+      assert_equal 1, result
+      assert_match(/^::error title=Stale fleet health pin::.*17\.0\.0.*17\.2\.1/, stdout)
+
+      result, stdout = run.call(["--release", "v17.2.1"])
+      assert_equal 1, result
+      refute_includes stdout, "Stale fleet health pin"
+    end
+  end
+
+  def test_live_cli_annotates_a_stale_pin_before_a_registry_failure
+    Dir.mktmpdir do |directory|
+      manifest = Marshal.load(Marshal.dump(@manifest))
+      manifest.fetch("standing_health").merge!("stable_release" => "v17.0.0", "rsc_version" => "19.2.1")
+      manifest_path = File.join(directory, "manifest.yml")
+      File.write(manifest_path, YAML.dump(manifest))
+      client = Object.new
+      client.define_singleton_method(:json) do |url|
+        next [] if url.end_with?("react_on_rails_pro.json")
+
+        [{ "number" => "17.0.0", "yanked" => false }, { "number" => "17.2.1", "yanked" => false }]
+      end
+      arguments = [
+        "--manifest", manifest_path,
+        "--live",
+        "--policy-commit", "e" * 40,
+        "--output-dir", File.join(directory, "pack")
+      ]
+      result = nil
+
+      stdout, stderr = capture_io do
+        result = FleetValidation::FleetHealthCLI.run(arguments, http: client, env: { "GITHUB_ACTIONS" => "true" })
+      end
+
+      assert_equal 1, result
+      assert_match(/^::error title=Stale fleet health pin::.*17\.2\.1/, stdout)
+      assert_includes stderr, "react_on_rails_pro 17.0.0 is not a public non-yanked RubyGems artifact"
     end
   end
 
@@ -692,6 +826,51 @@ class FleetHealthTest < Minitest::Test
       resolver.resolve(release: "v17.0.0", rsc_version: "19.2.1")
     end
     assert_includes error.message, "react_on_rails_pro"
+  end
+
+  def test_public_registry_resolver_finds_the_newest_stable_release
+    versions = [
+      { "number" => "16.6.2", "yanked" => false },
+      { "number" => "17.3.0.rc.1", "yanked" => false },
+      { "number" => "18.0.0", "yanked" => true },
+      { "number" => "not-a-version", "yanked" => false },
+      { "number" => "17.2.1", "yanked" => false },
+      { "number" => "17.0.0", "yanked" => false }
+    ]
+    requested = []
+    resolver = FleetValidation::PublicRegistryResolver.new(fetcher: lambda do |url|
+      requested << url
+      versions
+    end)
+
+    assert_equal "17.2.1", resolver.latest_stable_release
+    assert_equal ["https://rubygems.org/api/v1/versions/react_on_rails.json"], requested
+  end
+
+  def test_public_registry_resolver_fetches_the_release_list_once
+    requested = []
+    resolver = FleetValidation::PublicRegistryResolver.new(fetcher: lambda do |url|
+      requested << url
+      if URI(url).host == "rubygems.org"
+        [{ "number" => "17.0.0", "yanked" => false }]
+      else
+        { "versions" => { "17.0.0" => {}, "19.2.1" => {} } }
+      end
+    end)
+
+    resolver.latest_stable_release
+    resolver.resolve(release: "v17.0.0", rsc_version: "19.2.1")
+
+    assert_equal 1, requested.count("https://rubygems.org/api/v1/versions/react_on_rails.json")
+  end
+
+  def test_public_registry_resolver_rejects_a_release_list_without_a_stable_release
+    resolver = FleetValidation::PublicRegistryResolver.new(fetcher: lambda do |_url|
+      [{ "number" => "17.3.0.rc.1", "yanked" => false }, { "number" => "17.2.1", "yanked" => true }]
+    end)
+
+    error = assert_raises(FleetValidation::ManifestError) { resolver.latest_stable_release }
+    assert_includes error.message, "react_on_rails"
   end
 
   def test_public_github_probe_stops_after_non_public_metadata
@@ -1599,6 +1778,411 @@ class FleetHealthTest < Minitest::Test
     assert_includes status.fetch("evidence"), "run age exceeds 1 days"
   end
 
+  def test_review_app_binds_a_merged_pull_request_run_through_the_commit_lookup
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    client = commit_lookup_client(
+      repo,
+      [merged_pull_request_run(repo)],
+      { "c" * 40 => [commit_pull_request(repo)] }
+    )
+
+    status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+    assert_equal "passed", status.fetch("status")
+    assert_includes status.fetch("evidence"), "merged-pr-run"
+    assert_includes status.fetch("evidence"), "pull_request=#171 (merged; bound by commit lookup)"
+    assert_equal 1, pull_request_lookups(client)
+  end
+
+  def test_review_app_commit_lookup_accepts_an_open_same_repository_pull_request
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    open_pull_request = commit_pull_request(repo, "number" => 172, "state" => "open", "merged_at" => nil)
+    client = commit_lookup_client(
+      repo,
+      [merged_pull_request_run(repo)],
+      { "c" * 40 => [open_pull_request] }
+    )
+
+    status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+    assert_equal "passed", status.fetch("status")
+    assert_includes status.fetch("evidence"), "pull_request=#172 (open; bound by commit lookup)"
+  end
+
+  def test_review_app_commit_lookup_rejects_unproven_pull_request_bindings
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    fork = "outside-contributor/demo"
+    pull_request = commit_pull_request(repo)
+    cases = {
+      "head SHA does not match commit-lookup pull request #171" => [
+        merged_pull_request_run(repo),
+        [pull_request.merge("head" => pull_request.fetch("head").merge("sha" => "d" * 40))]
+      ],
+      "head branch does not match commit-lookup pull request #171" => [
+        merged_pull_request_run(repo),
+        [pull_request.merge("head" => pull_request.fetch("head").merge("ref" => "other"))]
+      ],
+      "commit lookup found no pull request into main" => [
+        merged_pull_request_run(repo),
+        [pull_request.merge("base" => pull_request.fetch("base").merge("ref" => "release/17.0.0"))]
+      ],
+      "commit-lookup pull request #171 head is not in #{repo}" => [
+        merged_pull_request_run(repo),
+        [pull_request.merge("head" => pull_request.fetch("head").merge("repo" => { "full_name" => fork }))]
+      ],
+      "commit-lookup pull request #171 base is not in #{repo}" => [
+        merged_pull_request_run(repo),
+        [pull_request.merge("base" => pull_request.fetch("base").merge("repo" => { "full_name" => fork }))]
+      ],
+      "commit-lookup pull request #171 was closed without merging" => [
+        merged_pull_request_run(repo),
+        [pull_request.merge("merged_at" => nil)]
+      ],
+      "run head repository is not #{repo}" => [
+        merged_pull_request_run(repo, "head_repository" => { "full_name" => fork }),
+        [pull_request]
+      ]
+    }
+
+    cases.each do |reason, (run, pulls)|
+      client = commit_lookup_client(repo, [run], { "c" * 40 => pulls })
+      status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+      assert_equal "unknown", status.fetch("status"), reason
+      assert_includes status.fetch("evidence"), reason
+    end
+
+    # GitHub sends a null head.repo once a fork is deleted; that is a definite fork mismatch.
+    deleted_fork = [pull_request.merge("head" => pull_request.fetch("head").merge("repo" => nil))]
+    client = commit_lookup_client(repo, [merged_pull_request_run(repo)], { "c" * 40 => deleted_fork })
+    status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+    assert_equal "unknown", status.fetch("status")
+    assert_includes status.fetch("evidence"), "commit-lookup pull request #171 head is not in #{repo}"
+    refute_includes status.fetch("evidence"), "review-app run selection is incomplete"
+  end
+
+  def test_review_app_bot_run_is_rejected_before_any_commit_lookup
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    bot_run = merged_pull_request_run(repo, "actor" => { "login" => "dependabot[bot]", "type" => "Bot" })
+    client = commit_lookup_client(repo, [bot_run], { "c" * 40 => [commit_pull_request(repo)] })
+
+    status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+    assert_equal "unknown", status.fetch("status")
+    assert_includes status.fetch("evidence"), "run actor is a bot"
+    assert_equal 0, pull_request_lookups(client)
+  end
+
+  def test_review_app_commit_lookup_failure_stops_selection_instead_of_using_an_older_run
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    newer = merged_pull_request_run(repo, "conclusion" => "failure", "run_started_at" => "2026-07-18T11:00:00Z")
+    older_valid = valid_review_run("html_url" => "https://example.invalid/older-valid")
+    failures = {
+      "pull request lookup failed: FleetValidation::PublicHTTPResponseError" =>
+        FleetValidation::PublicHTTPResponseError.new(403, "rate limited"),
+      "pull request lookup returned Hash" => { "message" => "not a list" },
+      "pull request lookup returned a malformed entry" => [nil]
+    }
+    malformed_pulls = [
+      [{}],
+      [commit_pull_request(repo, "base" => { "repo" => { "full_name" => repo } })],
+      [commit_pull_request(repo, "head" => { "ref" => "feature/review-app", "repo" => { "full_name" => repo } })],
+      [commit_pull_request(repo).except("merged_at")],
+      [commit_pull_request(repo, "base" => { "ref" => "main" })],
+      [commit_pull_request(repo, "head" => { "ref" => "feature/review-app", "sha" => "c" * 40 })],
+      [commit_pull_request(repo, "merged_at" => false)],
+      [commit_pull_request(repo, "merged_at" => "yesterday")],
+      [commit_pull_request(repo).except("number")],
+      [commit_pull_request(repo, "state" => "unknown")]
+    ]
+    cases = failures.to_a + malformed_pulls.map { |pulls| ["pull request lookup returned a malformed entry", pulls] }
+    cases << ["run head repository is unavailable", [commit_pull_request(repo)]]
+
+    cases.each do |reason, response|
+      runs = [reason.start_with?("run head") ? newer.except("head_repository") : newer, older_valid]
+      client = commit_lookup_client(repo, runs, { "c" * 40 => response })
+      status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+      assert_equal "unknown", status.fetch("status"), reason
+      assert_includes status.fetch("evidence"), "run[0]: #{reason}"
+      assert_includes status.fetch("evidence"), "review-app run selection is incomplete"
+      refute_includes status.fetch("evidence"), "older-valid"
+    end
+  end
+
+  def test_review_app_newest_commit_lookup_run_decides_over_an_older_bound_run
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    newer_failure = merged_pull_request_run(
+      repo,
+      "conclusion" => "failure",
+      "run_started_at" => "2026-07-18T11:00:00Z"
+    )
+    older_success = valid_review_run(
+      "head_sha" => "e" * 40,
+      "html_url" => "https://example.invalid/older-success",
+      "pull_requests" => [{
+        "head" => { "ref" => "feature/review-app", "sha" => "e" * 40 },
+        "base" => { "ref" => "main" }
+      }]
+    )
+    client = commit_lookup_client(
+      repo,
+      [newer_failure, older_success],
+      { "c" * 40 => [commit_pull_request(repo)] }
+    )
+
+    status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+    assert_equal "blocked", status.fetch("status")
+    assert_includes status.fetch("evidence"), "merged-pr-run"
+    refute_includes status.fetch("evidence"), "older-success"
+  end
+
+  def test_review_app_commit_lookups_are_cached_by_head_sha_and_bounded
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    limit = FleetValidation::PublicGitHubProbe::MAX_PULL_REQUEST_LOOKUPS
+    shas = Array.new(limit + 1) { |index| format("%040x", index + 1) }
+    runs = shas.flat_map do |sha|
+      run = merged_pull_request_run(repo, "head_sha" => sha)
+      [run, run.dup]
+    end
+    client = commit_lookup_client(repo, runs, shas.to_h { |sha| [sha, []] })
+
+    status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+    assert_equal "unknown", status.fetch("status")
+    assert_includes status.fetch("evidence"), "pull request lookup limit of #{limit} reached"
+    assert_includes status.fetch("evidence"), "review-app run selection is incomplete"
+    assert_equal limit, pull_request_lookups(client)
+  end
+
+  def test_review_app_does_not_look_up_runs_rejected_by_cheaper_checks
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    rejected_runs = {
+      "event is not pull_request" => merged_pull_request_run(repo, "event" => "workflow_dispatch"),
+      "run age exceeds" => merged_pull_request_run(repo, "run_started_at" => "2026-04-01T10:00:00Z")
+    }
+
+    rejected_runs.each do |reason, run|
+      client = commit_lookup_client(repo, [run], { "c" * 40 => [commit_pull_request(repo)] })
+      status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+      assert_equal "unknown", status.fetch("status"), reason
+      assert_includes status.fetch("evidence"), reason
+      assert_equal 0, pull_request_lookups(client), reason
+    end
+  end
+
+  def test_review_app_run_listing_only_other_base_pull_requests_is_checked_through_the_lookup
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    newer = merged_pull_request_run(
+      repo,
+      "conclusion" => "failure",
+      "run_started_at" => "2026-07-18T11:00:00Z",
+      "pull_requests" => [{
+        "head" => { "ref" => "feature/review-app", "sha" => "c" * 40 },
+        "base" => { "ref" => "release/17.0.0" }
+      }]
+    )
+    older_valid = valid_review_run("head_sha" => "e" * 40, "html_url" => "https://example.invalid/older-valid",
+                                   "pull_requests" => [{
+                                     "head" => { "ref" => "feature/review-app", "sha" => "e" * 40 },
+                                     "base" => { "ref" => "main" }
+                                   }])
+
+    unrelated = commit_lookup_client(repo, [newer, older_valid], { "c" * 40 => [] })
+    status = review_app_status(public_github_probe(client: unrelated), repo, target, deploy_review_workflow)
+
+    assert_equal "passed", status.fetch("status")
+    assert_includes status.fetch("evidence"), "older-valid"
+    assert_equal 1, pull_request_lookups(unrelated)
+
+    ambiguous = commit_lookup_client(repo, [newer, older_valid], { "c" * 40 => [commit_pull_request(repo)] })
+    status = review_app_status(public_github_probe(client: ambiguous), repo, target, deploy_review_workflow)
+
+    assert_equal "unknown", status.fetch("status")
+    assert_includes status.fetch("evidence"),
+                    "run lists only pull requests into other branches but its commit matches pull_request=#171"
+    assert_includes status.fetch("evidence"), "review-app run selection is incomplete"
+    refute_includes status.fetch("evidence"), "older-valid"
+
+    failed = commit_lookup_client(
+      repo,
+      [newer, older_valid],
+      { "c" * 40 => FleetValidation::PublicHTTPResponseError.new(403, "rate limited") }
+    )
+    status = review_app_status(public_github_probe(client: failed), repo, target, deploy_review_workflow)
+
+    assert_equal "unknown", status.fetch("status")
+    refute_includes status.fetch("evidence"), "older-valid"
+  end
+
+  def test_review_app_listed_pull_request_run_from_another_repository_is_rejected
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    same_repo = valid_review_run("head_repository" => { "full_name" => repo })
+    fork_run = valid_review_run("head_repository" => { "full_name" => "outside-contributor/demo" })
+    deleted_fork = valid_review_run("head_repository" => nil)
+
+    status = review_app_status(public_github_probe(client: commit_lookup_client(repo, [same_repo], {})),
+                               repo, target, deploy_review_workflow)
+
+    assert_equal "passed", status.fetch("status")
+
+    [fork_run, deleted_fork].each do |run|
+      client = commit_lookup_client(repo, [run], {})
+      status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+      assert_equal "unknown", status.fetch("status")
+      assert_includes status.fetch("evidence"), "run head repository is not #{repo}"
+      assert_equal 0, pull_request_lookups(client)
+    end
+  end
+
+  def test_review_app_listed_default_branch_entry_without_head_identity_stops_selection
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    older_valid = valid_review_run("head_sha" => "e" * 40, "html_url" => "https://example.invalid/older-valid",
+                                   "pull_requests" => [{
+                                     "head" => { "ref" => "feature/review-app", "sha" => "e" * 40 },
+                                     "base" => { "ref" => "main" }
+                                   }])
+    entries = [
+      { "base" => { "ref" => "main" } },
+      { "base" => { "ref" => "main" }, "head" => { "ref" => "feature/review-app" } },
+      { "base" => { "ref" => "main" }, "head" => { "sha" => "c" * 40 } }
+    ]
+
+    entries.each do |entry|
+      newer = valid_review_run("conclusion" => "failure", "run_started_at" => "2026-07-18T11:00:00Z",
+                               "pull_requests" => [entry])
+      client = commit_lookup_client(repo, [newer, older_valid], {})
+      status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+      assert_equal "unknown", status.fetch("status"), entry.inspect
+      assert_includes status.fetch("evidence"), "run[0]: run lists a malformed pull request entry"
+      refute_includes status.fetch("evidence"), "older-valid"
+    end
+  end
+
+  def test_review_app_non_list_pull_requests_stops_selection_but_a_missing_key_uses_the_lookup
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    older_valid = valid_review_run("head_sha" => "e" * 40, "html_url" => "https://example.invalid/older-valid",
+                                   "pull_requests" => [{
+                                     "head" => { "ref" => "feature/review-app", "sha" => "e" * 40 },
+                                     "base" => { "ref" => "main" }
+                                   }])
+
+    [{}, "x"].each do |value|
+      newer = merged_pull_request_run(repo, "conclusion" => "failure", "run_started_at" => "2026-07-18T11:00:00Z",
+                                            "pull_requests" => value)
+      client = commit_lookup_client(repo, [newer, older_valid], { "c" * 40 => [commit_pull_request(repo)] })
+      status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+      assert_equal "unknown", status.fetch("status"), value.inspect
+      assert_includes status.fetch("evidence"), "run[0]: run pull_requests is not a list"
+      assert_includes status.fetch("evidence"), "review-app run selection is incomplete"
+      refute_includes status.fetch("evidence"), "older-valid"
+      assert_equal 0, pull_request_lookups(client)
+    end
+
+    missing = merged_pull_request_run(repo).except("pull_requests")
+    client = commit_lookup_client(repo, [missing], { "c" * 40 => [commit_pull_request(repo)] })
+    status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+    assert_equal "passed", status.fetch("status")
+    assert_includes status.fetch("evidence"), "pull_request=#171 (merged; bound by commit lookup)"
+    assert_equal 1, pull_request_lookups(client)
+  end
+
+  def test_review_app_malformed_listed_pull_request_entry_stops_selection
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    older_valid = valid_review_run("html_url" => "https://example.invalid/older-valid")
+    listed_entries = [["x"], [nil], [{}], [{ "base" => "main" }]]
+
+    listed_entries.each do |entries|
+      newer = merged_pull_request_run(
+        repo,
+        "conclusion" => "failure",
+        "run_started_at" => "2026-07-18T11:00:00Z",
+        "pull_requests" => entries
+      )
+      client = commit_lookup_client(repo, [newer, older_valid], { "c" * 40 => [] })
+      status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+      assert_equal "unknown", status.fetch("status"), entries.inspect
+      assert_includes status.fetch("evidence"), "run[0]: run lists a malformed pull request entry"
+      assert_includes status.fetch("evidence"), "review-app run selection is incomplete"
+      refute_includes status.fetch("evidence"), "older-valid"
+      assert_equal 0, pull_request_lookups(client)
+    end
+  end
+
+  def test_review_app_lookup_entry_ruled_out_by_a_present_field_is_a_mismatch_despite_missing_fields
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    newer = merged_pull_request_run(repo, "conclusion" => "failure", "run_started_at" => "2026-07-18T11:00:00Z")
+    older_valid = valid_review_run("html_url" => "https://example.invalid/older-valid")
+    pull_request = commit_pull_request(repo)
+    other_branch = pull_request.merge("head" => pull_request.fetch("head").merge("ref" => "feature/other"))
+    other_sha = pull_request.merge("head" => pull_request.fetch("head").merge("sha" => "d" * 40))
+    cases = {
+      "head branch does not match commit-lookup pull request #171" => other_branch.except("merged_at"),
+      "head SHA does not match commit-lookup pull request #unknown" => other_sha.except("number"),
+      "commit-lookup pull request #171 head is not in #{repo}" =>
+        pull_request.merge("head" => { "ref" => "feature/review-app", "repo" => nil })
+    }
+
+    cases.each do |reason, entry|
+      client = commit_lookup_client(repo, [newer, older_valid], { "c" * 40 => [entry] })
+      status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+      assert_equal "passed", status.fetch("status"), reason
+      assert_includes status.fetch("evidence"), "older-valid", reason
+
+      alone = commit_lookup_client(repo, [newer], { "c" * 40 => [entry] })
+      rejected = review_app_status(public_github_probe(client: alone), repo, target, deploy_review_workflow)
+
+      assert_includes rejected.fetch("evidence"), "run[0]: #{reason}"
+      refute_includes rejected.fetch("evidence"), "review-app run selection is incomplete"
+    end
+  end
+
+  def test_review_app_full_commit_lookup_page_without_a_match_stops_selection
+    target = @contract.targets.first
+    repo = target.fetch("name")
+    newer = merged_pull_request_run(repo, "conclusion" => "failure", "run_started_at" => "2026-07-18T11:00:00Z")
+    older_valid = valid_review_run("html_url" => "https://example.invalid/older-valid")
+    page_size = FleetValidation::PublicGitHubProbe::COMMIT_PULLS_PAGE_SIZE
+    unrelated = Array.new(page_size) do |index|
+      commit_pull_request(
+        repo,
+        "number" => index + 1,
+        "base" => { "ref" => "release/#{index}", "repo" => { "full_name" => repo } }
+      )
+    end
+    client = commit_lookup_client(repo, [newer, older_valid], { "c" * 40 => unrelated })
+
+    status = review_app_status(public_github_probe(client:), repo, target, deploy_review_workflow)
+
+    assert_equal "unknown", status.fetch("status")
+    assert_includes status.fetch("evidence"), "pull request lookup filled one page of #{page_size} without a match"
+    assert_includes status.fetch("evidence"), "review-app run selection is incomplete"
+    refute_includes status.fetch("evidence"), "older-valid"
+  end
+
   def test_shared_smoke_reports_incomplete_discovery_when_all_workflow_reads_fail
     repo = "sanitized/demo"
     head = "a" * 40
@@ -2170,6 +2754,7 @@ class FleetHealthTest < Minitest::Test
     assert_includes workflow, "--live"
     assert_includes workflow, "actions/upload-artifact@v4"
     assert_includes workflow, "fleet-health.json"
+    assert_includes workflow, '>> "$GITHUB_STEP_SUMMARY"'
     assert_match(/\Av\d+\.\d+\.\d+\z/, manifest.dig("standing_health", "stable_release"))
     assert Gem::Version.correct?(manifest.dig("standing_health", "rsc_version"))
   end
@@ -2242,6 +2827,59 @@ class FleetHealthTest < Minitest::Test
         "base" => { "ref" => "main" }
       }]
     }.merge(overrides)
+  end
+
+  def deploy_review_workflow
+    {
+      "id" => 42,
+      "path" => ".github/workflows/cpflow-deploy-review-app.yml",
+      "name" => "Deploy review app",
+      "state" => "active"
+    }
+  end
+
+  # GitHub empties a run's pull_requests once its pull request closes.
+  def merged_pull_request_run(repo, overrides = {})
+    valid_review_run(
+      "head_repository" => { "full_name" => repo },
+      "html_url" => "https://example.invalid/merged-pr-run",
+      "pull_requests" => []
+    ).merge(overrides)
+  end
+
+  def commit_pull_request(repo, overrides = {})
+    {
+      "number" => 171,
+      "state" => "closed",
+      "merged_at" => "2026-07-18T11:00:00Z",
+      "head" => { "ref" => "feature/review-app", "sha" => "c" * 40, "repo" => { "full_name" => repo } },
+      "base" => { "ref" => "main", "repo" => { "full_name" => repo } }
+    }.merge(overrides)
+  end
+
+  def commit_lookup_client(repo, runs, pulls_by_sha)
+    requests = []
+    runs_path = "/repos/#{repo}/actions/workflows/42/runs?event=pull_request&per_page=100"
+    pulls_path = %r{\A/repos/#{Regexp.escape(repo)}/commits/(\h{40})/pulls\?per_page=100\z}
+    client = Object.new
+    client.define_singleton_method(:requests) { requests }
+    client.define_singleton_method(:get) do |path|
+      requests << path
+      next { "workflow_runs" => runs } if path == runs_path
+
+      match = pulls_path.match(path)
+      raise "unexpected path #{path}" unless match
+
+      response = pulls_by_sha.fetch(match[1])
+      raise response if response.is_a?(Exception)
+
+      response
+    end
+    client
+  end
+
+  def pull_request_lookups(client)
+    client.requests.count { |path| path.include?("/pulls?") }
   end
 
   def stable_registry_artifacts

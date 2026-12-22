@@ -9,6 +9,7 @@
 require "react_on_rails/prerender_error"
 require "react_on_rails/json_parse_error"
 require "react_on_rails/smart_error"
+require "react_on_rails/server_render_http_response"
 require "addressable/uri"
 require "react_on_rails/utils"
 require "react_on_rails/json_output"
@@ -23,6 +24,7 @@ module ReactOnRails
     include ReactOnRails::FontHelper
 
     COMPONENT_HTML_KEY = "componentHtml"
+    CSP_NONCE_OVERRIDE_FIBER_KEY = :react_on_rails_csp_nonce_override
     IMMEDIATE_HYDRATION_WARNING_MUTEX = Mutex.new
 
     class << self
@@ -272,7 +274,22 @@ module ReactOnRails
                        .new(react_component_name: "generic-js", options:)
 
       js_code = <<~JS
-        (function() {
+        (function(render) {
+          // A pooled JS context (for example mini_racer) keeps console.history between calls. Clear it before
+          // this call (an earlier call's promise callbacks may have logged after it returned) and after it.
+          var clearConsoleHistory = function() {
+            if (typeof console !== 'undefined') {
+              console.history = [];
+            }
+          };
+
+          clearConsoleHistory();
+          try {
+            return render();
+          } finally {
+            clearConsoleHistory();
+          }
+        })(function() {
           var htmlResult = '';
           var hasErrors = false;
           var renderingError = null;
@@ -291,7 +308,13 @@ module ReactOnRails
             htmlResult = ReactOnRails.handleError({e: e, name: null,
               jsCode: '#{escape_javascript(js_expression)}', serverSide: true});
             hasErrors = true;
-            var errorMessage = String(renderingError);
+            var errorMessage;
+            try {
+              errorMessage = String(renderingError);
+            } catch (stringConversionError) {
+              // String() throws for an object without a prototype (Object.create(null)): it has no toString.
+              errorMessage = Object.prototype.toString.call(renderingError);
+            }
             var errorStack = null;
             // Guard against non-Error throws (e.g., throw null / throw "string").
             // Boxed primitives (for example new Boolean(false)) are objects too.
@@ -312,7 +335,7 @@ module ReactOnRails
 
           var consoleReplayScript = ReactOnRails.getConsoleReplayScript();
           return ReactOnRails.prepareRenderResult(htmlResult, consoleReplayScript, hasErrors, renderingErrorObject);
-        })()
+        })
       JS
 
       result = ReactOnRails::ServerRenderingPool
@@ -371,8 +394,6 @@ module ReactOnRails
           end
         end
 
-        add_csp_nonce_to_context(result)
-
         if defined?(request) && request.present?
           # Check for encoding of the request's original_url and try to force-encoding the
           # URLs as UTF-8. This situation can occur in browsers that do not encode the
@@ -408,6 +429,10 @@ module ReactOnRails
       end
 
       context = @rails_context.merge(serverSide: server_side)
+      # Added per call rather than memoized: a component rendered for the Pro component
+      # cache sees a placeholder nonce (see csp_nonce), and that must not leak into the
+      # context later renders of the same request use.
+      add_csp_nonce_to_context(context)
       add_rsc_stream_observability_to_context(context)
       context
     end
@@ -722,10 +747,21 @@ module ReactOnRails
       )
     end
 
+    # Returns the CSP script nonce that framework-emitted scripts carry. React on Rails Pro
+    # sets CSP_NONCE_OVERRIDE_FIBER_KEY while it renders a component whose HTML it will
+    # cache, so every framework script in that HTML carries a random placeholder only the
+    # framework knows. Pro then swaps the placeholder for the serving request's nonce on
+    # every response, which leaves app markup carrying the request nonce unpromoted
+    # (issue #5267). Fiber storage scopes the override to that render and the async tasks
+    # it starts, so concurrent renders of other components keep the request nonce.
+    def csp_nonce
+      Fiber[CSP_NONCE_OVERRIDE_FIBER_KEY] || request_csp_nonce
+    end
+
     # Returns the CSP script nonce for the current request, or nil if CSP is not enabled.
     # Rails 5.2-6.0 use content_security_policy_nonce with no arguments.
     # Rails 6.1+ accept an optional directive argument.
-    def csp_nonce
+    def request_csp_nonce
       return unless respond_to?(:content_security_policy_nonce)
 
       begin
@@ -812,6 +848,10 @@ module ReactOnRails
       # include that key, so non-SSR/error paths skip this merge entirely.
       merge_server_rendered_client_props!(render_options, result) if result.is_a?(Hash)
 
+      # A render function can report an HTTP status or a redirect next to the HTML.
+      # The TanStack Router integration does this for route redirects, 404 and 500.
+      apply_server_render_http_response(render_options, result) if result.is_a?(Hash)
+
       # Setup the page_loaded_js, which is the same regardless of prerendering or not!
       # The reason is that React is smart about not doing extra work if the server rendering did its job.
       component_specification_tag = generate_component_script(render_options)
@@ -821,6 +861,21 @@ module ReactOnRails
         tag: component_specification_tag,
         result:
       }
+    end
+
+    def apply_server_render_http_response(render_options, result)
+      http_response = result["httpResponse"]
+      # `apply_http_response: false` on react_component turns this feature off for that component.
+      return if http_response.nil? || render_options.internal_option(:apply_http_response) == false
+
+      # `controller` is nil or missing when the helper runs outside a controller request.
+      current_controller = respond_to?(:controller) ? controller : nil
+      ReactOnRails::ServerRenderHttpResponse.apply(
+        http_response,
+        response: current_controller.respond_to?(:response) ? current_controller.response : nil,
+        current_path: current_controller.respond_to?(:request) ? current_controller.request&.fullpath : nil,
+        component_name: render_options.react_component_name
+      )
     end
 
     def merge_server_rendered_client_props!(render_options, result)

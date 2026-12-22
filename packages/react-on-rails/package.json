@@ -61,13 +61,9 @@
     "./@internal/sanitizeNonce": "./lib/sanitizeNonce.js",
     "./@internal/escapeScript": "./lib/escapeScript.js",
     "./@internal/rendererTeardown": "./lib/rendererTeardown.js",
+    "./@internal/hasServerRenderedContent": "./lib/hasServerRenderedContent.js",
     "./@internal/rootErrorHandlers": "./lib/rootErrorHandlers.js",
     "./@internal/isThenable": "./lib/isThenable.js",
-    "./@internal/base/client": "./lib/base/client.js",
-    "./@internal/base/full": {
-      "react-server": "./lib/base/full.rsc.js",
-      "default": "./lib/base/full.js"
-    },
     "./@internal/createReactOnRails": "./lib/createReactOnRails.js",
     "./@internal/capabilities/core": "./lib/capabilities/core.js",
     "./@internal/capabilities/ssr": {
