@@ -22,9 +22,14 @@ React on Rails is a Ruby gem + npm package that integrates React with Ruby on Ra
 - `.claude/skills`: symlink to `.agents/skills` so Claude Code exposes the
   repo-specific local skills kept by this checkout.
 - The React on Rails merge seam is
-  `script/pr-merge-ledger <PR> --strict`, followed by the applicable phase and
-  merge-authority gates in this `AGENTS.md`. Shaka merge preference is `ask`;
-  GitHub remains authoritative for merge queue and required checks.
+  `script/pr-merge-ledger <PR> --strict --shaka-reader <SHAKA> --trusted-ref <SHA>`,
+  followed by the applicable phase and merge-authority gates in this `AGENTS.md`.
+  `<SHAKA>` is the absolute path of the installed Shaka helper, outside this
+  checkout; `<SHA>` is the full current commit of the freshly fetched `origin/main`.
+  Both flags are required for a live strict run. If the screened reader is missing
+  or fails, stop and hold the merge; never fall back to a run without the flags.
+  Shaka merge preference is `ask`; GitHub remains authoritative for merge queue
+  and required checks.
 - `.agents/.rubocop.yml`: repo-owned lint config for agent helper scripts under
   `.agents/`.
 - If a tool or skill picker only exposes installed/global skills, treat those
@@ -198,7 +203,8 @@ Shaka typed policy (`version`, `base_branch`, `review`, `merge`, `branches`) liv
 - follow-up issue prefix: `Follow-up:`
 - changelog: `/CHANGELOG.md`, user-visible changes only; **[Pro]** scope tag;
   version-stamp via `rake update_changelog`
-- merge ledger: `script/pr-merge-ledger <PR> --strict`
+- merge ledger: `script/pr-merge-ledger <PR> --strict --shaka-reader <SHAKA> --trusted-ref <SHA>`
+  (see Reusable Workflows for both values)
 - review gate: `claude-review` is the preferred independent review check
 - approval-exempt: workflow, build-config, package-script, dependency, lockfile, and Pro
   edits on trusted assignments
