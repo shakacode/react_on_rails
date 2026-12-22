@@ -826,6 +826,7 @@ class DemoFleetUpgradeEdgeCaseTest < Minitest::Test
     assert_equal 0, code, out
     assert_equal 1, @runner.comments.size
     assert_includes @runner.comments.first["body"], "<!-- demo-fleet-upgrade:head=#{pushed_sha} -->"
+    assert_includes @runner.comments.first["body"], "react-on-rails-rsc"
   end
 
   def test_unverified_preexisting_remote_branch_is_refused_before_execution
@@ -1145,7 +1146,8 @@ class DemoFleetUpgradeHardeningTest < Minitest::Test
     assert_raises(JSON::ParserError) do
       DemoFleetUpgrade::JsLockfileInspector.locked_versions("package-lock.json", "", ["react-on-rails-pro"])
     end
-    pnpm = "importers:\n  .:\n    dependencies:\n      react-on-rails-pro:\n        version: 17.2.0(react@19.0.0)\n"
+    pnpm = "---\nbootstrap: true\n---\nimporters:\n  .:\n    dependencies:\n      react-on-rails-pro:\n        " \
+           "version: 17.2.0(react@19.0.0)\n"
     assert_equal({ "react-on-rails-pro" => "17.2.0" },
                  DemoFleetUpgrade::JsLockfileInspector.locked_versions("pnpm-lock.yaml", pnpm, ["react-on-rails-pro"]))
     yarn = "\"react-on-rails-pro@17.2.0\":\n  version \"17.2.0\"\n"
@@ -1154,15 +1156,26 @@ class DemoFleetUpgradeHardeningTest < Minitest::Test
   end
 
   def test_step_logs_redact_credentials
-    @runner.fail_outputs = { "bundle lock" => "REACT_ON_RAILS_PRO_LICENSE=secret_lic_123 https://u:tok_456@example.com\n" }
+    @runner.fail_outputs = {
+      "bundle lock" => "REACT_ON_RAILS_PRO_LICENSE=secret_lic_123 SENTRY_DSN=https://u:tok_456@example.com " \
+                       "\"npm_otp\": \"otp 999\" PRIVATE_KEY\\=priv_789\n"
+    }
     _out, code = run_cli("--execute")
 
     assert_equal 1, code
     log_text = File.read(File.join(@tmp, "work", "logs", "demo-app", "bundle-lock.log"))
-    refute_includes log_text, "secret_lic_123"
-    refute_includes log_text, "tok_456"
+    ["secret_lic_123", "tok_456", "otp 999", "priv_789"].each { |secret| refute_includes log_text, secret }
     assert_includes log_text, "REACT_ON_RAILS_PRO_LICENSE=[REDACTED]"
-    assert_includes log_text, "https://***@example.com"
+    assert_includes log_text, "SENTRY_DSN=[REDACTED]"
+  end
+
+  def test_no_push_retry_preserves_pin_changes_in_pr_body
+    _out, code = run_cli("--execute", "--no-push")
+    assert_equal 0, code
+
+    out, code = run_cli("--execute")
+    assert_equal 0, code, out
+    assert_includes @runner.prs.last.fetch("body"), "`17.2.0` | `17.2.1.rc.1`"
   end
 
   private

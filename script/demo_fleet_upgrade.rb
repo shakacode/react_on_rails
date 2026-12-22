@@ -38,7 +38,9 @@ module DemoFleetUpgrade
   EXTRA_LOCKFILES = %w[.pnp.cjs .pnp.loader.mjs].freeze
   TRUSTED_COMMENT_ASSOCIATIONS = %w[OWNER MEMBER COLLABORATOR].freeze
   SENSITIVE_LOG_PATTERN = /
-    (\b[A-Z0-9_]*(?:SECRET|TOKEN|KEY|PASSWORD|CREDENTIAL|PASSPHRASE|LICENSE)[A-Z0-9_]*\s*[=:]\s*)(\S+)
+    (["']?\b[A-Z0-9_]*(?:SECRET|TOKEN|KEY|PASSWORD|CREDENTIAL|CERT|PEM|PRIVATE|DSN|PASSPHRASE|LICENSE|OTP)
+    [A-Z0-9_]*["']?\s*(?:\\?=|:)\s*)
+    (?:"[^"\n]*"|'[^'\n]*'|\S+)
   /ix
   # Strips the parent process's Bundler and repo-local Git state so each demo runs in its own worktree.
   CHILD_ENV = %w[
@@ -239,7 +241,7 @@ module DemoFleetUpgrade
     module_function
 
     def locked_versions(filename, text, names)
-      return {} if names.empty? || text.nil?
+      return {} if text.nil?
 
       case filename
       when "package-lock.json" then npm_locked(text, names)
@@ -266,9 +268,10 @@ module DemoFleetUpgrade
     end
 
     def pnpm_locked(text, names)
-      data = YAML.safe_load(text, aliases: false)
-      raise Psych::SyntaxError.new("", 0, 0, 0, "root is not a YAML mapping", "") unless data.is_a?(Hash)
+      docs = YAML.safe_load_stream(text, aliases: false).select { |doc| doc.is_a?(Hash) }
+      raise Psych::SyntaxError.new("", 0, 0, 0, "root is not a YAML mapping", "") if docs.empty?
 
+      data = docs.last
       importers = data["importers"]
       root = importers.is_a?(Hash) ? importers["."] : data
       return {} unless root.is_a?(Hash)
@@ -634,7 +637,7 @@ module DemoFleetUpgrade
                        end)
         errors.concat(file_errors)
       end
-      errors << "No root or one-level Gemfile or package.json declares a React on Rails package" unless declared
+      errors << "No root Gemfile or root/one-level package.json declares a React on Rails package" unless declared
       errors.concat(unlisted_coordinated_errors(files))
       errors.concat(downgrade_errors(changes))
       lock_changes, lock_errors = stale_lock_changes(ref, chdir, changes, files)
@@ -966,7 +969,7 @@ module DemoFleetUpgrade
       plan = read_plan("HEAD", chdir: @worktree)
       raise NeedsAgent, plan[:errors].join("; ") unless plan[:errors].empty?
 
-      result.changes = plan.fetch(:changes)
+      result.changes = plan.fetch(:changes) unless plan.fetch(:changes).empty?
       plan.fetch(:files).keys.to_h do |path|
         full_path = File.join(@worktree, path)
         editor = path.end_with?("Gemfile") ? GemfileEditor : PackageJsonEditor
@@ -1187,7 +1190,8 @@ module DemoFleetUpgrade
     end
 
     def run_evidence(head:)
-      rows = result.changes.map { |c| "| `#{c['file']}` | `#{c['name']}` | `#{c['from']}` | `#{c['to']}` |" }
+      changes = result.changes.empty? ? read_plan("origin/#{@default_branch}").fetch(:changes) : result.changes
+      rows = changes.map { |c| "| `#{c['file']}` | `#{c['name']}` | `#{c['from']}` | `#{c['to']}` |" }
       <<~MARKDOWN.chomp
         | File | Package | Before | After |
         | --- | --- | --- | --- |
