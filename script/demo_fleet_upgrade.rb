@@ -243,23 +243,27 @@ module DemoFleetUpgrade
       when "yarn.lock" then yarn_locked(text, names)
       else {}
       end
-    rescue StandardError
-      {}
     end
 
     def npm_locked(text, names)
       data = JSON.parse(text)
-      packages = data["packages"]
-      deps = data["dependencies"]
+      raise JSON::ParserError, "root is not a JSON object" unless data.is_a?(Hash)
+
       names.each_with_object({}) do |name, found|
-        version = packages&.dig("node_modules/#{name}", "version") || deps&.dig(name, "version")
-        found[name] = version if version.is_a?(String)
+        version = npm_entry_version(data["packages"], "node_modules/#{name}") ||
+                  npm_entry_version(data["dependencies"], name)
+        found[name] = version if version
       end
+    end
+
+    def npm_entry_version(map, key)
+      entry = map.is_a?(Hash) ? map[key] : nil
+      entry.is_a?(Hash) && entry["version"].is_a?(String) ? entry["version"] : nil
     end
 
     def pnpm_locked(text, names)
       data = YAML.safe_load(text, aliases: false)
-      return {} unless data.is_a?(Hash)
+      raise Psych::SyntaxError.new("", 0, 0, 0, "root is not a YAML mapping", "") unless data.is_a?(Hash)
 
       importers = data["importers"]
       root = importers.is_a?(Hash) ? importers["."] : data
@@ -470,6 +474,7 @@ module DemoFleetUpgrade
       @slug = repo.fetch("name")
       @basename = @slug.split("/").last
       @clone = File.join(options.fetch(:demos_dir), @basename)
+      @branch_prefix = branch_prefix
       @branch = "#{branch_prefix}/react-on-rails-#{options.fetch(:version).gem}"
       @worktree = File.join(options.fetch(:work_dir), @basename)
       @log_dir = File.join(options.fetch(:work_dir), "logs", @basename)
@@ -626,14 +631,53 @@ module DemoFleetUpgrade
         errors.concat(file_errors)
       end
       errors << "No root or one-level Gemfile or package.json declares a React on Rails package" unless declared
-      changes.concat(stale_lock_changes(ref, chdir, changes, files))
+      errors.concat(unlisted_coordinated_errors(files))
+      errors.concat(downgrade_errors(changes))
+      lock_changes, lock_errors = stale_lock_changes(ref, chdir, changes, files)
+      changes.concat(lock_changes)
+      errors.concat(lock_errors)
       { changes:, errors:, files: }
+    end
+
+    def unlisted_coordinated_errors(files)
+      return [] unless repo["packages"].is_a?(Array) && !repo["packages"].empty?
+
+      files.flat_map { |path, text| unlisted_in_file(path, text) }
+    end
+
+    def unlisted_in_file(path, text)
+      is_gem = path.end_with?("Gemfile")
+      unlisted = (is_gem ? COORDINATED_GEMS : COORDINATED_NPM) - manifest_packages(is_gem ? "gem" : "npm")
+      return [] if unlisted.empty?
+
+      editor = is_gem ? GemfileEditor : PackageJsonEditor
+      unlisted.select { |name| editor.declares?(text, [name]) }.map do |name|
+        "#{path} declares unlisted coordinated package #{name}; update demo-fleet.yml or bump by hand"
+      end
+    end
+
+    def downgrade_errors(changes)
+      changes.filter_map do |change|
+        next unless downgrade?(change["from"], change["to"])
+
+        "#{change['file']} pins #{change['name']} to #{change['from']}, which is newer than target #{change['to']}; " \
+          "refusing downgrade"
+      end
+    end
+
+    def downgrade?(from_spec, to_version)
+      from_clean = from_spec.to_s.sub(/\A[~^=v\s]+/, "").tr("-", ".")
+      to_clean = to_version.to_s.sub(/\A[~^=v\s]+/, "").tr("-", ".")
+      Gem::Version.new(from_clean) > Gem::Version.new(to_clean)
+    rescue ArgumentError
+      false
     end
 
     # Gemfile.lock and JS lockfile entries still behind their pins, as after a hand edit of a manifest
     # alone, so the run regenerates the lock instead of reporting the repo up to date.
     def stale_lock_changes(ref, chdir, changes, files)
-      stale_gem_lock_changes(ref, chdir, changes) + stale_js_lock_changes(ref, chdir, changes, files)
+      js_changes, js_errors = stale_js_lock_changes(ref, chdir, changes, files)
+      [stale_gem_lock_changes(ref, chdir, changes) + js_changes, js_errors]
     end
 
     def stale_gem_lock_changes(ref, chdir, changes)
@@ -650,27 +694,43 @@ module DemoFleetUpgrade
     end
 
     def stale_js_lock_changes(ref, chdir, changes, files)
-      files.select { |path, _| File.basename(path) == "package.json" }.flat_map do |pkg_path, pkg_text|
-        stale_project_js_locks(ref, chdir, pkg_path, pkg_text, changes)
+      lock_changes = []
+      lock_errors = []
+      files.select { |path, _| File.basename(path) == "package.json" }.each do |pkg_path, pkg_text|
+        found, errors = stale_project_js_locks(ref, chdir, pkg_path, pkg_text, changes)
+        lock_changes.concat(found)
+        lock_errors.concat(errors)
       end
+      [lock_changes, lock_errors]
     end
 
     def stale_project_js_locks(ref, chdir, pkg_path, pkg_text, changes)
       dir = File.dirname(pkg_path)
       declared = npm_pins.keys.select { |name| PackageJsonEditor.declares?(pkg_text, [name]) }
       unpinned = declared - changes.select { |c| c["file"] == pkg_path }.map { |c| c["name"] }
-      LOCKFILES.keys.flat_map { |lock_name| stale_single_js_lock(ref, chdir, dir, lock_name, unpinned) }
+      found = []
+      errors = []
+      LOCKFILES.each_key do |lock_name|
+        stale, err = stale_single_js_lock(ref, chdir, dir, lock_name, unpinned)
+        found.concat(stale)
+        errors << err if err
+      end
+      [found, errors]
     end
 
     def stale_single_js_lock(ref, chdir, dir, lock_name, names)
       lock_path = dir == "." ? lock_name : "#{dir}/#{lock_name}"
       lock_text = show(ref, lock_path, chdir:)
-      return [] unless lock_text
+      return [[], nil] unless lock_text
 
-      JsLockfileInspector.locked_versions(lock_name, lock_text, names).filter_map do |name, locked|
+      locked = JsLockfileInspector.locked_versions(lock_name, lock_text, names)
+      stale = locked.filter_map do |name, ver|
         target = npm_pins.fetch(name)
-        { "file" => lock_path, "name" => name, "from" => locked, "to" => target } unless locked == target
+        { "file" => lock_path, "name" => name, "from" => ver, "to" => target } unless ver == target
       end
+      [stale, nil]
+    rescue JSON::ParserError, Psych::SyntaxError => e
+      [[], "#{lock_path} does not parse (#{e.message.lines.first&.strip}); update it by hand"]
     end
 
     def file_contents(ref, chdir:)
@@ -713,13 +773,22 @@ module DemoFleetUpgrade
       return [] if options[:offline]
 
       outcome = runner.run(["gh", "pr", "list", "--repo", @slug, "--state", "open", "--limit", "100",
-                            "--json", "url,headRefName,title,state"], chdir: @clone, timeout: 120)
+                            "--json", "url,headRefName,title,state,isCrossRepository"], chdir: @clone, timeout: 120)
       return nil unless outcome.success
 
-      JSON.parse(outcome.output).select do |pr|
-        (pr["state"].nil? || pr["state"] == "OPEN") &&
-          pr["headRefName"] != @branch && pr["title"].to_s.match?(/react[ _-]?on[ _-]?rails/i)
-      end
+      JSON.parse(outcome.output).select { |pr| competing_upgrade_pr?(pr) }
+    end
+
+    def competing_upgrade_pr?(pull_request)
+      return false if pull_request["isCrossRepository"] == true
+      return false unless pull_request["state"].nil? || pull_request["state"] == "OPEN"
+      return false if pull_request["headRefName"] == @branch
+
+      head = pull_request["headRefName"].to_s
+      title = pull_request["title"].to_s
+      head.start_with?("#{@branch_prefix}/") ||
+        title.match?(/\b(?:upgrade|bump|update)\b.*react[ _-]?on[ _-]?rails/i) ||
+        title.match?(/react[ _-]?on[ _-]?rails.*\b(?:upgrade|bump|update|rc|beta|\d+\.\d+)/i)
     end
 
     def related_pr_note
@@ -734,7 +803,8 @@ module DemoFleetUpgrade
       return if options[:offline]
 
       related = other_open_upgrade_prs
-      return if related.nil? || related.empty?
+      raise NeedsAgent, "Could not verify open upgrade PRs via gh pr list; check ownership manually" if related.nil?
+      return if related.empty?
 
       urls = related.map { |pr| pr["url"] }.join(" ")
       raise NeedsAgent,
@@ -754,11 +824,11 @@ module DemoFleetUpgrade
     # The worktree starts clean, so on failure every tracked change is the script's own; putting
     # those files back lets a rerun start over instead of refusing a dirty worktree.
     def upgrade_worktree
-      planned_files = apply_pins
+      expected_manifests = apply_pins
       regenerate_gem_lock
       regenerate_js_lock
       upgraded = changed_files
-      verify_allowed_upgrade_files!(upgraded, planned_files)
+      verify_allowed_upgrade_files!(upgraded, expected_manifests)
       upgrade_snapshot = snapshot_files(upgraded)
       run_smoke
       discard_smoke_changes(upgrade_snapshot)
@@ -768,11 +838,16 @@ module DemoFleetUpgrade
       raise
     end
 
-    def verify_allowed_upgrade_files!(upgraded, planned_files)
-      unexpected = upgraded.reject { |path| allowed_upgrade_file?(path, planned_files) }
-      return if unexpected.empty?
+    def verify_allowed_upgrade_files!(upgraded, expected_manifests)
+      unexpected = upgraded.reject { |path| allowed_upgrade_file?(path, expected_manifests.keys) }
+      unless unexpected.empty?
+        raise NeedsAgent, "Lock regeneration modified unexpected tracked files: #{unexpected.join(', ')}"
+      end
 
-      raise NeedsAgent, "Lock regeneration modified unexpected tracked files: #{unexpected.join(', ')}"
+      drifted = expected_manifests.reject { |path, bytes| File.binread(File.join(@worktree, path)) == bytes }.keys
+      return if drifted.empty?
+
+      raise NeedsAgent, "Lock regeneration modified manifest files beyond planned pins: #{drifted.join(', ')}"
     end
 
     def allowed_upgrade_file?(path, planned_files)
@@ -883,14 +958,14 @@ module DemoFleetUpgrade
       plan = read_plan("HEAD", chdir: @worktree)
       raise NeedsAgent, plan[:errors].join("; ") unless plan[:errors].empty?
 
-      plan.fetch(:files).each_key do |path|
+      plan.fetch(:files).keys.to_h do |path|
         full_path = File.join(@worktree, path)
         editor = path.end_with?("Gemfile") ? GemfileEditor : PackageJsonEditor
         pins = path.end_with?("Gemfile") ? gem_pins : npm_pins
         new_text, = editor.rewrite(File.read(full_path), pins)
         File.write(full_path, new_text)
+        [path, File.binread(full_path)]
       end
-      plan.fetch(:files).keys
     end
 
     def regenerate_gem_lock
@@ -980,9 +1055,10 @@ module DemoFleetUpgrade
       git("diff", "--name-only", "HEAD", chdir: @worktree).output.lines.map(&:strip).reject(&:empty?)
     end
 
-    # Smoke commands (tests, builds) can rewrite tracked artifacts or even already-updated lockfiles;
-    # revert extra paths and restore the pre-smoke snapshot so only the pin/lock edits are committed.
+    # Smoke commands (tests, builds) can rewrite tracked artifacts, stage edits, or mutate lockfiles;
+    # clear the index, revert extra paths, and restore the pre-smoke snapshot so only pin/lock edits commit.
     def discard_smoke_changes(upgrade_snapshot)
+      git("reset", "-q", "HEAD", chdir: @worktree)
       extra = changed_files - upgrade_snapshot.keys
       reset_paths(extra)
       upgrade_snapshot.each do |path, bytes|
@@ -998,6 +1074,7 @@ module DemoFleetUpgrade
     def commit_changes(changed)
       return false if changed.empty?
 
+      git("reset", "-q", "HEAD", chdir: @worktree)
       git("add", "--", *changed, chdir: @worktree)
       # Repository hooks run; a rejecting hook fails this repo with its log instead of being skipped.
       step("commit", ["git", "commit", "-m", commit_message], fatal: true)
@@ -1078,9 +1155,7 @@ module DemoFleetUpgrade
       return TRUSTED_COMMENT_ASSOCIATIONS.include?(association) unless association.nil?
 
       commenter = comment.dig("author", "login")
-      return commenter == pr_author if commenter && pr_author
-
-      true
+      !commenter.nil? && !pr_author.nil? && commenter == pr_author
     end
 
     def comment_rerun(pull_request, head:)
@@ -1155,11 +1230,23 @@ module DemoFleetUpgrade
     end
 
     def gem_versions(name)
-      JSON.parse(Net::HTTP.get(URI("https://rubygems.org/api/v1/versions/#{name}.json"))).map { |v| v["number"] }
+      response = Net::HTTP.get_response(URI("https://rubygems.org/api/v1/versions/#{name}.json"))
+      return [] if response.is_a?(Net::HTTPNotFound)
+      raise Error, "RubyGems lookup for #{name} returned HTTP #{response.code}" unless response.is_a?(Net::HTTPSuccess)
+
+      JSON.parse(response.body).map { |v| v["number"] }
+    rescue SocketError, SystemCallError, Timeout::Error, IOError, JSON::ParserError => e
+      raise Error, "RubyGems lookup for #{name} failed: #{e.message}"
     end
 
     def npm_published?(name, version)
-      Net::HTTP.get_response(URI("https://registry.npmjs.org/#{name}/#{version}")).is_a?(Net::HTTPSuccess)
+      response = Net::HTTP.get_response(URI("https://registry.npmjs.org/#{name}/#{version}"))
+      return true if response.is_a?(Net::HTTPSuccess)
+      return false if response.is_a?(Net::HTTPNotFound)
+
+      raise Error, "npm lookup for #{name}@#{version} returned HTTP #{response.code}"
+    rescue SocketError, SystemCallError, Timeout::Error, IOError => e
+      raise Error, "npm lookup for #{name}@#{version} failed: #{e.message}"
     end
   end
 

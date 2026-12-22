@@ -52,14 +52,16 @@ with each repo's own tools, runs a local install smoke (skipping provisional `ve
 commands), and opens one draft PR per repo:
 
 ```bash
-script/demo-fleet-upgrade 17.2.1.rc.1                  # dry run: hard_gate plan table only
-script/demo-fleet-upgrade 17.2.1.rc.1 --execute --json tmp/fleet-upgrade.json
+script/demo-fleet-upgrade <VERSION>                  # dry run: hard_gate plan table only
+script/demo-fleet-upgrade <VERSION> --execute --json tmp/fleet-upgrade.json
 ```
 
 It never merges, deploys, or force-pushes; it stops with `needs agent` when another open React on
-Rails upgrade PR already exists on a different branch, and reruns reuse the branch and PR. Give
-lanes only the rows whose status is `failed`, `needs agent`, `pr closed`, or `skipped`, or whose
-smoke failed. Every PR still needs its review-app deploy, smoke, and teardown from a lane.
+Rails upgrade PR already exists on a different branch (or when the open-PR check fails), and reruns
+reuse the branch and PR. It still opens a draft PR when local install smoke fails so a lane can
+pick up the branch. Hand failed, `needs agent`, `pr closed`, and `skipped` rows to lanes for
+remediation; passing rows still need their lane for the build/test ladder, review-app deploy,
+smoke, and teardown.
 
 ## Generate public standing-health evidence
 

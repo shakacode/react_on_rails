@@ -330,14 +330,15 @@ class FakeFleetRunner < DemoFleetUpgrade::CommandRunner
     when %w[pr list] then result(JSON.generate(@prs), true)
     when %w[pr view] then fake_pr_view(argv[3])
     when %w[pr comment]
-      @comments << File.read(argv[argv.index("--body-file") + 1])
+      @comments << { "body" => File.read(argv[argv.index("--body-file") + 1]),
+                     "author" => { "login" => "justin808" }, "authorAssociation" => "OWNER" }
       result("ok", true)
     when %w[pr create]
       url = "https://github.com/shakacode/demo-app/pull/#{@prs.size + 1}"
       head = argv[argv.index("--head") + 1]
       body = File.read(argv[argv.index("--body-file") + 1])
       @prs << { "number" => @prs.size + 1, "url" => url, "state" => "OPEN", "headRefName" => head, "body" => body,
-                "title" => "Upgrade React on Rails" }
+                "author" => { "login" => "justin808" }, "title" => "Upgrade React on Rails" }
       result("#{url}\n", true)
     else result("unexpected gh call", false)
     end
@@ -731,7 +732,7 @@ class DemoFleetUpgradeEdgeCaseTest < Minitest::Test
     assert_equal 1, code
     assert_match(/pr reused/, out)
     assert_equal 1, @runner.comments.size
-    comment = @runner.comments.first
+    comment = @runner.comments.first.fetch("body")
     assert_match(/Local smoke: \*\*fail \(js-install\)\*\*/, comment)
     assert_match(/pushed new commits/, comment)
   end
@@ -824,7 +825,7 @@ class DemoFleetUpgradeEdgeCaseTest < Minitest::Test
 
     assert_equal 0, code, out
     assert_equal 1, @runner.comments.size
-    assert_includes @runner.comments.first, "<!-- demo-fleet-upgrade:head=#{pushed_sha} -->"
+    assert_includes @runner.comments.first["body"], "<!-- demo-fleet-upgrade:head=#{pushed_sha} -->"
   end
 
   def test_unverified_preexisting_remote_branch_is_refused_before_execution
@@ -923,16 +924,17 @@ class DemoFleetUpgradeSecurityAndContractTest < Minitest::Test
       "repos" => [{ "name" => "shakacode/demo-app", "js_test" => "npm run provisional", "verify" => true,
                     "packages" => [
                       { "ecosystem" => "gem", "name" => "react_on_rails_pro" },
-                      { "ecosystem" => "npm", "name" => "react-on-rails-pro" }
+                      { "ecosystem" => "npm", "name" => "react-on-rails-pro" },
+                      { "ecosystem" => "npm", "name" => "react-on-rails" }
                     ] }]
     )
 
-    out, code = run_cli("--execute", "--no-push")
+    out, code = run_cli("--execute", "--no-push", "--bump", "npm:react-on-rails-rsc=19.3.1")
 
     assert_equal 0, code, out
     pkg = JSON.parse(File.read(File.join(@tmp, "work", "demo-app", "package.json")))
     assert_equal "17.2.1-rc.1", pkg.dig("dependencies", "react-on-rails-pro")
-    assert_equal "17.2.0", pkg.dig("overrides", "react-on-rails")
+    assert_equal "19.3.0", pkg.dig("dependencies", "react-on-rails-rsc")
     refute(@runner.calls.any? { |argv| argv.join(" ").include?("provisional") })
   end
 
@@ -993,6 +995,137 @@ class DemoFleetUpgradeSecurityAndContractTest < Minitest::Test
     out, code = run_cli("--execute")
     assert_equal 0, code, out
     assert_equal 2, @runner.comments.size
+  end
+
+  private
+
+  def manifest = @manifest_override || super
+end
+
+class DemoFleetUpgradeHardeningTest < Minitest::Test
+  include FleetFixture
+
+  def test_failed_competing_pr_check_fails_closed_before_worktree_creation
+    @runner.fail_steps = ["gh pr list"]
+
+    out, code = run_cli("--execute")
+
+    assert_equal 1, code
+    assert_match(/needs agent.*Could not verify open upgrade PRs/, out)
+    refute File.exist?(File.join(@tmp, "work", "demo-app"))
+    refute remote_branch_sha
+  end
+
+  def test_fork_and_unrelated_prs_do_not_block_execute
+    @runner.prs << { "number" => 8, "url" => "https://github.com/shakacode/demo-app/pull/8", "state" => "OPEN",
+                     "headRefName" => "fork/upgrade", "isCrossRepository" => true,
+                     "title" => "Upgrade React on Rails to 17.2.1" }
+    @runner.prs << { "number" => 9, "url" => "https://github.com/shakacode/demo-app/pull/9", "state" => "OPEN",
+                     "headRefName" => "docs/fix-link", "isCrossRepository" => false,
+                     "title" => "Fix React on Rails docs link" }
+
+    out, code = run_cli("--execute")
+
+    assert_equal 0, code, out
+    assert_includes out, "demo-app: pr opened"
+  end
+
+  def test_downgrade_target_is_refused_with_needs_agent
+    out, code = run_cli("--execute", version: "17.1.0")
+
+    assert_equal 1, code
+    assert_match(/needs agent.*refusing downgrade/, out)
+    refute remote_branch_sha
+  end
+
+  def test_malformed_js_lockfile_reports_needs_agent_instead_of_up_to_date
+    pkg = { "packageManager" => "npm@10.8.2",
+            "dependencies" => { "react-on-rails-pro" => "17.2.1-rc.1" },
+            "overrides" => { "react-on-rails" => "17.2.1-rc.1" } }
+    push_to_main(write: {
+                   "Gemfile" => %(source "https://rubygems.org"\ngem "react_on_rails_pro", "= 17.2.1.rc.1"\n),
+                   "Gemfile.lock" => "GEM\n  specs:\n    react_on_rails (17.2.1.rc.1)\n    " \
+                                     "react_on_rails_pro (17.2.1.rc.1)\n",
+                   "package.json" => "#{JSON.pretty_generate(pkg)}\n",
+                   "package-lock.json" => "{ broken json\n"
+                 })
+
+    out, code = run_cli
+
+    assert_equal 1, code
+    assert_match(/needs agent.*package-lock\.json does not parse/, out)
+  end
+
+  def test_lock_regeneration_mutating_manifest_content_stops_with_needs_agent
+    mutating_runner = Class.new(FakeFleetRunner) do
+      def fake_tool(argv, chdir)
+        if argv.include?("--package-lock-only")
+          pkg_path = File.join(chdir, "package.json")
+          File.write(pkg_path, "#{File.read(pkg_path)}// mutated\n")
+        end
+        super
+      end
+    end
+    @runner = mutating_runner.new
+
+    out, code = run_cli("--execute")
+
+    assert_equal 1, code
+    assert_match(/needs agent.*modified manifest files beyond planned pins: package\.json/, out)
+    refute remote_branch_sha
+  end
+
+  def test_smoke_staging_then_reverting_working_tree_file_does_not_leak_into_commit
+    push_to_main(write: { "tracked.txt" => "clean\n" })
+    sneaky_runner = Class.new(FakeFleetRunner) do
+      def fake_tool(argv, chdir)
+        if argv.first == "bash"
+          File.write(File.join(chdir, "tracked.txt"), "staged secret\n")
+          Open3.capture2e("git", "-C", chdir, "add", "tracked.txt")
+          File.write(File.join(chdir, "tracked.txt"), "clean\n")
+          return result("ok", true)
+        end
+        super
+      end
+    end
+    @runner = sneaky_runner.new
+    @js_test = "npm test"
+
+    out, code = run_cli("--execute")
+
+    assert_equal 0, code, out
+    assert_equal "clean", sh("git", "--git-dir", @remote, "show", "#{BRANCH}:tracked.txt")
+    changed = sh("git", "--git-dir", @remote, "diff", "--name-only", "main", BRANCH).split
+    refute_includes changed, "tracked.txt"
+  end
+
+  def test_missing_comment_identity_does_not_suppress_evidence_comment
+    run_cli("--execute")
+    head = remote_branch_sha
+    @runner.prs.last["body"] = "plain body"
+    @runner.comments << { "body" => "<!-- demo-fleet-upgrade:head=#{head} -->\n" \
+                                    "<!-- demo-fleet-upgrade:smoke=pass (bundle-install, js-install) -->" }
+
+    out, code = run_cli("--execute")
+
+    assert_equal 0, code, out
+    assert_equal 2, @runner.comments.size
+  end
+
+  def test_unlisted_coordinated_package_override_reports_needs_agent
+    @manifest_override = DemoFleetUpgrade::Manifest.new(
+      "defaults" => { "branch_prefix" => "chore/demo-fleet", "package_manager" => "npm" },
+      "repos" => [{ "name" => "shakacode/demo-app",
+                    "packages" => [
+                      { "ecosystem" => "gem", "name" => "react_on_rails_pro" },
+                      { "ecosystem" => "npm", "name" => "react-on-rails-pro" }
+                    ] }]
+    )
+
+    out, code = run_cli
+
+    assert_equal 1, code
+    assert_match(/needs agent.*declares unlisted coordinated package react-on-rails/, out)
   end
 
   private
