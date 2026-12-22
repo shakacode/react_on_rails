@@ -43,18 +43,23 @@ must never replace another pack's durable result ledger.
 
 ## Open the first upgrade PRs with the script
 
-Once `APP_WORK_ALLOWED` is recorded, let `script/demo-fleet-upgrade` do the mechanical bump in
-every app instead of a lane per repo. It pins the coordinated gems and npm packages, regenerates
-lockfiles with each repo's own tools, runs a local install smoke, and opens one draft PR per repo:
+Once `APP_WORK_ALLOWED` is recorded and per-repository ownership is confirmed, let
+`script/demo-fleet-upgrade` do the mechanical bump in `tier: hard_gate` apps instead of a lane per
+repo (`tier: soft_track` repositories stay report-only and are not mutated by `--execute`). It pins
+the coordinated gems and npm packages declared in each repo's `packages` manifest entry (pass
+`--bump npm:react-on-rails-rsc=VERSION` when the RSC candidate also changes), regenerates lockfiles
+with each repo's own tools, runs a local install smoke (skipping provisional `verify: true`
+commands), and opens one draft PR per repo:
 
 ```bash
-script/demo-fleet-upgrade 17.2.1.rc.1                  # dry run: plan table only
+script/demo-fleet-upgrade 17.2.1.rc.1                  # dry run: hard_gate plan table only
 script/demo-fleet-upgrade 17.2.1.rc.1 --execute --json tmp/fleet-upgrade.json
 ```
 
-It never merges, deploys, or force-pushes, and reruns reuse the branch and PR. Give lanes only
-the rows whose status is `failed`, `needs agent`, `pr closed`, or `skipped`, or whose smoke failed. Every PR
-still needs its review-app deploy, smoke, and teardown from a lane.
+It never merges, deploys, or force-pushes; it stops with `needs agent` when another open React on
+Rails upgrade PR already exists on a different branch, and reruns reuse the branch and PR. Give
+lanes only the rows whose status is `failed`, `needs agent`, `pr closed`, or `skipped`, or whose
+smoke failed. Every PR still needs its review-app deploy, smoke, and teardown from a lane.
 
 ## Generate public standing-health evidence
 

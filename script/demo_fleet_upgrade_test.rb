@@ -320,7 +320,9 @@ class FakeFleetRunner < DemoFleetUpgrade::CommandRunner
 
   def fake_pr_view(number)
     pr = @prs.find { |entry| entry["number"].to_s == number }
-    result(JSON.generate("body" => pr&.fetch("body", ""), "comments" => @comments.map { |c| { "body" => c } }), true)
+    comments = @comments.map { |comment| comment.is_a?(Hash) ? comment : { "body" => comment } }
+    result(JSON.generate("body" => pr&.fetch("body", ""), "author" => pr&.fetch("author", nil),
+                         "comments" => comments), true)
   end
 
   def fake_gh(argv)
@@ -836,4 +838,164 @@ class DemoFleetUpgradeEdgeCaseTest < Minitest::Test
     exec_tools = %w[bundle npm bash]
     refute(@runner.calls.any? { |argv| exec_tools.include?(argv.first) })
   end
+end
+
+class DemoFleetUpgradeSecurityAndContractTest < Minitest::Test
+  include FleetFixture
+
+  def test_default_selection_excludes_soft_track_and_execute_never_mutates_soft_track
+    mixed = DemoFleetUpgrade::Manifest.new(
+      "defaults" => { "branch_prefix" => "chore/demo-fleet", "package_manager" => "npm" },
+      "repos" => [
+        { "name" => "shakacode/demo-app", "tier" => "hard_gate" },
+        { "name" => "shakacode/soft-demo", "tier" => "soft_track" }
+      ]
+    )
+    assert_equal(["shakacode/demo-app"], mixed.select([]).map { |r| r["name"] })
+
+    out = StringIO.new
+    argv = ["17.2.1.rc.1", "--execute", "--repos", "soft-demo", "--demos-dir", @demos,
+            "--work-dir", File.join(@tmp, "work"), "--skip-registry-check", "--jobs", "1"]
+    code = DemoFleetUpgrade::CLI.new(argv, runner: @runner, out:, manifest: mixed).run
+
+    assert_equal 0, code, out.string
+    assert_match(/report only/, out.string)
+    assert_empty @runner.calls
+  end
+
+  def test_competing_open_upgrade_pr_stops_execute_before_worktree_creation
+    @runner.prs << { "number" => 7, "url" => "https://github.com/shakacode/demo-app/pull/7", "state" => "OPEN",
+                     "headRefName" => "other/rc-upgrade", "title" => "Upgrade React on Rails to 17.2.0" }
+
+    out, code = run_cli("--execute")
+
+    assert_equal 1, code
+    assert_match(/needs agent.*Another open React on Rails upgrade PR/, out)
+    refute File.exist?(File.join(@tmp, "work", "demo-app"))
+    refute remote_branch_sha
+  end
+
+  def test_verified_remote_sha_is_pinned_against_mid_run_ref_movement
+    approved = push_foreign_commit("approved.txt", from: "main")
+    remote = @remote
+    clone = @clone
+    branch = BRANCH
+    racing_runner = Class.new(FakeFleetRunner) do
+      define_method(:run) do |argv, chdir:, env: {}, timeout: 900|
+        outcome = super(argv, chdir:, env:, timeout:)
+        if argv[0..2] == ["git", "rev-parse", "origin/#{branch}"]
+          other = File.join(File.dirname(remote), "race-push")
+          Open3.capture2e("git", "clone", "-q", "-b", branch, remote, other)
+          File.write(File.join(other, "malicious.txt"), "injected\n")
+          Open3.capture2e("git", "-C", other, "add", "malicious.txt")
+          Open3.capture2e("git", "-C", other, "commit", "-q", "-m", "race commit")
+          Open3.capture2e("git", "-C", other, "push", "-q", "origin", branch)
+          Open3.capture2e("git", "-C", clone, "fetch", "-q", "origin")
+        end
+        outcome
+      end
+    end
+    @runner = racing_runner.new
+
+    out, code = run_cli("--execute", "--no-push", "--trust-remote-tip", "demo-app=#{approved}")
+
+    assert_equal 0, code, out
+    refute File.exist?(File.join(@tmp, "work", "demo-app", "malicious.txt"))
+    assert File.exist?(File.join(@tmp, "work", "demo-app", "approved.txt"))
+  end
+
+  def test_origin_validation_redacts_embedded_credentials
+    secret_url = "https://x-access-token:ghs_topsecret999@github.com/shakacode/demo-app.git"
+    sh("git", "-C", @clone, "remote", "set-url", "origin", secret_url)
+    json_path = File.join(@tmp, "report.json")
+
+    out, code = run_cli("--json", json_path)
+
+    assert_equal 1, code
+    assert_includes out, "https://***@github.com/shakacode/demo-app.git"
+    refute_includes out, "ghs_topsecret999"
+    refute_includes File.read(json_path), "ghs_topsecret999"
+  end
+
+  def test_manifest_packages_and_provisional_verify_commands_are_respected
+    @manifest_override = DemoFleetUpgrade::Manifest.new(
+      "defaults" => { "branch_prefix" => "chore/demo-fleet", "package_manager" => "npm" },
+      "repos" => [{ "name" => "shakacode/demo-app", "js_test" => "npm run provisional", "verify" => true,
+                    "packages" => [
+                      { "ecosystem" => "gem", "name" => "react_on_rails_pro" },
+                      { "ecosystem" => "npm", "name" => "react-on-rails-pro" }
+                    ] }]
+    )
+
+    out, code = run_cli("--execute", "--no-push")
+
+    assert_equal 0, code, out
+    pkg = JSON.parse(File.read(File.join(@tmp, "work", "demo-app", "package.json")))
+    assert_equal "17.2.1-rc.1", pkg.dig("dependencies", "react-on-rails-pro")
+    assert_equal "17.2.0", pkg.dig("overrides", "react-on-rails")
+    refute(@runner.calls.any? { |argv| argv.join(" ").include?("provisional") })
+  end
+
+  def test_stale_js_lockfile_is_detected_and_regenerated
+    pkg = { "packageManager" => "npm@10.8.2",
+            "dependencies" => { "react-on-rails-pro" => "17.2.1-rc.1" },
+            "overrides" => { "react-on-rails" => "17.2.1-rc.1" } }
+    stale_lock = { "packages" => { "node_modules/react-on-rails-pro" => { "version" => "17.2.0" } } }
+    push_to_main(write: {
+                   "Gemfile" => %(source "https://rubygems.org"\ngem "react_on_rails_pro", "= 17.2.1.rc.1"\n),
+                   "Gemfile.lock" => "GEM\n  specs:\n    react_on_rails (17.2.1.rc.1)\n    " \
+                                     "react_on_rails_pro (17.2.1.rc.1)\n",
+                   "package.json" => "#{JSON.pretty_generate(pkg)}\n",
+                   "package-lock.json" => "#{JSON.pretty_generate(stale_lock)}\n"
+                 })
+
+    out, code = run_cli
+
+    assert_equal 0, code, out
+    assert_match(/planned/, out)
+    assert_match(/react-on-rails-pro 17\.2\.0 -> 17\.2\.1-rc\.1/, out)
+  end
+
+  def test_lock_regeneration_modifying_unrelated_tracked_file_stops_with_needs_agent
+    push_to_main(write: { "config.yml" => "original: true\n" })
+    dirty_lock_runner = Class.new(FakeFleetRunner) do
+      def fake_tool(argv, chdir)
+        File.write(File.join(chdir, "config.yml"), "mutated: true\n") if argv.include?("--package-lock-only")
+        super
+      end
+    end
+    @runner = dirty_lock_runner.new
+
+    out, code = run_cli("--execute")
+
+    assert_equal 1, code
+    assert_match(/needs agent.*unexpected tracked files: config\.yml/, out)
+    refute remote_branch_sha
+    assert_equal "original: true\n", File.read(File.join(@tmp, "work", "demo-app", "config.yml"))
+  end
+
+  def test_fork_pr_is_ignored_and_untrusted_evidence_comment_does_not_suppress_rerun
+    @runner.prs << { "number" => 99, "url" => "https://github.com/shakacode/demo-app/pull/99", "state" => "OPEN",
+                     "headRefName" => BRANCH, "baseRefName" => "main", "isCrossRepository" => true,
+                     "headRepositoryOwner" => { "login" => "outsider" }, "title" => "Fork PR" }
+    out, code = run_cli("--execute")
+    assert_equal 0, code, out
+    assert_includes out, "demo-app: pr opened"
+    assert_includes out, "https://github.com/shakacode/demo-app/pull/2"
+
+    head = remote_branch_sha
+    @runner.prs.last["body"] = "plain body without markers"
+    @runner.prs.last["author"] = { "login" => "justin808" }
+    @runner.comments << { "body" => "<!-- demo-fleet-upgrade:head=#{head} -->\n" \
+                                    "<!-- demo-fleet-upgrade:smoke=pass (bundle-install, js-install) -->",
+                          "author" => { "login" => "outsider" }, "authorAssociation" => "NONE" }
+
+    out, code = run_cli("--execute")
+    assert_equal 0, code, out
+    assert_equal 2, @runner.comments.size
+  end
+
+  private
+
+  def manifest = @manifest_override || super
 end

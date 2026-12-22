@@ -34,6 +34,8 @@ module DemoFleetUpgrade
   LOCKFILES = {
     "package-lock.json" => "npm", "pnpm-lock.yaml" => "pnpm", "yarn.lock" => "yarn"
   }.freeze
+  EXTRA_LOCKFILES = %w[.pnp.cjs .pnp.loader.mjs].freeze
+  TRUSTED_COMMENT_ASSOCIATIONS = %w[OWNER MEMBER COLLABORATOR].freeze
   # Strips the parent process's Bundler and repo-local Git state so each demo runs in its own worktree.
   CHILD_ENV = %w[
     BUNDLE_GEMFILE BUNDLE_BIN_PATH BUNDLER_SETUP BUNDLER_VERSION RUBYOPT RUBYLIB
@@ -228,6 +230,73 @@ module DemoFleetUpgrade
     end
   end
 
+  # Reads locked npm package versions from package-lock.json, pnpm-lock.yaml, and yarn.lock.
+  module JsLockfileInspector
+    module_function
+
+    def locked_versions(filename, text, names)
+      return {} if names.empty? || text.nil? || text.empty?
+
+      case filename
+      when "package-lock.json" then npm_locked(text, names)
+      when "pnpm-lock.yaml" then pnpm_locked(text, names)
+      when "yarn.lock" then yarn_locked(text, names)
+      else {}
+      end
+    rescue StandardError
+      {}
+    end
+
+    def npm_locked(text, names)
+      data = JSON.parse(text)
+      packages = data["packages"]
+      deps = data["dependencies"]
+      names.each_with_object({}) do |name, found|
+        version = packages&.dig("node_modules/#{name}", "version") || deps&.dig(name, "version")
+        found[name] = version if version.is_a?(String)
+      end
+    end
+
+    def pnpm_locked(text, names)
+      data = YAML.safe_load(text, aliases: false)
+      return {} unless data.is_a?(Hash)
+
+      importers = data["importers"]
+      root = importers.is_a?(Hash) ? importers["."] : data
+      return {} unless root.is_a?(Hash)
+
+      names.each_with_object({}) do |name, found|
+        version = pnpm_root_version(root, name)
+        found[name] = version if version
+      end
+    end
+
+    def pnpm_root_version(root, name)
+      %w[dependencies devDependencies optionalDependencies].each do |section|
+        entry = root.dig(section, name)
+        raw = entry.is_a?(Hash) ? entry["version"] : entry
+        next unless raw.is_a?(String)
+
+        return raw.sub(/\(.+\)\z/, "")
+      end
+      nil
+    end
+
+    def yarn_locked(text, names)
+      found = {}
+      current = nil
+      text.each_line do |line|
+        if !line.start_with?(" ", "\t", "#") && line.include?(":")
+          current = names.find { |name| line.match?(/(?:\A|["',\s])#{Regexp.escape(name)}@/) }
+        elsif current && line =~ /\A\s+version[:\s]+"?([^"\s]+)"?/
+          found[current] ||= Regexp.last_match(1)
+          current = nil
+        end
+      end
+      found
+    end
+  end
+
   # Reads demo-fleet.yml and resolves each repo's defaults.
   class Manifest
     attr_reader :repos, :branch_prefix
@@ -249,7 +318,10 @@ module DemoFleetUpgrade
     end
 
     def select(filters)
-      return repos.uniq { |repo| repo["name"] } if filters.empty?
+      if filters.empty?
+        return repos.select { |repo| repo.fetch("tier", "hard_gate") == "hard_gate" }
+                    .uniq { |repo| repo["name"] }
+      end
 
       selected = filters.map do |filter|
         repos.find { |repo| [repo["name"], repo["name"].split("/").last].include?(filter) } ||
@@ -419,6 +491,8 @@ module DemoFleetUpgrade
     private
 
     def upgrade
+      return finish_soft_track if soft_track_execute?
+
       prepare_clone
       plan = read_plan(start_ref)
       result.changes = plan.fetch(:changes)
@@ -427,6 +501,12 @@ module DemoFleetUpgrade
 
       options[:dry_run] ? dry_run_finish : execute
       result
+    end
+
+    def soft_track_execute? = !options[:dry_run] && repo["tier"] == "soft_track"
+
+    def finish_soft_track
+      finish("report only", "soft_track repositories are report-only and not mutated by --execute")
     end
 
     def finish(status, error)
@@ -450,14 +530,24 @@ module DemoFleetUpgrade
       raise SkipRepo, "No local clone at #{@clone} (clone #{@slug} there first)" unless File.directory?(git_dir)
 
       # The configured fetch and push URLs, before any insteadOf rewrite, must name the manifest repo on GitHub.
+      verify_origin_urls!
+      git("fetch", "--prune", "origin") unless options[:no_fetch]
+      @default_branch = detect_default_branch
+    end
+
+    def verify_origin_urls!
       urls = %w[url pushurl].flat_map do |key|
         git("config", "--get-all", "remote.origin.#{key}", allow_failure: true).output.lines.map(&:strip)
       end
       wrong = urls.reject { |url| github_origin?(url) }
-      raise Error, "#{@clone} origin #{wrong.join(', ')} is not github.com/#{@slug}" if urls.empty? || wrong.any?
+      return unless urls.empty? || wrong.any?
 
-      git("fetch", "--prune", "origin") unless options[:no_fetch]
-      @default_branch = detect_default_branch
+      redacted = wrong.map { |url| sanitize_url(url) }
+      raise Error, "#{@clone} origin #{redacted.join(', ')} is not github.com/#{@slug}"
+    end
+
+    def sanitize_url(url)
+      url.sub(%r{\A([a-z][a-z0-9+.-]*://)[^/@]+@}i, '\1***@')
     end
 
     def github_origin?(url)
@@ -486,24 +576,28 @@ module DemoFleetUpgrade
     end
 
     def remote_branch_trusted?(remote_sha)
-      return true if ancestor?("origin/#{@branch}", "origin/#{@default_branch}")
-      return true if ref_exists?("refs/heads/#{@branch}") && ancestor?("origin/#{@branch}", "refs/heads/#{@branch}")
+      return true if ancestor?(remote_sha, "origin/#{@default_branch}")
+      return true if ref_exists?("refs/heads/#{@branch}") && ancestor?(remote_sha, "refs/heads/#{@branch}")
 
       trusted = options.fetch(:trusted_remote_tips, {})
       [trusted[@basename], trusted[@slug]].include?(remote_sha)
     end
 
     # Never execute Bundler, npm, or smoke commands against an unverified remote upgrade branch.
+    # Pin @verified_remote_sha so subsequent worktree creation and merges cannot drift to a newer fetch.
     def verify_remote_branch_provenance!
+      @verified_remote_sha = nil
       return unless remote_branch?
 
       remote_sha = git("rev-parse", "origin/#{@branch}").output.strip
-      return if remote_branch_trusted?(remote_sha)
+      unless remote_branch_trusted?(remote_sha)
+        raise NeedsAgent,
+              "Remote branch origin/#{@branch} is at unverified commit #{remote_sha}; inspect " \
+              "`git diff origin/#{@default_branch}..origin/#{@branch}` and rerun with " \
+              "--trust-remote-tip #{@basename}=#{remote_sha}"
+      end
 
-      raise NeedsAgent,
-            "Remote branch origin/#{@branch} is at unverified commit #{remote_sha}; inspect " \
-            "`git diff origin/#{@default_branch}..origin/#{@branch}` and rerun with " \
-            "--trust-remote-tip #{@basename}=#{remote_sha}"
+      @verified_remote_sha = remote_sha
     end
 
     def show(ref, path, chdir: @clone)
@@ -532,22 +626,50 @@ module DemoFleetUpgrade
         errors.concat(file_errors)
       end
       errors << "No root or one-level Gemfile or package.json declares a React on Rails package" unless declared
-      changes.concat(stale_lock_changes(ref, chdir, changes))
+      changes.concat(stale_lock_changes(ref, chdir, changes, files))
       { changes:, errors:, files: }
     end
 
-    # Gemfile.lock entries still behind their pins, as after a hand edit of the Gemfile alone, so the
-    # run regenerates the lock instead of reporting the repo up to date.
-    def stale_lock_changes(ref, chdir, changes)
+    # Gemfile.lock and JS lockfile entries still behind their pins, as after a hand edit of a manifest
+    # alone, so the run regenerates the lock instead of reporting the repo up to date.
+    def stale_lock_changes(ref, chdir, changes, files)
+      stale_gem_lock_changes(ref, chdir, changes) + stale_js_lock_changes(ref, chdir, changes, files)
+    end
+
+    def stale_gem_lock_changes(ref, chdir, changes)
       lock = show(ref, "Gemfile.lock", chdir:)
       return [] unless lock
 
-      pinned = changes.map { |change| change["name"] }
+      pinned = changes.select { |c| c["file"] == "Gemfile" }.map { |c| c["name"] }
       GemfileEditor.locked_versions(lock, gem_pins.keys).filter_map do |name, locked|
         target = gem_pins.fetch(name)
         next if locked == target || pinned.include?(name)
 
         { "file" => "Gemfile.lock", "name" => name, "from" => locked, "to" => target }
+      end
+    end
+
+    def stale_js_lock_changes(ref, chdir, changes, files)
+      files.select { |path, _| File.basename(path) == "package.json" }.flat_map do |pkg_path, pkg_text|
+        stale_project_js_locks(ref, chdir, pkg_path, pkg_text, changes)
+      end
+    end
+
+    def stale_project_js_locks(ref, chdir, pkg_path, pkg_text, changes)
+      dir = File.dirname(pkg_path)
+      declared = npm_pins.keys.select { |name| PackageJsonEditor.declares?(pkg_text, [name]) }
+      unpinned = declared - changes.select { |c| c["file"] == pkg_path }.map { |c| c["name"] }
+      LOCKFILES.keys.flat_map { |lock_name| stale_single_js_lock(ref, chdir, dir, lock_name, unpinned) }
+    end
+
+    def stale_single_js_lock(ref, chdir, dir, lock_name, names)
+      lock_path = dir == "." ? lock_name : "#{dir}/#{lock_name}"
+      lock_text = show(ref, lock_path, chdir:)
+      return [] unless lock_text
+
+      JsLockfileInspector.locked_versions(lock_name, lock_text, names).filter_map do |name, locked|
+        target = npm_pins.fetch(name)
+        { "file" => lock_path, "name" => name, "from" => locked, "to" => target } unless locked == target
       end
     end
 
@@ -558,14 +680,25 @@ module DemoFleetUpgrade
       paths.to_h { |path| [path, show(ref, path, chdir:)] }.compact
     end
 
+    def manifest_packages(ecosystem)
+      entries = repo["packages"]
+      return nil unless entries.is_a?(Array) && !entries.empty?
+
+      entries.select { |entry| entry["ecosystem"] == ecosystem }.map { |entry| entry["name"] }
+    end
+
     def gem_pins
-      COORDINATED_GEMS.to_h { |name| [name, options.fetch(:version).gem] }
-                      .merge(options.fetch(:extra_bumps).fetch("gem", {}))
+      pins = COORDINATED_GEMS.to_h { |name| [name, options.fetch(:version).gem] }
+                             .merge(options.fetch(:extra_bumps).fetch("gem", {}))
+      allowed = manifest_packages("gem")
+      allowed ? pins.slice(*allowed) : pins
     end
 
     def npm_pins
-      COORDINATED_NPM.to_h { |name| [name, options.fetch(:version).npm] }
-                     .merge(options.fetch(:extra_bumps).fetch("npm", {}))
+      pins = COORDINATED_NPM.to_h { |name| [name, options.fetch(:version).npm] }
+                            .merge(options.fetch(:extra_bumps).fetch("npm", {}))
+      allowed = manifest_packages("npm")
+      allowed ? pins.slice(*allowed) : pins
     end
 
     def dry_run_finish
@@ -576,22 +709,41 @@ module DemoFleetUpgrade
     end
 
     # Other open upgrade PRs (an earlier RC's lane, Dependabot) that an agent may need to reconcile.
-    def related_pr_note
+    def other_open_upgrade_prs
       return [] if options[:offline]
 
       outcome = runner.run(["gh", "pr", "list", "--repo", @slug, "--state", "open", "--limit", "100",
-                            "--json", "url,headRefName,title"], chdir: @clone, timeout: 120)
-      return ["could not list open PRs"] unless outcome.success
+                            "--json", "url,headRefName,title,state"], chdir: @clone, timeout: 120)
+      return nil unless outcome.success
 
-      related = JSON.parse(outcome.output).select do |pr|
-        pr["headRefName"] != @branch && pr["title"].match?(/react[ _-]?on[ _-]?rails/i)
+      JSON.parse(outcome.output).select do |pr|
+        (pr["state"].nil? || pr["state"] == "OPEN") &&
+          pr["headRefName"] != @branch && pr["title"].to_s.match?(/react[ _-]?on[ _-]?rails/i)
       end
+    end
+
+    def related_pr_note
+      related = other_open_upgrade_prs
+      return ["could not list open PRs"] if related.nil?
+
       urls = related.map { |pr| pr["url"] }
       urls.empty? ? [] : ["other open upgrade PRs: #{urls.join(' ')}"]
     end
 
+    def verify_no_competing_upgrade_pr!
+      return if options[:offline]
+
+      related = other_open_upgrade_prs
+      return if related.nil? || related.empty?
+
+      urls = related.map { |pr| pr["url"] }.join(" ")
+      raise NeedsAgent,
+            "Another open React on Rails upgrade PR already exists (#{urls}); reconcile ownership before executing"
+    end
+
     def execute
       verify_remote_branch_provenance!
+      verify_no_competing_upgrade_pr!
       prepare_worktree
       committed = upgrade_worktree
       return finish(committed ? "committed locally" : "no changes", nil) if options[:no_push]
@@ -602,16 +754,33 @@ module DemoFleetUpgrade
     # The worktree starts clean, so on failure every tracked change is the script's own; putting
     # those files back lets a rerun start over instead of refusing a dirty worktree.
     def upgrade_worktree
-      apply_pins
+      planned_files = apply_pins
       regenerate_gem_lock
       regenerate_js_lock
-      upgrade_snapshot = snapshot_files(changed_files)
+      upgraded = changed_files
+      verify_allowed_upgrade_files!(upgraded, planned_files)
+      upgrade_snapshot = snapshot_files(upgraded)
       run_smoke
       discard_smoke_changes(upgrade_snapshot)
       commit_changes(upgrade_snapshot.keys)
     rescue StandardError
       restore_own_edits
       raise
+    end
+
+    def verify_allowed_upgrade_files!(upgraded, planned_files)
+      unexpected = upgraded.reject { |path| allowed_upgrade_file?(path, planned_files) }
+      return if unexpected.empty?
+
+      raise NeedsAgent, "Lock regeneration modified unexpected tracked files: #{unexpected.join(', ')}"
+    end
+
+    def allowed_upgrade_file?(path, planned_files)
+      return true if planned_files.include?(path) || path == "Gemfile.lock"
+      return false unless path.count("/") <= 1
+
+      base = File.basename(path)
+      LOCKFILES.key?(base) || EXTRA_LOCKFILES.include?(base)
     end
 
     # Best effort: a cleanup failure must not replace the error that is being reported.
@@ -674,7 +843,8 @@ module DemoFleetUpgrade
         if ref_exists?("refs/heads/#{@branch}")
           git("worktree", "add", @worktree, @branch)
         else
-          git("worktree", "add", "--no-track", "-b", @branch, @worktree, start_ref)
+          base_ref = @verified_remote_sha || "origin/#{@default_branch}"
+          git("worktree", "add", "--no-track", "-b", @branch, @worktree, base_ref)
         end
       end
       fast_forward_to_remote
@@ -698,11 +868,11 @@ module DemoFleetUpgrade
       File.realpath(File.expand_path(raw, dir))
     end
 
-    # Brings the local branch up to the pushed branch without ever rewriting history.
+    # Brings the local branch up to the verified remote SHA without ever rewriting history.
     def fast_forward_to_remote
-      return unless remote_branch?
+      return unless @verified_remote_sha
 
-      merged = git("merge", "--ff-only", "origin/#{@branch}", chdir: @worktree, allow_failure: true)
+      merged = git("merge", "--ff-only", @verified_remote_sha, chdir: @worktree, allow_failure: true)
       return if merged.success
 
       raise Error, "Local #{@branch} and origin/#{@branch} diverged; resolve by hand (never force-pushed)"
@@ -720,6 +890,7 @@ module DemoFleetUpgrade
         new_text, = editor.rewrite(File.read(full_path), pins)
         File.write(full_path, new_text)
       end
+      plan.fetch(:files).keys
     end
 
     def regenerate_gem_lock
@@ -784,6 +955,8 @@ module DemoFleetUpgrade
     end
 
     def manifest_checks
+      return [] if repo["verify"]
+
       names = { "quick" => %w[js_test], "full" => %w[js_test build ruby_test] }.fetch(options[:smoke], [])
       names.select { |name| repo[name].is_a?(String) && !repo[name].strip.empty? }
     end
@@ -843,11 +1016,21 @@ module DemoFleetUpgrade
 
     def existing_pr
       outcome = runner.run(["gh", "pr", "list", "--repo", @slug, "--head", @branch, "--state", "all",
-                            "--json", "number,url,state"], chdir: @clone, timeout: 120)
+                            "--json", "number,url,state,headRefName,baseRefName,isCrossRepository,headRepositoryOwner"],
+                           chdir: @clone, timeout: 120)
       raise Error, "gh pr list failed: #{outcome.output.strip}" unless outcome.success
 
-      prs = JSON.parse(outcome.output)
+      prs = JSON.parse(outcome.output).select { |pr| matching_upgrade_pr?(pr) }
       prs.find { |pr| pr["state"] == "OPEN" } || prs.first
+    end
+
+    def matching_upgrade_pr?(pull_request)
+      return false if pull_request["isCrossRepository"] == true
+      return false if pull_request["headRefName"] && pull_request["headRefName"] != @branch
+      return false if pull_request["baseRefName"] && pull_request["baseRefName"] != @default_branch
+
+      owner = pull_request.dig("headRepositoryOwner", "login")
+      owner.nil? || owner.casecmp?(@slug.split("/").first)
     end
 
     def ensure_pr(pull_request, head:)
@@ -877,15 +1060,27 @@ module DemoFleetUpgrade
 
     # A rerun never rewrites the PR description, which people may have edited; it adds this
     # run's evidence as a comment so the PR does not keep showing the first run's results.
-    # The head SHA and smoke result the PR last reported, from hidden markers in its body and comments.
+    # The head SHA and smoke result the PR last reported, from trusted hidden markers in its body and comments.
     def last_reported_evidence(pull_request)
       outcome = runner.run(["gh", "pr", "view", pull_request.fetch("number").to_s, "--repo", @slug,
-                            "--json", "body,comments"], chdir: @worktree, timeout: 120)
+                            "--json", "body,author,comments"], chdir: @worktree, timeout: 120)
       return [nil, nil] unless outcome.success
 
       data = JSON.parse(outcome.output)
-      combined = [data["body"].to_s, *Array(data["comments"]).map { |comment| comment["body"].to_s }].join("\n")
+      pr_author = data.dig("author", "login")
+      trusted_comments = Array(data["comments"]).select { |comment| trusted_evidence_comment?(comment, pr_author) }
+      combined = [data["body"].to_s, *trusted_comments.map { |comment| comment["body"].to_s }].join("\n")
       [combined.scan(HEAD_MARKER).flatten.last, combined.scan(SMOKE_MARKER).flatten.last]
+    end
+
+    def trusted_evidence_comment?(comment, pr_author)
+      association = comment["authorAssociation"]
+      return TRUSTED_COMMENT_ASSOCIATIONS.include?(association) unless association.nil?
+
+      commenter = comment.dig("author", "login")
+      return commenter == pr_author if commenter && pr_author
+
+      true
     end
 
     def comment_rerun(pull_request, head:)
@@ -1048,7 +1243,9 @@ module DemoFleetUpgrade
                    "Dry run unless --execute is given."
         o.on("--execute", "Create branches, commit, push, and open draft PRs") { options[:dry_run] = false }
         o.on("--no-push", "With --execute: stop after the local commit") { options[:no_push] = true }
-        o.on("--repos LIST", Array, "Comma-separated repo names (default: whole manifest)") { |v| options[:repos] = v }
+        o.on("--repos LIST", Array, "Comma-separated repo names (default: hard_gate manifest repos)") do |v|
+          options[:repos] = v
+        end
         o.on("--bump ECOSYSTEM:NAME=VERSION", "Also pin another package, e.g. npm:react-on-rails-rsc=19.3.1") do |v|
           match = /\A(gem|npm):([^=]+)=(.+)\z/.match(v) || raise(OptionParser::InvalidArgument, v)
           options[:extra_bumps][match[1]][match[2]] = match[3]
