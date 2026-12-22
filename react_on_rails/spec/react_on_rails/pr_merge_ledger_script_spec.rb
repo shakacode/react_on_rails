@@ -13,6 +13,26 @@ RSpec.describe "script/pr-merge-ledger" do
     File.join(repo_root, "react_on_rails/spec/react_on_rails/fixtures/pr_merge_ledger/pr_3613.json")
   end
 
+  let(:screened_reader_dir) { Dir.mktmpdir("pr-merge-ledger-reader") }
+
+  after { FileUtils.remove_entry(screened_reader_dir) }
+
+  # Live --strict runs require a screened reader; this fake one admits the given comments.
+  def screened_reader_args(inline_comments: [])
+    reader = File.join(screened_reader_dir, "shaka")
+    File.write(reader, <<~SH)
+      #!/bin/sh
+      while [ "$1" != "--head" ]; do shift; done
+      cat <<JSON
+      {"head":"$2","trust_sources":[{"scope":"repository","sha256":"#{'b' * 64}"}],
+       "issue_comments":[],"review_summaries":[],"excluded_interactions":[],
+       "inline_comments":#{JSON.generate(inline_comments)}}
+      JSON
+    SH
+    File.chmod(0o755, reader)
+    ["--shaka-reader", reader, "--trusted-ref", "c" * 40]
+  end
+
   def with_fake_gh(script_body)
     Dir.mktmpdir("pr-merge-ledger-gh") do |bin_dir|
       install_fake_gh(bin_dir, fake_gh_script_with_ready_checks(script_body))
@@ -31,7 +51,7 @@ RSpec.describe "script/pr-merge-ledger" do
 
   def install_fake_gh(bin_dir, script_body)
     gh_path = File.join(bin_dir, "gh")
-    File.write(gh_path, fake_gh_script_with_empty_labels(script_body))
+    File.write(gh_path, fake_gh_script_with_head_recheck(fake_gh_script_with_empty_labels(script_body)))
     File.chmod(0o755, gh_path)
   end
 
@@ -46,6 +66,22 @@ RSpec.describe "script/pr-merge-ledger" do
       fi
 
       #{script_body}
+    SH
+  end
+
+  # Only single-PR runs of PR 1 are screened, so a templated head resolves to that PR.
+  def fake_gh_script_with_head_recheck(script_body)
+    head = script_body[/"headRefOid":"([^"]+)"/, 1]&.sub("$pr", "1")
+    return script_body unless head
+
+    script_body.sub("#!/bin/sh\n") { <<~SH }
+      #!/bin/sh
+      case "$*" in
+        *"{ headRefOid }"*)
+          echo '{"data":{"repository":{"pullRequest":{"headRefOid":"#{head}"}}}}'
+          exit 0
+          ;;
+      esac
     SH
   end
 
@@ -7307,6 +7343,7 @@ RSpec.describe "script/pr-merge-ledger" do
         "--changelog-classification",
         "not_user_visible",
         "--strict",
+        *screened_reader_args,
         chdir: repo_root
       )
 
@@ -7348,6 +7385,7 @@ RSpec.describe "script/pr-merge-ledger" do
         "--changelog-classification",
         "not_user_visible",
         "--strict",
+        *screened_reader_args,
         chdir: repo_root
       )
 
@@ -7385,6 +7423,7 @@ RSpec.describe "script/pr-merge-ledger" do
         "--changelog-classification",
         "not_user_visible",
         "--strict",
+        *screened_reader_args,
         chdir: repo_root
       )
 
@@ -7416,6 +7455,7 @@ RSpec.describe "script/pr-merge-ledger" do
         "--changelog-classification",
         "not_user_visible",
         "--strict",
+        *screened_reader_args,
         chdir: repo_root
       )
 
@@ -7447,6 +7487,7 @@ RSpec.describe "script/pr-merge-ledger" do
         "--changelog-classification",
         "not_user_visible",
         "--strict",
+        *screened_reader_args,
         chdir: repo_root
       )
 
@@ -7530,6 +7571,7 @@ RSpec.describe "script/pr-merge-ledger" do
         "--changelog-classification",
         "not_user_visible",
         "--strict",
+        *screened_reader_args,
         chdir: repo_root
       )
 
@@ -7625,6 +7667,7 @@ RSpec.describe "script/pr-merge-ledger" do
         "--changelog-classification",
         "not_user_visible",
         "--strict",
+        *screened_reader_args,
         chdir: repo_root
       )
 
@@ -7803,7 +7846,7 @@ RSpec.describe "script/pr-merge-ledger" do
 
       if printf '%s' "$query" | grep -q 'node(id:$threadId)'; then
         cat <<'JSON'
-      {"data":{"repository":{"id":"repo-id"},"node":{"comments":{"nodes":[{"id":"comment-2","databaseId":2,"body":"second page","author":{"login":"reviewer"},"url":"https://example.com/comment-2","path":"script/pr-merge-ledger","line":1,"createdAt":"2026-06-02T00:00:00Z","outdated":false,"commit":{"oid":"head-1"},"pullRequestReview":{"id":"review-1","state":"COMMENTED","submittedAt":"2026-06-02T00:00:00Z","commit":{"oid":"head-1"},"author":{"login":"reviewer"}}}],"pageInfo":{"hasNextPage":false,"endCursor":"cursor-2"}}}}}
+      {"data":{"repository":{"id":"repo-id"},"node":{"comments":{"nodes":[{"id":"comment-2","databaseId":2,"author":{"login":"reviewer"},"url":"https://example.com/comment-2","path":"script/pr-merge-ledger","line":1,"createdAt":"2026-06-02T00:00:00Z","outdated":false,"commit":{"oid":"head-1"},"pullRequestReview":{"id":"review-1","state":"COMMENTED","submittedAt":"2026-06-02T00:00:00Z","commit":{"oid":"head-1"},"author":{"login":"reviewer"}}}],"pageInfo":{"hasNextPage":false,"endCursor":"cursor-2"}}}}}
       JSON
       elif printf '%s' "$query" | grep -q 'files(first'; then
         cat <<'JSON'
@@ -7811,7 +7854,7 @@ RSpec.describe "script/pr-merge-ledger" do
       JSON
       elif printf '%s' "$query" | grep -q 'reviewThreads'; then
         cat <<'JSON'
-      {"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"thread-1","isResolved":false,"isOutdated":false,"path":"script/pr-merge-ledger","line":1,"comments":{"nodes":[{"id":"comment-1","databaseId":1,"body":"first page","author":{"login":"reviewer"},"url":"https://example.com/comment-1","path":"script/pr-merge-ledger","line":1,"createdAt":"2026-06-01T00:00:00Z","outdated":false,"commit":{"oid":"head-1"},"pullRequestReview":{"id":"review-1","state":"COMMENTED","submittedAt":"2026-06-01T00:00:00Z","commit":{"oid":"head-1"},"author":{"login":"reviewer"}}}],"pageInfo":{"hasNextPage":true,"endCursor":"cursor-1"}}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}
+      {"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"thread-1","isResolved":false,"isOutdated":false,"path":"script/pr-merge-ledger","line":1,"comments":{"nodes":[{"id":"comment-1","databaseId":1,"author":{"login":"reviewer"},"url":"https://example.com/comment-1","path":"script/pr-merge-ledger","line":1,"createdAt":"2026-06-01T00:00:00Z","outdated":false,"commit":{"oid":"head-1"},"pullRequestReview":{"id":"review-1","state":"COMMENTED","submittedAt":"2026-06-01T00:00:00Z","commit":{"oid":"head-1"},"author":{"login":"reviewer"}}}],"pageInfo":{"hasNextPage":true,"endCursor":"cursor-1"}}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}
       JSON
       elif printf '%s' "$query" | grep -q 'reviews(first'; then
         cat <<'JSON'
@@ -7824,6 +7867,10 @@ RSpec.describe "script/pr-merge-ledger" do
       fi
     SH
 
+    inline_comments = ["first page", "second page"].each_with_index.map do |body, index|
+      { "url" => "https://example.com/comment-#{index + 1}", "author" => "reviewer", "body" => body }
+    end
+
     with_fake_gh(fake_gh) do |env|
       stdout, stderr, status = Open3.capture3(
         env,
@@ -7834,6 +7881,7 @@ RSpec.describe "script/pr-merge-ledger" do
         "--changelog-classification",
         "not_user_visible",
         "--strict",
+        *screened_reader_args(inline_comments:),
         chdir: repo_root
       )
 
@@ -7925,6 +7973,7 @@ RSpec.describe "script/pr-merge-ledger" do
         "--changelog-classification",
         "not_user_visible",
         "--strict",
+        *screened_reader_args,
         chdir: repo_root
       )
 
@@ -7987,6 +8036,7 @@ RSpec.describe "script/pr-merge-ledger" do
         "--changelog-classification",
         "not_user_visible",
         "--strict",
+        *screened_reader_args,
         chdir: repo_root
       )
 

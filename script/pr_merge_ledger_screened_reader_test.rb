@@ -156,6 +156,21 @@ class PrMergeLedgerScreenedCollectionTest < Minitest::Test
     assert_equal "old note", rows.first.fetch("body")
   end
 
+  def test_copilot_inline_comment_matches_its_rest_name
+    copilot = { "url" => URL, "author" => { "login" => "copilot-pull-request-reviewer", "__typename" => "Bot" } }
+    data = packet.merge("issue_comments" => [],
+                        "inline_comments" => [{ "url" => URL, "author" => "Copilot", "body" => "nit" }])
+    reader = ShakaScreenedComments.new(data, HEAD)
+    reader.apply!([copilot], "inline_comments")
+    reader.verify_complete!
+    assert_equal "nit", copilot.fetch("body")
+
+    impostor = metadata(author: "copilot-pull-request-reviewer")
+    assert_raises(PrMergeLedger::Error) do
+      ShakaScreenedComments.new(data, HEAD).apply!([impostor], "inline_comments")
+    end
+  end
+
   def test_empty_body_review_listed_by_the_reader_passes
     data = packet
     data["issue_comments"] = []
@@ -288,6 +303,13 @@ end
 
 class PrMergeLedgerScreenedReaderPathTest < Minitest::Test
   HEAD = "a" * 40
+
+  def test_live_strict_run_requires_the_screened_reader
+    _stdout, stderr, status = Open3.capture3(RbConfig.ruby, SCRIPT, "1", "--repo", "owner/repo", "--strict",
+                                             "--changelog-classification", "not_user_visible")
+    assert_equal 2, status.exitstatus
+    assert_match(/live --strict requires --shaka-reader PATH and --trusted-ref FULL_SHA/, stderr)
+  end
 
   def test_invalid_reader_options_fail_before_live_collection
     [

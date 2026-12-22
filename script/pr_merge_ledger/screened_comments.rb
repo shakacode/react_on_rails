@@ -30,7 +30,7 @@ class ShakaScreenedComments
 
       key = [section, row.fetch("url")]
       entry, withheld = @entries.fetch(key) { raise PrMergeLedger::Error, "live interaction is not screened" }
-      unless entry.fetch("author") == actor_login(row)
+      unless entry.fetch("author") == actor_login(row, section)
         raise PrMergeLedger::Error, "screened comment actor does not match metadata: #{row.fetch('url')}"
       end
 
@@ -92,12 +92,16 @@ class ShakaScreenedComments
   end
 
   # GraphQL reports a deleted account as a null author; the reader's REST data names it "ghost".
-  def actor_login(row)
+  # REST also names Copilot's inline comments "Copilot", unlike its review summaries.
+  def actor_login(row, section)
     actor = row.fetch("author")
     return "ghost" unless actor.is_a?(Hash) && actor["login"].is_a?(String)
 
     login = actor.fetch("login")
-    actor["__typename"] == "Bot" && !login.end_with?("[bot]") ? "#{login}[bot]" : login
+    return login unless actor["__typename"] == "Bot"
+    return "Copilot" if section == "inline_comments" && login == "copilot-pull-request-reviewer"
+
+    login.end_with?("[bot]") ? login : "#{login}[bot]"
   end
 
   def add_entry(section, entry, withheld:)

@@ -828,10 +828,21 @@ class PrMergeLedger
 
     validate_screened_reader_options
 
-    return unless @options[:strict] && @argv.length > 1
+    return unless @options[:strict]
 
-    raise Error, "--strict with multiple PRs requires separate per-PR runs with explicit " \
-                 "--changelog-classification"
+    if @argv.length > 1
+      raise Error, "--strict with multiple PRs requires separate per-PR runs with explicit " \
+                   "--changelog-classification"
+    end
+
+    require_screened_reader!
+  end
+
+  # Without the reader, a live run would scan raw comment text from every author.
+  def require_screened_reader!
+    return if @options[:fixture] || @options[:shaka_reader]
+
+    raise Error, "live --strict requires --shaka-reader PATH and --trusted-ref FULL_SHA"
   end
 
   def validate_screened_reader_options
@@ -886,6 +897,7 @@ class PrMergeLedger
   def add_screened_reader_options(opts)
     opts.on("--shaka-reader PATH",
             "Read live comment prose only through this trusted external Shaka executable.",
+            "Required with --trusted-ref for live --strict runs.",
             "Text the reader withholds is not scanned for findings or +ci commands; withheld",
             "items are listed under source.screened_comments, and their threads and review",
             "states still gate the ledger.") do |path|
