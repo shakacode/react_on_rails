@@ -1155,6 +1155,14 @@ class DemoFleetUpgradeHardeningTest < Minitest::Test
                  DemoFleetUpgrade::JsLockfileInspector.locked_versions("yarn.lock", yarn, ["react-on-rails-pro"]))
   end
 
+  private
+
+  def manifest = @manifest_override || super
+end
+
+class DemoFleetUpgradeRedactionAndEvidenceTest < Minitest::Test
+  include FleetFixture
+
   def test_step_logs_redact_credentials
     @runner.fail_outputs = {
       "bundle lock" => "REACT_ON_RAILS_PRO_LICENSE=secret_lic_123 SENTRY_DSN=https://u:tok_456@example.com " \
@@ -1173,9 +1181,23 @@ class DemoFleetUpgradeHardeningTest < Minitest::Test
     _out, code = run_cli("--execute", "--no-push")
     assert_equal 0, code
 
-    out, code = run_cli("--execute")
+    out, code = run_cli("--execute", "--bump", "npm:react-on-rails-rsc=19.3.1")
     assert_equal 0, code, out
-    assert_includes @runner.prs.last.fetch("body"), "`17.2.0` | `17.2.1.rc.1`"
+    body = @runner.prs.last.fetch("body")
+    assert_includes body, "`17.2.0` | `17.2.1.rc.1`"
+    assert_includes body, "react-on-rails-rsc"
+  end
+
+  def test_gh_error_output_redacts_credentials_in_table_and_json
+    @runner.fail_outputs = { "gh pr create" => "GH_TOKEN=ghp_leaked999 failed\n" }
+    json_path = File.join(@tmp, "err.json")
+
+    out, code = run_cli("--execute", "--json", json_path)
+
+    assert_equal 1, code
+    refute_includes out, "ghp_leaked999"
+    refute_includes File.read(json_path), "ghp_leaked999"
+    assert_includes out, "GH_TOKEN=[REDACTED]"
   end
 
   private

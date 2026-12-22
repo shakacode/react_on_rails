@@ -8,6 +8,7 @@
 # commit, push, and a draft PR. Review apps, CI baseline fixes, and deployed
 # verification stay with agents and humans.
 
+require "date"
 require "fileutils"
 require "json"
 require "net/http"
@@ -15,6 +16,7 @@ require "open3"
 require "openssl"
 require "optparse"
 require "shellwords"
+require "time"
 require "timeout"
 require "uri"
 require "yaml"
@@ -268,7 +270,7 @@ module DemoFleetUpgrade
     end
 
     def pnpm_locked(text, names)
-      docs = YAML.safe_load_stream(text, aliases: false).select { |doc| doc.is_a?(Hash) }
+      docs = safe_load_yaml_documents(text).select { |doc| doc.is_a?(Hash) }
       raise Psych::SyntaxError.new("", 0, 0, 0, "root is not a YAML mapping", "") if docs.empty?
 
       data = docs.last
@@ -279,6 +281,19 @@ module DemoFleetUpgrade
       names.each_with_object({}) do |name, found|
         version = pnpm_root_version(root, name)
         found[name] = version if version
+      end
+    end
+
+    # YAML.safe_load_stream exists only from Psych 5.2.5 (Ruby 3.4 ships 5.2.2).
+    def safe_load_yaml_documents(text)
+      if YAML.respond_to?(:safe_load_stream)
+        return YAML.safe_load_stream(text, permitted_classes: [Date, Time], aliases: false)
+      end
+
+      Psych.parse_stream(text).children.map do |document|
+        single = Psych::Nodes::Stream.new
+        single.children << document
+        YAML.safe_load(single.to_yaml, permitted_classes: [Date, Time], aliases: false)
       end
     end
 
@@ -523,7 +538,7 @@ module DemoFleetUpgrade
 
     def finish(status, error)
       result.status = status
-      result.error = error
+      result.error = error ? redact_log(error) : nil
       result
     end
 
@@ -736,7 +751,7 @@ module DemoFleetUpgrade
         { "file" => lock_path, "name" => name, "from" => ver, "to" => target } unless ver == target
       end
       [stale, nil]
-    rescue JSON::ParserError, Psych::SyntaxError => e
+    rescue JSON::ParserError, Psych::SyntaxError, Psych::DisallowedClass => e
       [[], "#{lock_path} does not parse (#{e.message.lines.first&.strip}); update it by hand"]
     end
 
@@ -1190,7 +1205,7 @@ module DemoFleetUpgrade
     end
 
     def run_evidence(head:)
-      changes = result.changes.empty? ? read_plan("origin/#{@default_branch}").fetch(:changes) : result.changes
+      changes = read_plan("origin/#{@default_branch}").fetch(:changes)
       rows = changes.map { |c| "| `#{c['file']}` | `#{c['name']}` | `#{c['from']}` | `#{c['to']}` |" }
       <<~MARKDOWN.chomp
         | File | Package | Before | After |
