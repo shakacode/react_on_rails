@@ -54,6 +54,8 @@ Sentry.init({
 
 Errors from rendering requests still reach Sentry through `.../integrations/sentry`. With Sentry SDK v11, other errors thrown in Fastify routes are then no longer reported automatically.
 
+With Sentry SDK v10, the filter only prevents the startup failure. Sentry v10 registers its own OpenTelemetry tracer provider, so whichever integration initializes first owns tracing and the other logs an error. Use only one of them for tracing.
+
 ### Sentry Profiling
 
 [Follow this documentation](https://docs.sentry.io/platforms/javascript/guides/fastify/profiling/).
