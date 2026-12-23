@@ -239,7 +239,7 @@ describe('wrapServerComponentRenderer/client recoverable errors', () => {
 // Turbo navigation / node replacement instead of leaking it (the leak hit every
 // registerServerComponent user). This closes that leak for the framework-shipped renderer.
 describe('wrapServerComponentRenderer/client teardown (issue #3209)', () => {
-  const setupWrapper = async ({ withServerHtml }) => {
+  const setupWrapper = async ({ withServerHtml, options }) => {
     jest.resetModules();
 
     const unmount = jest.fn();
@@ -265,7 +265,7 @@ describe('wrapServerComponentRenderer/client teardown (issue #3209)', () => {
     }
     document.body.appendChild(domNode);
 
-    const WrappedComponent = wrapServerComponentRenderer(() => null, 'WrappedComponent');
+    const WrappedComponent = wrapServerComponentRenderer(() => null, 'WrappedComponent', options);
     const teardownResult = await WrappedComponent(
       {},
       { rscPayloadGenerationUrlPath: '/rsc_payload' },
@@ -287,10 +287,12 @@ describe('wrapServerComponentRenderer/client teardown (issue #3209)', () => {
     document.body.innerHTML = '';
   });
 
-  it('asks to be mounted again by a Turbo morph, since its output can change with the same props', async () => {
-    const { teardownResult } = await setupWrapper({ withServerHtml: true });
+  it('asks a Turbo morph to mount it again only when the caller says so', async () => {
+    const wrappedClient = await setupWrapper({ withServerHtml: true });
+    expect(wrappedClient.teardownResult.remountOnMorph).toBe(false);
 
-    expect(teardownResult.remountOnMorph).toBe(true);
+    const serverComponent = await setupWrapper({ withServerHtml: true, options: { remountOnMorph: true } });
+    expect(serverComponent.teardownResult.remountOnMorph).toBe(true);
   });
 
   it('returns a teardown result that unmounts the hydrated root', async () => {

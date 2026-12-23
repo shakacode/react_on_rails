@@ -673,54 +673,38 @@ end
 # A server component's output can change while its props stay the same, so a refresh must load it again
 # instead of keeping the mounted one or reading the payload embedded in the first page.
 describe "Turbo and server components", :js do
-  def shown_value(test_id)
-    find("[data-testid='#{test_id}']", text: /\S/).text
-  end
-
-  def expect_new_value(test_id, old_value)
-    # The refreshed HTML differs from the client's render of the refetched payload, so wait for React to settle.
-    expect(page).to have_css("[data-testid='#{test_id}']", text: /\A(?!#{Regexp.escape(old_value)}\z)\S+\z/, count: 1)
-  end
-
-  def wait_for_payload_requests(count)
-    page.document.synchronize do
-      requests = page.evaluate_script(<<~JS)
-        performance.getEntriesByType("resource").filter((entry) => entry.name.includes("rsc_payload/")).length
-      JS
-      raise Capybara::ExpectationNotMet, "expected #{count} payload requests, got #{requests}" if requests < count
-    end
+  # The value React rendered: the server's HTML shows data-mounted="false" until React takes over.
+  def mounted_value(test_id, not_in: [])
+    seen = not_in.map { |value| Regexp.escape(value) }.join("|")
+    find("[data-testid='#{test_id}'][data-mounted='true'] h2", text: /\A(?!(?:#{seen})\z)\S+\z/).text
   end
 
   it "shows new output after each morph page refresh" do
     visit "/turbo_morph_server_component"
-    first_value = shown_value("morph-server")
+    values = [mounted_value("morph-server")]
     page.execute_script("window.__TURBO_MORPH_MARKER__ = true")
 
-    click_on "Refresh with morph"
-    wait_for_payload_requests(1)
-    expect_new_value("morph-server", first_value)
-    second_value = shown_value("morph-server")
+    2.times do
+      click_on "Refresh with morph"
+      values << mounted_value("morph-server", not_in: values)
+    end
 
-    click_on "Refresh with morph"
-    wait_for_payload_requests(2)
-    expect_new_value("morph-server", second_value)
     expect(page.evaluate_script("window.__TURBO_MORPH_MARKER__")).to be(true)
   end
 
   it "shows new output after a frame navigation and after a frame morph" do
     visit "/turbo_frame_server_component"
-    first_value = shown_value("frame-server")
+    values = [mounted_value("frame-server")]
 
     # Without a src, setting one navigates the frame; reloading it then morphs.
     page.execute_script(<<~JS)
       document.getElementById("server-component-frame").src = "/turbo_frame_server_component_content";
     JS
-    wait_for_payload_requests(1)
-    expect_new_value("frame-server", first_value)
-    second_value = shown_value("frame-server")
+    values << mounted_value("frame-server", not_in: values)
 
     page.execute_script('document.getElementById("server-component-frame").reload()')
-    wait_for_payload_requests(2)
-    expect_new_value("frame-server", second_value)
+    values << mounted_value("frame-server", not_in: values)
+
+    expect(values.uniq.size).to eq(3)
   end
 end

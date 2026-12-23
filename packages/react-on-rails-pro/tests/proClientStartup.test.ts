@@ -22,6 +22,7 @@ import * as ComponentRegistry from '../src/ComponentRegistry.ts';
 import * as StoreRegistry from '../src/StoreRegistry.ts';
 import { hydrateStore, renderOrHydrateComponent, unmountAll } from '../src/ClientSideRenderer.ts';
 import { proClientStartup } from '../src/proClientStartup.ts';
+import { createEmbeddedPayloadKey } from '../src/utils.ts';
 
 // Issue #5128: proClientStartup unmounts the components a Turbo Frame navigation removes.
 describe('proClientStartup Turbo Frame listeners', () => {
@@ -277,18 +278,26 @@ describe('proClientStartup Turbo Frame listeners', () => {
   it('clears the embedded RSC payloads of the components in a frame before it renders', async () => {
     const rscWindow = window as unknown as Record<string, Record<string, unknown> | undefined>;
     const frame = document.getElementById('frame') as Element;
-    await renderOrHydrateComponent(appendComponentDom(frame, 'in-frame'));
-    await renderOrHydrateComponent(appendComponentDom(document.body, 'outside-frame'));
-    rscWindow.REACT_ON_RAILS_RSC_PAYLOADS = {
-      'Test-hash-in-frame': ['old'],
-      'Test-hash-outside-frame': ['kept'],
-    };
-    rscWindow.REACT_ON_RAILS_RSC_ERRORS = { 'Test-hash-in-frame': {}, 'Test-hash-outside-frame': {} };
+    const inFrame = createEmbeddedPayloadKey('Test', {}, 'comments');
+    // Its DOM id ends with the other one's.
+    const outside = createEmbeddedPayloadKey('Test', {}, 'post-comments');
+    await renderOrHydrateComponent(appendComponentDom(frame, 'comments'));
+    await renderOrHydrateComponent(appendComponentDom(document.body, 'post-comments'));
+    rscWindow.REACT_ON_RAILS_RSC_PAYLOADS = { [inFrame]: ['old'], [outside]: ['kept'] };
+    rscWindow.REACT_ON_RAILS_RSC_ERRORS = { [inFrame]: {}, [outside]: {} };
 
     frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
 
-    expect(rscWindow.REACT_ON_RAILS_RSC_PAYLOADS).toEqual({ 'Test-hash-outside-frame': ['kept'] });
-    expect(rscWindow.REACT_ON_RAILS_RSC_ERRORS).toEqual({ 'Test-hash-outside-frame': {} });
+    expect(rscWindow.REACT_ON_RAILS_RSC_PAYLOADS).toEqual({ [outside]: ['kept'] });
+    expect(rscWindow.REACT_ON_RAILS_RSC_ERRORS).toEqual({ [outside]: {} });
+
+    // A component the app mounts while the render waits is cleared when the morph starts.
+    const late = createEmbeddedPayloadKey('Test', {}, 'late');
+    await renderOrHydrateComponent(appendComponentDom(frame, 'late'));
+    rscWindow.REACT_ON_RAILS_RSC_PAYLOADS[late] = ['old'];
+    frame.dispatchEvent(new Event('turbo:before-frame-morph', { bubbles: true }));
+
+    expect(rscWindow.REACT_ON_RAILS_RSC_PAYLOADS).toEqual({ [outside]: ['kept'] });
   });
 
   it('puts back the nodes an unmount removed during a page morph, since Turbo looks up their ids later', async () => {

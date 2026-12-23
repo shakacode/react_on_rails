@@ -14,9 +14,13 @@
  */
 
 import React from 'react';
+import TurboFrameProbe from '../components/TurboFrameProbe';
 
 // Shows a new value each time the server renders it, like a component that loads changing data, so the
-// Turbo specs can tell fresh output from old output while the props stay the same.
-const TurboServerProbe = ({ testId }) => <p data-testid={testId}>{Math.random().toString(36).slice(2)}</p>;
+// Turbo specs can tell fresh output from old output while the props stay the same. The nested client
+// component marks itself mounted, which tells what React rendered from the server's HTML.
+const TurboServerProbe = ({ testId }) => (
+  <TurboFrameProbe testId={testId} label={Math.random().toString(36).slice(2)} />
+);
 
 export default TurboServerProbe;

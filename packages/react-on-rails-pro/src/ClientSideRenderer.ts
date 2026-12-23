@@ -783,9 +783,13 @@ export function clearRSCPreloadedPayloadsFor(domNodeIds: string[]): void {
   const rscGlobal = globalThis as typeof globalThis & Partial<RSCPreloadedPayloadGlobals>;
   [rscGlobal.REACT_ON_RAILS_RSC_PAYLOADS, rscGlobal.REACT_ON_RAILS_RSC_ERRORS].forEach((entries) => {
     if (!entries) return;
-    // createEmbeddedPayloadKey ends each key with the component's DOM id.
     Object.keys(entries).forEach((key) => {
-      if (domNodeIds.some((domNodeId) => key.endsWith(`-${domNodeId}`))) Reflect.deleteProperty(entries, key);
+      // createEmbeddedPayloadKey ends each key with the component's DOM id. One id can end with another
+      // (`post-comments` and `comments`), so the longest id that matches is the one the key belongs to.
+      const owner = Array.from(renderedRoots.keys())
+        .filter((domNodeId) => key.endsWith(`-${domNodeId}`))
+        .reduce((longest, domNodeId) => (domNodeId.length > longest.length ? domNodeId : longest), '');
+      if (domNodeIds.includes(owner)) Reflect.deleteProperty(entries, key);
     });
   });
 }
