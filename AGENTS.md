@@ -21,10 +21,11 @@ React on Rails is a Ruby gem + npm package that integrates React with Ruby on Ra
   `$react-on-rails-release-train-issue-evaluation`.
 - `.claude/skills`: symlink to `.agents/skills` so Claude Code exposes the
   repo-specific local skills kept by this checkout.
-- The React on Rails merge seam is
-  `script/pr-merge-ledger <PR> --strict`, followed by the applicable phase and
+- Shaka owns the merge gates, followed by the applicable phase and
   merge-authority gates in this `AGENTS.md`. Shaka merge preference is `ask`;
-  GitHub remains authoritative for merge queue and required checks.
+  GitHub remains authoritative for merge queue and required checks. In `ask`
+  mode neither one blocks on a failing optional check, so name every failing
+  check on the current head when handing a PR over for merge.
 - `.agents/.rubocop.yml`: repo-owned lint config for agent helper scripts under
   `.agents/`.
 - If a tool or skill picker only exposes installed/global skills, treat those
@@ -198,7 +199,6 @@ Shaka typed policy (`version`, `base_branch`, `review`, `merge`, `branches`) liv
 - follow-up issue prefix: `Follow-up:`
 - changelog: `/CHANGELOG.md`, user-visible changes only; **[Pro]** scope tag;
   version-stamp via `rake update_changelog`
-- merge ledger: `script/pr-merge-ledger <PR> --strict`
 - review gate: `claude-review` is the preferred independent review check
 - approval-exempt: workflow, build-config, package-script, dependency, lockfile, and Pro
   edits on trusted assignments
@@ -763,8 +763,7 @@ silently drop review coverage. Apply these rules to any PR merge, batch or not.
   configured review system not working for the last round of changes (the current
   head SHA), record the degraded coverage in the **PR description before
   merging**: name each system that was down and the reason (credit/quota,
-  capacity, timeout, errored check). Mirror it in the merge-ledger evidence and
-  the batch handoff FYI section.
+  capacity, timeout, errored check). Mirror it in the batch handoff FYI section.
 - **Weight approved-reviewer humans heavily.** "Approved reviewers" are GitHub
   accounts with `write`, `maintain`, or `admin` permission on the repo (verify
   with the API, the same trust bar used elsewhere in this file). Treat an
