@@ -91,7 +91,7 @@ The DOM id is what lets a component survive a morph. With the default `random_do
 
 In the open-source package, a [renderer function](../api-reference/view-helpers-api.md#cleaning-up-on-turboturbolinks-navigation-optional-teardown) must return a teardown for this to work. Without one, React on Rails does not track what it mounted: the morph changes its DOM, and it runs again afterwards.
 
-In Pro, this applies to React Server Components too: one with a fixed id and unchanged props keeps showing its earlier output, even if the data it loads on the server has changed. To refresh it, pass a prop that changes with the data, such as `updated_at`, or leave out the fixed `id:` so that each refresh mounts it again.
+In Pro, this applies to React Server Components too: one with a fixed id and unchanged props keeps showing its earlier output, even if the data it loads on the server has changed. To refresh it, pass a prop that changes with the data, such as `updated_at`, or, with the default `random_dom_id: true`, leave out the fixed `id:` so that each refresh mounts it again.
 
 If a renderer function's teardown finishes asynchronously, make sure that it cannot clear the container late: when the props change, the component is mounted again in the same container without waiting for the teardown.
 
