@@ -24,8 +24,8 @@ React on Rails is a Ruby gem + npm package that integrates React with Ruby on Ra
 - Shaka owns the merge gates, followed by the applicable phase and
   merge-authority gates in this `AGENTS.md`. Shaka merge preference is `ask`;
   GitHub remains authoritative for merge queue and required checks. In `ask`
-  mode neither one blocks on an optional check that failed, is still pending, or
-  never started. When handing a PR over for merge, name each of those on the
+  mode neither one blocks on an optional check that failed, was cancelled, is
+  still pending, or never started. When handing a PR over for merge, name each of those on the
   current head, and confirm that any requested hosted CI ran.
 - `.agents/.rubocop.yml`: repo-owned lint config for agent helper scripts under
   `.agents/`.
