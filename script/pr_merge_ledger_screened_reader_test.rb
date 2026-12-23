@@ -128,6 +128,39 @@ class PrMergeLedgerScreenedReaderTest < Minitest::Test
     assert_includes violation_codes(JSON.parse(stdout)), "changes_requested_review_object"
   end
 
+  def test_withheld_reply_revokes_an_inferred_fix
+    { true => "UNKNOWN", false => "fixed" }.each do |body_withheld, disposition|
+      thread = resolved_thread_with_excluded_reply(body_withheld:)
+      dataset = fixture_with_body("No linked issue.")
+      dataset["pull_request"]["headRefOid"] = HEAD
+      dataset["review_threads"] = [thread]
+      stdout, = run_fixture(dataset)
+      report = JSON.parse(stdout)
+      finding = ledger(report).dig("priority_finding_dispositions", "findings", 0)
+      assert_equal disposition, finding.fetch("disposition")
+      assert_equal body_withheld, violation_codes(report).include?("unknown_priority_finding_disposition")
+    end
+  end
+
+  # A finding, a trusted "Fixed in" reply, then a maintainer reply that the reader excludes.
+  def resolved_thread_with_excluded_reply(body_withheld:)
+    bodies = ["[P1] This loses data.", "Fixed in current head. Validation: rspec."]
+    rows = %w[finder maintainer second].each_with_index.map do |author, index|
+      metadata(url: "#{URL}-#{index}", author:).merge(
+        "id" => "c#{index}", "authorAssociation" => "MEMBER", "createdAt" => "2026-10-15T00:0#{index}:00Z",
+        "outdated" => false, "commit" => { "oid" => HEAD }, "replyTo" => ({ "id" => "c0" } if index.positive?)
+      )
+    end
+    admitted = rows.first(2).zip(bodies).map do |row, body|
+      { "url" => row["url"], "author" => row.dig("author", "login"), "body" => body }
+    end
+    excluded = { "kind" => "inline_comment", "url" => rows.last["url"], "author" => "second",
+                 "body_withheld" => body_withheld, "verification_unavailable" => false }
+    data = packet.merge("issue_comments" => [], "inline_comments" => admitted, "excluded_interactions" => [excluded])
+    ShakaScreenedComments.new(data, HEAD).apply!(rows, "inline_comments")
+    { "id" => "t1", "isResolved" => true, "isOutdated" => false, "comments" => rows }
+  end
+
   def test_push_during_screened_collection_is_rejected
     collector = PrMergeLedger::GitHubCollector.new("shakacode", "react_on_rails")
     collector.define_singleton_method(:graphql) do |_query, _variables|
@@ -325,6 +358,12 @@ class PrMergeLedgerScreenedReaderPathTest < Minitest::Test
                                                    shaka_reader: "/trusted/shaka", trusted_ref: "0" * 40)
     error = assert_raises(PrMergeLedger::Error) { collector.send(:trusted_policy_digest) }
     assert_match(/cannot read the trust policy at --trusted-ref/, error.message)
+  end
+
+  def test_schema_output_does_not_need_the_reader
+    stdout, _stderr, status = Open3.capture3(RbConfig.ruby, SCRIPT, "--schema", "--strict")
+    assert status.success?
+    assert_equal "object", JSON.parse(stdout).fetch("type")
   end
 
   def test_invalid_reader_options_fail_before_live_collection

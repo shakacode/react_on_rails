@@ -841,7 +841,7 @@ class PrMergeLedger
 
   # Without the reader, a live run would scan raw comment text from every author.
   def require_screened_reader!
-    return if @options[:fixture] || @options[:shaka_reader]
+    return if @options[:fixture] || @options[:schema] || @options[:shaka_reader]
 
     raise Error, "live --strict requires --shaka-reader PATH and --trusted-ref FULL_SHA"
   end
@@ -904,7 +904,7 @@ class PrMergeLedger
             "states still gate the ledger.") do |path|
       @options[:shaka_reader] = path
     end
-    opts.on("--trusted-ref SHA", "Full trusted default-branch SHA used by the Shaka reader.") do |sha|
+    opts.on("--trusted-ref SHA", "Full trusted default-branch SHA whose trust policy the reader must match.") do |sha|
       @options[:trusted_ref] = sha
     end
   end
@@ -1218,7 +1218,7 @@ class PrMergeLedger
       "review_head_sha" => review.dig("commit", "oid"),
       "comment_head_sha" => comment.dig("commit", "oid"),
       "current_head" => comment.dig("commit", "oid") == pull_request.fetch("head_sha")
-    }
+    }.merge(comment["bodyWithheld"] ? { "body_withheld" => true } : {})
   end
 
   def review_thread_comment_identifier(comment)
@@ -1637,6 +1637,8 @@ class PrMergeLedger
   )
     trusted_reply = trusted_disposition_reply_author_association?(reply)
     body, truncated = bounded_disposition_reply_body(reply.fetch("body"))
+    # Unread text may contradict an earlier "fixed" reply, whether it was cut short or withheld.
+    truncated ||= reply["body_withheld"] == true
     normalized_body = normalized_disposition_reply_body(body)
     clear_disposition_reply = trusted_reply && clear_inferred_disposition_reply?(normalized_body, truncated:)
     disposition = inferred_disposition_from_reply(

@@ -411,6 +411,9 @@
         "body": {
           "type": "string"
         },
+        "body_withheld": {
+          "type": "boolean"
+        },
         "outdated": {
           "type": "boolean"
         },

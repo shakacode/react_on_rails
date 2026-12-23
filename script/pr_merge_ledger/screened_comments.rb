@@ -34,6 +34,7 @@ class ShakaScreenedComments
         raise PrMergeLedger::Error, "screened comment actor does not match metadata: #{row.fetch('url')}"
       end
 
+      row["bodyWithheld"] = true if entry["body_withheld"]
       unless withheld
         raise PrMergeLedger::Error, "screened comment body is missing" unless entry["body"].is_a?(String)
 
