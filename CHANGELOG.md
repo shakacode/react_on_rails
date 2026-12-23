@@ -64,8 +64,9 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   ones are mounted. Previously a page morph unmounted and remounted every component, and a frame morph could
   overwrite a mounted component's DOM or leave it showing stale props. Components need a fixed `id:` to survive
   a morph, because random DOM ids change on every response. Redux stores also keep their state through a page
-  morph and no longer take new props from the refreshed page. **[Pro]** A React Server Component with a fixed
-  `id:` and unchanged props also stays as it is; pass a prop such as `updated_at` to refresh it.
+  morph and no longer take new props from the refreshed page. **[Pro]** A React Server Component is
+  mounted again on every morph, so it shows the server's current data. One whose content came with the initial
+  page inside a Turbo Frame no longer shows that old output again after the frame navigates or reloads.
   Fixes [Issue 5232](https://github.com/shakacode/react_on_rails/issues/5232).
   [PR 5404](https://github.com/shakacode/react_on_rails/pull/5404) by [justin808](https://github.com/justin808).
 

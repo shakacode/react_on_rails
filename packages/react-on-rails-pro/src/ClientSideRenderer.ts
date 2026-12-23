@@ -177,7 +177,9 @@ function invokeRendererTeardown(teardown: RendererTeardown | undefined, domNodeI
 // pre-resolves to an optional teardown. The core renderer has its own DelegationResult that instead
 // carries the raw (possibly still-pending) RendererResult because it cannot await; the two
 // intentionally differ and are not meant to be unified.
-type DelegationResult = { delegated: false } | { delegated: true; teardown?: RendererTeardown };
+type DelegationResult =
+  | { delegated: false }
+  | { delegated: true; teardown?: RendererTeardown; remountOnMorph?: boolean };
 type RegisteredComponentEntry = RegisteredComponent<RegisteredComponentValue>;
 
 async function delegateToRenderer(
@@ -211,6 +213,7 @@ async function delegateToRenderer(
     return {
       delegated: true,
       teardown: isRendererTeardownResult(result) ? result.teardown : undefined,
+      remountOnMorph: isRendererTeardownResult(result) && result.remountOnMorph === true,
     };
   }
 
@@ -252,6 +255,10 @@ class ComponentRenderer {
 
   // Set when a renderer-owned mount returned a teardown wrapper; run on unmount.
   private rendererTeardown?: RendererTeardown;
+
+  // True when the output also depends on server data (a server component), so equal props do not make it
+  // current and a Turbo morph must mount it again.
+  remountOnMorph = false;
 
   private renderPromise?: Promise<void>;
 
@@ -374,6 +381,7 @@ class ComponentRenderer {
           } else {
             this.rendererOwnedMount = true;
             this.rendererTeardown = delegation.teardown;
+            this.remountOnMorph = delegation.remountOnMorph === true;
             this.state = 'rendered';
           }
           return;
@@ -655,7 +663,8 @@ export function unmountAllDetachedComponents(): void {
  * morphing would overwrite the DOM React manages. When the component or its props changed, unmounts it
  * and returns false, so the morph replaces the container's content and the sweep that follows mounts the
  * component again with the new props. A component that has not rendered, because it is still waiting or
- * failed, is not kept either, so the sweep starts it again.
+ * failed, is not kept either, so the sweep starts it again. Neither is a server component, whose output
+ * can change while its props stay the same.
  */
 export function keepMountedComponentThroughMorph(container: Element, newContainer: Element): boolean {
   const domNodeId = container.id;
@@ -664,6 +673,7 @@ export function keepMountedComponentThroughMorph(container: Element, newContaine
 
   if (
     root.hasRendered() &&
+    !root.remountOnMorph &&
     root.wasCreatedFromSpec(componentSpecTextWithin(newContainer.getRootNode(), domNodeId))
   )
     return true;
@@ -763,6 +773,21 @@ export function clearRSCPreloadedPayloadGlobals(): void {
   const rscGlobal = globalThis as typeof globalThis & Partial<RSCPreloadedPayloadGlobals>;
   delete rscGlobal.REACT_ON_RAILS_RSC_PAYLOADS;
   delete rscGlobal.REACT_ON_RAILS_RSC_ERRORS;
+}
+
+/**
+ * Forget the embedded RSC payloads and errors of the given components. A Turbo Frame render keeps the page
+ * loaded, so without this a component that it mounts again would read the payload of its earlier output.
+ */
+export function clearRSCPreloadedPayloadsFor(domNodeIds: string[]): void {
+  const rscGlobal = globalThis as typeof globalThis & Partial<RSCPreloadedPayloadGlobals>;
+  [rscGlobal.REACT_ON_RAILS_RSC_PAYLOADS, rscGlobal.REACT_ON_RAILS_RSC_ERRORS].forEach((entries) => {
+    if (!entries) return;
+    // createEmbeddedPayloadKey ends each key with the component's DOM id.
+    Object.keys(entries).forEach((key) => {
+      if (domNodeIds.some((domNodeId) => key.endsWith(`-${domNodeId}`))) Reflect.deleteProperty(entries, key);
+    });
+  });
 }
 
 function clearBrowserPerformanceMarkFallbacks(): void {

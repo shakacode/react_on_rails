@@ -27,6 +27,7 @@ import {
 } from 'react-on-rails/turbolinksUtils';
 import {
   clearRSCPreloadedPayloadGlobals,
+  clearRSCPreloadedPayloadsFor,
   dropUnfinishedRenderers,
   renderOrHydrateCompleteComponents,
   hydrateCompleteStores,
@@ -67,7 +68,10 @@ function turboFrameTarget(event: Event): Element | null {
 
 function onTurboBeforeFrameRender(event: Event): void {
   const frame = turboFrameTarget(event);
-  if (frame) componentIdsBeforeFrameRender.set(frame, mountedComponentIdsWithin(frame));
+  if (!frame) return;
+  const domNodeIds = mountedComponentIdsWithin(frame);
+  componentIdsBeforeFrameRender.set(frame, domNodeIds);
+  clearRSCPreloadedPayloadsFor(domNodeIds);
 }
 
 function onTurboFrameRender(event: Event): void {

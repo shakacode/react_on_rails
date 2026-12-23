@@ -287,6 +287,12 @@ describe('wrapServerComponentRenderer/client teardown (issue #3209)', () => {
     document.body.innerHTML = '';
   });
 
+  it('asks to be mounted again by a Turbo morph, since its output can change with the same props', async () => {
+    const { teardownResult } = await setupWrapper({ withServerHtml: true });
+
+    expect(teardownResult.remountOnMorph).toBe(true);
+  });
+
   it('returns a teardown result that unmounts the hydrated root', async () => {
     const { teardownResult, unmount, hydrateRoot } = await setupWrapper({ withServerHtml: true });
 

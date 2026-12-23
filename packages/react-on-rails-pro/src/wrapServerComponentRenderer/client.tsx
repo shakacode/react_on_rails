@@ -185,6 +185,8 @@ const wrapServerComponentRenderer = (
     // navigation (the soft-navigation page swap) instead of leaking it. This closes the leak for every
     // registerServerComponent user without confusing legacy bare function returns for cleanup.
     return {
+      // Unchanged props do not mean unchanged output here: a morph refresh must load it from the server again.
+      remountOnMorph: true,
       teardown: () => {
         cancelHydrationInteractiveMark?.();
         reactRoot.unmount();

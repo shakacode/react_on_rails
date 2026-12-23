@@ -461,6 +461,20 @@ class PagesController < ApplicationController # rubocop:disable Metrics/ClassLen
     render layout: "turbo_frame"
   end
 
+  # Server components on the same layout, streamed with their embedded RSC payloads.
+  def turbo_morph_server_component
+    stream_view_containing_react_components(template: "/pages/turbo_morph_server_component", layout: "turbo_frame")
+  end
+
+  def turbo_frame_server_component
+    stream_view_containing_react_components(template: "/pages/turbo_frame_server_component", layout: "turbo_frame")
+  end
+
+  def turbo_frame_server_component_content
+    stream_view_containing_react_components(template: "/pages/turbo_frame_server_component_content",
+                                            layout: "turbo_frame")
+  end
+
   # See files in spec/dummy/app/views/pages
 
   helper_method :calc_slow_app_props_server_render, :error_hub_config_value

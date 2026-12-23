@@ -257,6 +257,40 @@ describe('proClientStartup Turbo Frame listeners', () => {
     expect(teardowns.get('removed')).toHaveBeenCalledTimes(1);
   });
 
+  it('mounts a server component again in a morph even when its props are unchanged', async () => {
+    const teardown = jest.fn();
+    const serverRenderer = (() => ({ teardown, remountOnMorph: true })) as RendererFunction;
+    // A renderer has three parameters.
+    Object.defineProperty(serverRenderer, 'length', { value: 3 });
+    ComponentRegistry.clear();
+    ComponentRegistry.register({ TestComponent: serverRenderer });
+    await renderOrHydrateComponent(appendComponentDom(document.body, 'server-component', '{"a":1}'));
+    const newBody = document.createElement('body');
+    appendComponentDom(newBody, 'server-component', '{"a":1}');
+
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody });
+    const container = document.getElementById('server-component') as Element;
+    expect(dispatchBeforeMorphElement(container, newBody.querySelector('#server-component')!)).toBe(true);
+    expect(teardown).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the embedded RSC payloads of the components in a frame before it renders', async () => {
+    const rscWindow = window as unknown as Record<string, Record<string, unknown> | undefined>;
+    const frame = document.getElementById('frame') as Element;
+    await renderOrHydrateComponent(appendComponentDom(frame, 'in-frame'));
+    await renderOrHydrateComponent(appendComponentDom(document.body, 'outside-frame'));
+    rscWindow.REACT_ON_RAILS_RSC_PAYLOADS = {
+      'Test-hash-in-frame': ['old'],
+      'Test-hash-outside-frame': ['kept'],
+    };
+    rscWindow.REACT_ON_RAILS_RSC_ERRORS = { 'Test-hash-in-frame': {}, 'Test-hash-outside-frame': {} };
+
+    frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
+
+    expect(rscWindow.REACT_ON_RAILS_RSC_PAYLOADS).toEqual({ 'Test-hash-outside-frame': ['kept'] });
+    expect(rscWindow.REACT_ON_RAILS_RSC_ERRORS).toEqual({ 'Test-hash-outside-frame': {} });
+  });
+
   it('puts back the nodes an unmount removed during a page morph, since Turbo looks up their ids later', async () => {
     await renderOrHydrateComponent(appendComponentDom(document.body, 'form'));
     const form = document.getElementById('form') as Element;

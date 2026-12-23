@@ -78,7 +78,7 @@ Turbo 8 can refresh by morphing: it updates the current DOM in place instead of 
 
 A morph affects each component by what the new HTML renders at the component's DOM id:
 
-- **Same component, same props:** it stays mounted and keeps its state. Props count as the same when their JSON holds the same values, whatever its whitespace or key order. The morph leaves its container alone, so React's DOM is not overwritten, though the container's own attributes and server-rendered markup are not updated either. The component also keeps the `railsContext` it mounted with, so one that reads the URL from it does not see a new query string unless a prop changes too.
+- **Same component, same props:** unless it is a server component (see below), it stays mounted and keeps its state. Props count as the same when their JSON holds the same values, whatever its whitespace or key order. The morph leaves its container alone, so React's DOM is not overwritten, though the container's own attributes and server-rendered markup are not updated either. The component also keeps the `railsContext` it mounted with, so one that reads the URL from it does not see a new query string unless a prop changes too.
 - **Same id, new props or a different component:** it is unmounted before the morph and mounted again with the new props, so it loses its state.
 - **No longer rendered:** it is unmounted after the morph.
 - **New:** it is mounted after the morph.
@@ -91,7 +91,7 @@ The DOM id is what lets a component survive a morph. With the default `random_do
 
 In the open-source package, a [renderer function](../api-reference/view-helpers-api.md#cleaning-up-on-turboturbolinks-navigation-optional-teardown) must return a teardown for this to work. Without one, React on Rails does not track what it mounted: the morph changes its DOM, and it runs again afterwards.
 
-In Pro, this applies to React Server Components too: one with a fixed id and unchanged props keeps showing its earlier output, even if the data it loads on the server has changed. To refresh it, pass a prop that changes with the data, such as `updated_at`, or, with the default `random_dom_id: true`, leave out the fixed `id:` so that each refresh mounts it again.
+In Pro, a component registered with `registerServerComponent` or `wrapServerComponentRenderer` is mounted again on every morph, even with a fixed id and unchanged props, because its output also depends on data the server loads. It requests a new RSC payload, so the refresh shows current data, but client components nested inside it lose their state. A client component that renders an `RSCRoute` follows the rules above instead: with a fixed id and unchanged props, that section keeps its earlier output until you [refetch it](../../pro/react-server-components/inside-client-components.md#manually-refetching-a-server-component) or pass a prop that changes with the data, such as `updated_at`.
 
 If a renderer function's teardown finishes asynchronously, make sure that it cannot clear the container late: when the props change, the component is mounted again in the same container without waiting for the teardown.
 

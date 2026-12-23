@@ -210,6 +210,8 @@ type RendererTeardown = () => RendererTeardownReturn;
  */
 type RendererTeardownResult = {
   teardown: RendererTeardown;
+  /** @internal Set for output that also depends on server data: a Turbo morph then always mounts it again. */
+  remountOnMorph?: boolean;
 };
 
 /**
