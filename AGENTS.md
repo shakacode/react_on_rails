@@ -21,10 +21,12 @@ React on Rails is a Ruby gem + npm package that integrates React with Ruby on Ra
   `$react-on-rails-release-train-issue-evaluation`.
 - `.claude/skills`: symlink to `.agents/skills` so Claude Code exposes the
   repo-specific local skills kept by this checkout.
-- The React on Rails merge seam is
-  `script/pr-merge-ledger <PR> --strict`, followed by the applicable phase and
+- Shaka owns the merge gates, followed by the applicable phase and
   merge-authority gates in this `AGENTS.md`. Shaka merge preference is `ask`;
-  GitHub remains authoritative for merge queue and required checks.
+  GitHub remains authoritative for merge queue and required checks. In `ask`
+  mode neither one blocks on an optional check that failed, was cancelled, is
+  still pending, or never started. When handing a PR over for merge, name each of those on the
+  current head, and confirm that any requested hosted CI ran.
 - `.agents/.rubocop.yml`: repo-owned lint config for agent helper scripts under
   `.agents/`.
 - If a tool or skill picker only exposes installed/global skills, treat those
@@ -198,7 +200,6 @@ Shaka typed policy (`version`, `base_branch`, `review`, `merge`, `branches`) liv
 - follow-up issue prefix: `Follow-up:`
 - changelog: `/CHANGELOG.md`, user-visible changes only; **[Pro]** scope tag;
   version-stamp via `rake update_changelog`
-- merge ledger: `script/pr-merge-ledger <PR> --strict`
 - review gate: `claude-review` is the hosted independent review check
 - approval-exempt: workflow, build-config, package-script, dependency, lockfile, and Pro
   edits on trusted assignments
