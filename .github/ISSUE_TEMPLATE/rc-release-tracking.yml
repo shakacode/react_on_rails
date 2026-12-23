@@ -46,7 +46,6 @@ body:
       value: |
         Mode: strict-rc
         Allowed modes: development, accelerated-rc, strict-rc, final-release
-        Auto-merge threshold: not enabled unless Mode is intentionally changed to accelerated-rc
         Recent close guard: use Released or Superseded by #NNN in the closing label/comment
         Full interpretation rules: AGENTS.md -> Release Mode And Auto-Merge Coordination
     validations:

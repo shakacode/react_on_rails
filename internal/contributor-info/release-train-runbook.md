@@ -94,8 +94,8 @@ read it without being told (see [Phase-tiered merge gating](#phase-tiered-merge-
 | **final** | `release/X.Y.Z` (promotion) → `vX.Y.Z` | Promotion freeze. No new work; the last good RC becomes the final.                |
 
 Phase is the **gate selector**. It composes with the existing release **mode**
-(`development` / `accelerated-rc` / `strict-rc` / `final-release`) from the release tracker, which tunes
-the auto-merge automation _within_ a phase. See
+(`development` / `accelerated-rc` / `strict-rc` / `final-release`) from the release tracker, which
+selects the release process _within_ a phase. See
 [Phase vs. release mode](#phase-vs-release-mode).
 
 ## Runbook
@@ -1781,11 +1781,11 @@ The merge-gate strictness for an agent-merged PR is a **function of the target b
 This formalizes the attention-contract gating levels (#3975): maintainer attention is spent only on
 judgment; everything machine-checkable is handled autonomously with evidence.
 
-| Phase     | Target            | Agent merge gate (lowest → highest)                                                                                                                                                                                                     |
-| --------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **beta**  | `main`            | **Lowest.** Confidence note + green required checks. Fast iteration; `main` may be unstable.                                                                                                                                            |
-| **rc**    | `release/*`       | **Higher.** Confidence note + adversarial review + **zero open MUST-FIX**. Only stabilizing fixes reach `release/*`; features still allowed on `main`.                                                                                  |
-| **final** | `release/*` → tag | **Highest.** Everything `rc` requires (adversarial review + **zero open MUST-FIX**) **plus**: only cherry-picked, fully-verified fixes; **no new features**; **human sign-off on the promotion itself**. No confidence-only auto-merge. |
+| Phase     | Target            | Agent merge gate (lowest → highest)                                                                                                                                                                      |
+| --------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **beta**  | `main`            | **Lowest.** Confidence note + green required checks. Fast iteration; `main` may be unstable.                                                                                                             |
+| **rc**    | `release/*`       | **Higher.** Confidence note + adversarial review + **zero open MUST-FIX**. Only stabilizing fixes reach `release/*`; features still allowed on `main`.                                                   |
+| **final** | `release/*` → tag | **Highest.** Everything `rc` requires (adversarial review + **zero open MUST-FIX**) **plus**: only cherry-picked, fully-verified fixes; **no new features**; **human sign-off on the promotion itself**. |
 
 The same selection as the decision an agent runs per PR — the table above is the canonical wording;
 this diagram mirrors it:
@@ -1837,8 +1837,8 @@ These are two composable dimensions, not competitors:
 - **Phase** (this doc): derived from the **target branch**. Selects the
   **gate tier** — what evidence a merge requires.
 - **Mode** (`AGENTS.md` → _Release Mode And Auto-Merge Coordination_): derived from the **release
-  tracker**. Selects the **auto-merge automation posture** — whether confidence-only auto-merge is
-  allowed and at what threshold.
+  tracker**. Selects the **release process** that applies, such as accelerated RC publication. No mode
+  grants auto-merge, and `final-release` always uses Ask.
 
 They map cleanly, and the mapping is backward-compatible with today's behavior:
 
@@ -1849,10 +1849,9 @@ They map cleanly, and the mapping is backward-compatible with today's behavior:
 | `release/X.Y.Z`, stabilizing              | rc    | `accelerated-rc` / `strict-rc` |
 | `release/X.Y.Z`, promotion freeze         | final | `final-release`                |
 
-A PR's effective gate is the **phase's evidence requirements** plus the **mode's auto-merge rules**. For
+A PR's effective gate is the **phase's evidence requirements** plus the **mode's release process**. For
 example, a stabilizing PR into `release/X.Y.Z` under `accelerated-rc` needs the rc-tier evidence
-(adversarial review, zero open MUST-FIX) _and_ the finalized 8/10 confidence block that
-`accelerated-rc` auto-merge already requires.
+(adversarial review, zero open MUST-FIX), and Shaka's Ask or Auto setting decides who merges it.
 
 ## Dry-run: validate the mechanics
 
