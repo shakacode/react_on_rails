@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "digest"
 require "json"
 require "open3"
 require "tempfile"
@@ -20,17 +21,19 @@ RSpec.describe "script/pr-merge-ledger" do
   # Live --strict runs require a screened reader; this fake one admits the given comments.
   def screened_reader_args(inline_comments: [])
     reader = File.join(screened_reader_dir, "shaka")
+    policy, = Open3.capture2("git", "show", "HEAD:.agents/shaka/trusted-github-actors.yml", chdir: repo_root)
+    trusted_ref, = Open3.capture2("git", "rev-parse", "HEAD", chdir: repo_root)
     File.write(reader, <<~SH)
       #!/bin/sh
       while [ "$1" != "--head" ]; do shift; done
       cat <<JSON
-      {"head":"$2","trust_sources":[{"scope":"repository","sha256":"#{'b' * 64}"}],
+      {"head":"$2","trust_sources":[{"scope":"repository","sha256":"#{Digest::SHA256.hexdigest(policy)}"}],
        "issue_comments":[],"review_summaries":[],"excluded_interactions":[],
        "inline_comments":#{JSON.generate(inline_comments)}}
       JSON
     SH
     File.chmod(0o755, reader)
-    ["--shaka-reader", reader, "--trusted-ref", "c" * 40]
+    ["--shaka-reader", reader, "--trusted-ref", trusted_ref.strip]
   end
 
   def with_fake_gh(script_body)

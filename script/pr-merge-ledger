@@ -24,6 +24,7 @@ class PrMergeLedger
   # Keep the schema URI on main until a versioned schema hosting policy exists.
   SCHEMA_URI = "https://raw.githubusercontent.com/shakacode/react_on_rails/main/script/pr-merge-ledger.schema.json"
   CHECKOUT_ROOT = File.realpath(File.expand_path("..", __dir__))
+  TRUST_POLICY_PATH = ".agents/shaka/trusted-github-actors.yml"
   SCHEMA_PATH = File.expand_path("pr-merge-ledger.schema.json", __dir__)
   CHANGELOG_CLASSIFICATIONS = %w[
     changelog_present
@@ -2455,7 +2456,17 @@ class PrMergeLedger
       )
       raise Error, reader_failure(status, stderr) unless status.success?
 
-      ShakaScreenedComments.new(parse_reader_packet(stdout), head)
+      ShakaScreenedComments.new(parse_reader_packet(stdout), head).tap do |screened|
+        screened.verify_trust_policy!(trusted_policy_digest)
+      end
+    end
+
+    def trusted_policy_digest
+      policy, _stderr, status = Open3.capture3("git", "-C", PrMergeLedger::CHECKOUT_ROOT, "show",
+                                               "#{@trusted_ref}:#{TRUST_POLICY_PATH}", binmode: true)
+      raise Error, "cannot read the trust policy at --trusted-ref; fetch origin/main" unless status.success?
+
+      Digest::SHA256.hexdigest(policy)
     end
 
     # The reader's own first error line, trimmed, never comment text: it prints prose only on success.

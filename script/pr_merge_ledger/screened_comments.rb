@@ -49,6 +49,14 @@ class ShakaScreenedComments
     raise PrMergeLedger::Error, "screened interactions do not match live metadata"
   end
 
+  # The reader resolves its policy from the live default branch, not from the ref it is given.
+  def verify_trust_policy!(digest)
+    used = @packet.fetch("trust_sources").filter_map { |s| s["sha256"] if s["scope"] == "repository" }
+    return if used == [digest]
+
+    raise PrMergeLedger::Error, "screened comments used a different trust policy than --trusted-ref"
+  end
+
   def provenance
     {
       "head" => @packet.fetch("head"),

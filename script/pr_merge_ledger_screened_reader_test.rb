@@ -235,6 +235,14 @@ class PrMergeLedgerScreenedCollectionTest < Minitest::Test
     assert_equal "Shaka screened comment reader returned invalid JSON", error.message
   end
 
+  # The reader picks its own policy commit, so the ledger checks that it matches --trusted-ref.
+  def test_reader_policy_that_differs_from_the_trusted_ref_fails_closed
+    collector = screened_collector(push_during_ci: false)
+    collector.define_singleton_method(:trusted_policy_digest) { "d" * 64 }
+    error = assert_raises(PrMergeLedger::Error) { with_reader_packet { collector.fetch(5182) } }
+    assert_equal "screened comments used a different trust policy than --trusted-ref", error.message
+  end
+
   # Reading the packet last means a comment edited during collection carries its newer text,
   # and a comment added during collection appears only in the packet and fails closed.
   def test_reader_runs_after_the_live_comment_reads
@@ -266,6 +274,7 @@ class PrMergeLedgerScreenedCollectionTest < Minitest::Test
     collector = PrMergeLedger::GitHubCollector.new("shakacode", "react_on_rails",
                                                    shaka_reader: "/trusted/shaka", trusted_ref: HEAD)
     state = { pushed: false }
+    collector.define_singleton_method(:trusted_policy_digest) { "b" * 64 }
     collector.define_singleton_method(:fetch_metadata_and_files) { |_number| [{ "headRefOid" => HEAD }, []] }
     collector.define_singleton_method(:fetch_labels) { |_number| [] }
     collector.define_singleton_method(:fetch_review_threads) { |_number| [] }
@@ -309,6 +318,13 @@ class PrMergeLedgerScreenedReaderPathTest < Minitest::Test
                                              "--changelog-classification", "not_user_visible")
     assert_equal 2, status.exitstatus
     assert_match(/live --strict requires --shaka-reader PATH and --trusted-ref FULL_SHA/, stderr)
+  end
+
+  def test_trusted_ref_without_a_policy_file_is_a_ledger_error
+    collector = PrMergeLedger::GitHubCollector.new("shakacode", "react_on_rails",
+                                                   shaka_reader: "/trusted/shaka", trusted_ref: "0" * 40)
+    error = assert_raises(PrMergeLedger::Error) { collector.send(:trusted_policy_digest) }
+    assert_match(/cannot read the trust policy at --trusted-ref/, error.message)
   end
 
   def test_invalid_reader_options_fail_before_live_collection
