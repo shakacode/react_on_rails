@@ -6,10 +6,10 @@
 # This is useful when you have an intentional size increase that exceeds the 0.5KB threshold.
 #
 # Audited intentional growth for PR 5404 (Turbo 8 morph refreshes, issue 5232):
-# the morph listeners and spec comparison add about 0.6 KB to each client entry,
-# just past the dynamic base+512 B budget. Hosted check on 0c971b174:
-# - react-on-rails/client: gzip +93 B, brotli +82 B over limit
-# - react-on-rails-pro/client: gzip +254 B, brotli +259 B over limit
-# - registerServerComponent/client: gzip +264 B, brotli +269 B over limit
+# the morph handling grows each client entry past the dynamic base+512 B budget.
+# gzip growth over main, measured locally with size-limit on 9feb74487:
+# - react-on-rails/client: +825 B
+# - react-on-rails-pro/client: +1,005 B
+# - registerServerComponent/client: +1,003 B
 # Clear this file after PR 5404 merges.
 justin808-m1/5232-turbo-morph-refreshes
