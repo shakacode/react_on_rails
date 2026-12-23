@@ -722,7 +722,8 @@ export function unmountAllDetachedComponents(): void {
  * props there: the component stays mounted and the morph must leave its container alone, since
  * morphing would overwrite the DOM React manages. When the component or its props changed, unmounts
  * it and returns false, so the morph replaces the container's content and the page or frame sweep
- * that follows mounts the component again with the new props.
+ * that follows mounts the component again with the new props. A component still waiting for its
+ * scheduled hydration is not kept either: the sweep schedules it again on the refreshed HTML.
  */
 export function keepMountedComponentThroughMorph(container: Element, newContainer: Element): boolean {
   const domNodeId = container.id;
@@ -730,7 +731,8 @@ export function keepMountedComponentThroughMorph(container: Element, newContaine
   if (!entry || entry.domNode !== container) return false;
 
   const newSpec = componentSpecTextWithin(newContainer.getRootNode(), domNodeId);
-  if (sameComponentSpec(newSpec, renderedSpecs.get(container))) return true;
+  // A `scheduled` entry has no React state to keep, so let the morph refresh its server-rendered HTML.
+  if (entry.kind !== 'scheduled' && sameComponentSpec(newSpec, renderedSpecs.get(container))) return true;
 
   unmountBeforeMorph(container, () => {
     try {

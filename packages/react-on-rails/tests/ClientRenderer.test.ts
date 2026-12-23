@@ -897,6 +897,30 @@ describe('ClientRenderer', () => {
       expect(mockHydrateOrRender).toHaveBeenCalledTimes(1);
     });
 
+    it('lets a Turbo morph refresh a component that has not hydrated yet, then hydrates it once', () => {
+      const idleCallbacks: Array<() => void> = [];
+      const cancelIdleCallback = jest.fn();
+      Object.defineProperty(window, 'requestIdleCallback', {
+        configurable: true,
+        value: jest.fn((callback: () => void) => idleCallbacks.push(callback)),
+      });
+      Object.defineProperty(window, 'cancelIdleCallback', { configurable: true, value: cancelIdleCallback });
+
+      const container = setupScheduledComponentDom('hydrate-morph-unit', 'idle');
+      const mockHydrateOrRender = require('../src/reactHydrateOrRender.ts').default as jest.Mock;
+      renderComponent('hydrate-morph-unit');
+      expect(idleCallbacks).toHaveLength(1);
+
+      const newPage = document.body.cloneNode(true) as HTMLElement;
+      const newContainer = newPage.querySelector('#hydrate-morph-unit') as HTMLElement;
+      expect(keepMountedComponentThroughMorph(container, newContainer)).toBe(false);
+      expect(cancelIdleCallback).toHaveBeenCalledTimes(1);
+
+      renderComponent('hydrate-morph-unit');
+      idleCallbacks.forEach((callback) => callback());
+      expect(mockHydrateOrRender).toHaveBeenCalledTimes(1);
+    });
+
     it('renders empty visible roots on the next tick instead of observing a zero-size target', () => {
       jest.useFakeTimers();
       const observerConstructor = jest.fn();
