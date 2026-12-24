@@ -67,7 +67,41 @@ Turbo inserts only the frame's markup from the response, so anything the respons
 - **Rails context:** React on Rails writes the `js-react-on-rails-context` element next to the first component a response renders. The page must already have one, or the frame response's first component must be inside the frame.
 - **Stores:** a store a frame component reads must already be on the page or have its hydration data rendered inside the frame. Store data that `redux_store_hydration_data` writes elsewhere in the layout is discarded.
 
-With the `react-on-rails-pro` package, each component's inline script mounts the new frame content as soon as it is inserted. With `turbo: true`, Pro also unmounts the components the render removed when `turbo:frame-render` fires.
+With the `react-on-rails-pro` package, each component's inline script mounts the new frame content as soon as it is inserted. With `turbo: true`, Pro also unmounts the components the render removed when `turbo:frame-render` fires, then mounts any new component whose inline script did not run.
+
+**4. Morph refreshes (Turbo 8)**
+
+Turbo 8 can refresh by morphing: it updates the current DOM in place instead of replacing it. With `turbo: true`, both the `react-on-rails` and `react-on-rails-pro` packages handle the two morphs Turbo performs:
+
+- A page refresh when the page sets `<meta name="turbo-refresh-method" content="morph">`, such as after a form redirects back to the same page.
+- A reload of a `<turbo-frame>` that has a `src` and `refresh="morph"`.
+
+A morph affects each component by what the new HTML renders at the component's DOM id:
+
+- **Same component, same props:** unless it is a server component (see below), it stays mounted and keeps its state. Props count as the same when their JSON holds the same values, whatever its whitespace or key order. The morph leaves its container alone, so React's DOM is not overwritten, though the container's own attributes and server-rendered markup are not updated either. The component also keeps the `railsContext` it mounted with, so one that reads the URL from it does not see a new query string unless a prop changes too.
+- **Same id, new props or a different component:** it is unmounted before the morph and mounted again with the new props, so it loses its state.
+- **No longer rendered:** it is unmounted after the morph.
+- **New:** it is mounted after the morph.
+
+The DOM id is what lets a component survive a morph. With the default `random_dom_id: true`, every response gives each component a new id, so a morph unmounts the old component and mounts a new one. To keep a component and its state across morph refreshes, give it a fixed id, unique on the page:
+
+```erb
+<%= react_component("Comments", props: { post_id: @post.id }, id: "post-comments") %>
+```
+
+In the open-source package, a [renderer function](../api-reference/view-helpers-api.md#cleaning-up-on-turboturbolinks-navigation-optional-teardown) must return a teardown for this to work. Without one, React on Rails does not track what it mounted: the morph changes its DOM, and it runs again afterwards.
+
+In Pro, a server component registered with `registerServerComponent` is mounted again on every morph, even with a fixed id and unchanged props, because its output also depends on data the server loads. It requests a new RSC payload, so the refresh shows current data, but client components nested inside it lose their state. A client component that renders an `RSCRoute`, wrapped with `wrapServerComponentRenderer` or not, follows the rules above instead: with a fixed id and unchanged props it keeps its state, and that section keeps its earlier output until you [refetch it](../../pro/react-server-components/inside-client-components.md#manually-refetching-a-server-component) or pass a prop that changes with the data, such as `updated_at`.
+
+If a renderer function's teardown finishes asynchronously, make sure that it cannot clear the container late: when the props change, the component is mounted again in the same container without waiting for the teardown.
+
+A container with `data-turbo-permanent` is an exception: Turbo never morphs it, so its component stays mounted and does not take new props.
+
+A page morph does not unload the page, so Redux stores keep their state. A store already on the page does not take new props from the refreshed HTML.
+
+An open React portal whose top-level content is an element, such as a dialog rendered into `document.body`, also survives a morph: React keeps managing its DOM. If a portal renders into an element of your own page, or into a container that your dialog library creates, add an `id` and `data-turbo-permanent` to that element, so that the morph never removes or reuses it.
+
+Turbo Stream actions that morph (`<turbo-stream method="morph">`) are not supported: React on Rails leaves mounted components alone during them and does not mount or unmount components after them.
 
 ### Turbo with Auto-Bundling
 

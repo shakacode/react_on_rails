@@ -170,6 +170,8 @@ How this relates to React-driven transitions:
   `turbo:render` and unmounts components before Turbo swaps the body, then re-mounts them on the new
   page (see `packages/react-on-rails/src/pageLifecycle.ts`). Any cross-page visual continuity must come
   from Turbo's transition (matching `view-transition-name`s in the old and new HTML), not from React.
+  Turbo 8 morph refreshes are the exception: a client component with a fixed `id:` and unchanged props stays
+  mounted (see [Turbo support](./turbolinks.md)).
 - **They must not run simultaneously.** Browsers allow only one active same-document transition;
   starting another skips the one in progress. Avoid triggering a React `startViewTransition` from code
   that runs during a Turbo visit (e.g., in `turbo:before-render`/`turbo:render` handlers or unmount

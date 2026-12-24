@@ -68,6 +68,9 @@ type ServerComponentRendererInput = ReactComponent | ReactComponentRenderFunctio
 const wrapServerComponentRenderer = (
   componentOrRenderFunction: ServerComponentRendererInput,
   componentName: string = 'Unknown',
+  // Internal: registerServerComponent sets it. A wrapped client component leaves it off, so that a Turbo
+  // morph with unchanged props keeps its state.
+  { remountOnMorph = false }: { remountOnMorph?: boolean } = {},
 ) => {
   if (typeof componentOrRenderFunction !== 'function') {
     throw new Error(`wrapServerComponentRenderer: component '${componentName}' is not a function`);
@@ -185,6 +188,7 @@ const wrapServerComponentRenderer = (
     // navigation (the soft-navigation page swap) instead of leaking it. This closes the leak for every
     // registerServerComponent user without confusing legacy bare function returns for cleanup.
     return {
+      remountOnMorph,
       teardown: () => {
         cancelHydrationInteractiveMark?.();
         reactRoot.unmount();

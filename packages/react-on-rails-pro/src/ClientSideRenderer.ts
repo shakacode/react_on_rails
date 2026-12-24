@@ -28,7 +28,13 @@ import { getRailsContext, resetRailsContext } from 'react-on-rails/context';
 import { isRendererTeardownResult } from 'react-on-rails/@internal/rendererTeardown';
 import { supportsRootApi, unmountComponentAtNode } from 'react-on-rails/reactApis';
 import reactHydrateOrRender from 'react-on-rails/reactHydrateOrRender';
-import { debugTurbolinks } from 'react-on-rails/turbolinksUtils';
+import {
+  componentSpecText,
+  componentSpecTextWithin,
+  unmountBeforeMorph,
+  sameComponentSpec,
+  debugTurbolinks,
+} from 'react-on-rails/turbolinksUtils';
 import { isThenable } from 'react-on-rails/@internal/isThenable';
 import { REACT_ON_RAILS_PERFORMANCE_MARKS_QUEUE } from './browserPerformanceMarks.ts';
 import type { RSCPreloadedPayloadGlobals } from './rscPayloadGlobals.ts';
@@ -171,7 +177,9 @@ function invokeRendererTeardown(teardown: RendererTeardown | undefined, domNodeI
 // pre-resolves to an optional teardown. The core renderer has its own DelegationResult that instead
 // carries the raw (possibly still-pending) RendererResult because it cannot await; the two
 // intentionally differ and are not meant to be unified.
-type DelegationResult = { delegated: false } | { delegated: true; teardown?: RendererTeardown };
+type DelegationResult =
+  | { delegated: false }
+  | { delegated: true; teardown?: RendererTeardown; remountOnMorph?: boolean };
 type RegisteredComponentEntry = RegisteredComponent<RegisteredComponentValue>;
 
 async function delegateToRenderer(
@@ -205,6 +213,7 @@ async function delegateToRenderer(
     return {
       delegated: true,
       teardown: isRendererTeardownResult(result) ? result.teardown : undefined,
+      remountOnMorph: isRendererTeardownResult(result) && result.remountOnMorph === true,
     };
   }
 
@@ -229,6 +238,10 @@ class ComponentRenderer {
 
   private ssrIdentifierPrefix?: string;
 
+  // The component name and props this renderer was created from, so a Turbo morph can tell whether the
+  // new page still renders the same component into its node.
+  private spec?: string;
+
   private state: 'unmounted' | 'rendering' | 'rendered';
 
   private root?: Root;
@@ -243,6 +256,10 @@ class ComponentRenderer {
   // Set when a renderer-owned mount returned a teardown wrapper; run on unmount.
   private rendererTeardown?: RendererTeardown;
 
+  // True when the output also depends on server data (a server component), so equal props do not make it
+  // current and a Turbo morph must mount it again.
+  remountOnMorph = false;
+
   private renderPromise?: Promise<void>;
 
   constructor(domIdOrElement: string | Element) {
@@ -256,6 +273,9 @@ class ComponentRenderer {
         : domIdOrElement;
     if (!el) return;
 
+    // Kept for a Turbo morph to compare against. Recorded whether or not Turbo is enabled yet: early
+    // hydration can run before the app sets its options.
+    this.spec = componentSpecText(el);
     this.ssrIdentifierPrefix = getSsrIdentifierPrefix(el);
 
     const storeDependencies = el.getAttribute('data-store-dependencies');
@@ -272,7 +292,11 @@ class ComponentRenderer {
         if (this.state === 'unmounted') return Promise.resolve();
         return this.render(el, railsContext);
       })
-      .catch(resolvePageUnloadRegistryCancellation);
+      .catch((error: unknown) => {
+        // A renderer dropped by a Turbo 8 page morph keeps its wait, which may time out later.
+        if (this.state === 'unmounted') return;
+        resolvePageUnloadRegistryCancellation(error);
+      });
   }
 
   hasStartedRendering(): boolean {
@@ -297,6 +321,20 @@ class ComponentRenderer {
   isWithin(container: Element): boolean {
     const domNode = this.currentDomNode();
     return domNode !== null && container.contains(domNode);
+  }
+
+  rendersInto(domNode: Element): boolean {
+    return this.currentDomNode() === domNode;
+  }
+
+  // True once the component rendered. A renderer still waiting, or one that failed, has nothing mounted
+  // for a Turbo morph to keep.
+  hasRendered(): boolean {
+    return this.state === 'rendered';
+  }
+
+  wasCreatedFromSpec(spec: string | null): boolean {
+    return sameComponentSpec(spec, this.spec);
   }
 
   isDetached(): boolean {
@@ -343,6 +381,7 @@ class ComponentRenderer {
           } else {
             this.rendererOwnedMount = true;
             this.rendererTeardown = delegation.teardown;
+            this.remountOnMorph = delegation.remountOnMorph === true;
             this.state = 'rendered';
           }
           return;
@@ -465,7 +504,11 @@ class StoreRenderer {
 
   private async hydrate(railsContext: RailsContext, name: string, props: Record<string, unknown>) {
     try {
-      const storeGenerator = await StoreRegistry.getOrWaitForStoreGenerator(name);
+      // A registered generator hydrates the store before this call returns, so a component sweep
+      // started next in the same task finds it, even after the store registry timed out.
+      const storeGenerator = StoreRegistry.storeGenerators().has(name)
+        ? StoreRegistry.getStoreGenerator(name)
+        : await StoreRegistry.getOrWaitForStoreGenerator(name);
       if (this.state === 'unmounted') {
         return;
       }
@@ -474,12 +517,18 @@ class StoreRenderer {
       StoreRegistry.setStore(name, store);
       this.state = 'hydrated';
     } catch (error: unknown) {
+      // A renderer dropped by a Turbo 8 page morph keeps its wait, which may time out later.
+      if (this.state === 'unmounted') return;
       resolvePageUnloadRegistryCancellation(error);
     }
   }
 
   hasStartedHydrating(): boolean {
     return this.hydratePromise !== undefined;
+  }
+
+  hasHydrated(): boolean {
+    return this.state === 'hydrated';
   }
 
   waitUntilHydrated(): Promise<void> {
@@ -562,6 +611,16 @@ export const renderOrHydrateAllComponents = () =>
   forAllElementsAsync('.js-react-on-rails-component', renderOrHydrateComponent);
 
 /**
+ * Render or hydrate the components inside `container`, such as a Turbo Frame that just rendered. A
+ * component already rendering into its node is left as is.
+ */
+export const renderOrHydrateComponentsWithin = async (container: Element): Promise<void> => {
+  await Promise.all(
+    Array.from(container.querySelectorAll('.js-react-on-rails-component')).map(renderOrHydrateComponent),
+  );
+};
+
+/**
  * The DOM ids of the components inside `container` that are mounted or still waiting to render, such
  * as the components of a Turbo Frame about to render new content.
  */
@@ -587,6 +646,41 @@ export function unmountDetachedComponents(domNodeIds: string[]): void {
     // Drop the entry so new content with the same DOM id mounts a fresh renderer.
     renderedRoots.delete(domNodeId);
   });
+}
+
+/**
+ * Unmount every mounted component whose DOM node is no longer in the document, such as the components a
+ * Turbo 8 page morph removed.
+ */
+export function unmountAllDetachedComponents(): void {
+  unmountDetachedComponents(Array.from(renderedRoots.keys()));
+}
+
+/**
+ * Called when a Turbo 8 morph is about to morph `container` into `newContainer`. Returns true when
+ * `container` holds a mounted component and the new page renders the same component with
+ * the same props there: the component stays mounted and the morph must leave its container alone, since
+ * morphing would overwrite the DOM React manages. When the component or its props changed, unmounts it
+ * and returns false, so the morph replaces the container's content and the sweep that follows mounts the
+ * component again with the new props. A component that has not rendered, because it is still waiting or
+ * failed, is not kept either, so the sweep starts it again. Neither is a server component, whose output
+ * can change while its props stay the same.
+ */
+export function keepMountedComponentThroughMorph(container: Element, newContainer: Element): boolean {
+  const domNodeId = container.id;
+  const root = domNodeId ? renderedRoots.get(domNodeId) : undefined;
+  if (!root?.rendersInto(container)) return false;
+
+  if (
+    root.hasRendered() &&
+    !root.remountOnMorph &&
+    root.wasCreatedFromSpec(componentSpecTextWithin(newContainer.getRootNode(), domNodeId))
+  )
+    return true;
+
+  unmountBeforeMorph(container, () => root.unmount());
+  renderedRoots.delete(domNodeId);
+  return false;
 }
 
 function unmountAllComponents(): void {
@@ -622,11 +716,40 @@ export async function hydrateStore(storeNameOrElement: string | Element) {
   await storeRenderer.waitUntilHydrated();
 }
 
+/**
+ * Drop the component and store renderers that have not finished: those still waiting and those that
+ * failed. A Turbo 8 page morph keeps the page loaded, so it calls this before rendering, where a page
+ * unload would drop every renderer; the sweep after the morph starts these again. Rendered components and
+ * hydrated stores stay.
+ */
+export function dropUnfinishedRenderers(): void {
+  renderedRoots.forEach((root, domNodeId) => {
+    if (root.hasRendered()) return;
+    root.unmount();
+    renderedRoots.delete(domNodeId);
+  });
+  storeRenderers.forEach((storeRenderer, storeName) => {
+    if (storeRenderer.hasHydrated()) return;
+    storeRenderer.unmount();
+    storeRenderers.delete(storeName);
+  });
+}
+
 export const hydrateCompleteStores = () =>
   forAllCompleteElementsAsync(`[${REACT_ON_RAILS_STORE_ATTRIBUTE}]`, hydrateStore);
 
 export const hydrateAllStores = () =>
   forAllElementsAsync(`[${REACT_ON_RAILS_STORE_ATTRIBUTE}]`, hydrateStore);
+
+/**
+ * Hydrate the stores whose hydration data is inside `container`, such as a Turbo Frame that just
+ * rendered. A store already hydrated by name is left as is.
+ */
+export const hydrateStoresWithin = async (container: Element): Promise<void> => {
+  await Promise.all(
+    Array.from(container.querySelectorAll(`[${REACT_ON_RAILS_STORE_ATTRIBUTE}]`)).map(hydrateStore),
+  );
+};
 
 function unmountAllStores(): void {
   storeRenderers.forEach((storeRenderer) => storeRenderer.unmount());
@@ -639,12 +762,36 @@ function unmountAllStores(): void {
   StoreRegistry.clearHydratedStoresKeepingWaiters();
 }
 
-function clearRSCPreloadedPayloadGlobals(): void {
+/**
+ * Forget the RSC payloads and errors the page's inline scripts embedded, as a page unload does. A Turbo 8
+ * page morph calls this before rendering, so the new page's scripts store fresh payloads instead of a
+ * component that the morph mounts again reading a stale one.
+ */
+export function clearRSCPreloadedPayloadGlobals(): void {
   // `Partial<>` keeps the two globals optional here (matching the `Window` augmentation
   // in getReactServerComponent.client.ts) so the `delete`s below type-check.
   const rscGlobal = globalThis as typeof globalThis & Partial<RSCPreloadedPayloadGlobals>;
   delete rscGlobal.REACT_ON_RAILS_RSC_PAYLOADS;
   delete rscGlobal.REACT_ON_RAILS_RSC_ERRORS;
+}
+
+/**
+ * Forget the embedded RSC payloads and errors of the given components. A Turbo Frame render keeps the page
+ * loaded, so without this a component that it mounts again would read the payload of its earlier output.
+ */
+export function clearRSCPreloadedPayloadsFor(domNodeIds: string[]): void {
+  const rscGlobal = globalThis as typeof globalThis & Partial<RSCPreloadedPayloadGlobals>;
+  [rscGlobal.REACT_ON_RAILS_RSC_PAYLOADS, rscGlobal.REACT_ON_RAILS_RSC_ERRORS].forEach((entries) => {
+    if (!entries) return;
+    Object.keys(entries).forEach((key) => {
+      // createEmbeddedPayloadKey ends each key with the component's DOM id. One id can end with another
+      // (`post-comments` and `comments`), so the longest id that matches is the one the key belongs to.
+      const owner = Array.from(renderedRoots.keys())
+        .filter((domNodeId) => key.endsWith(`-${domNodeId}`))
+        .reduce((longest, domNodeId) => (domNodeId.length > longest.length ? domNodeId : longest), '');
+      if (domNodeIds.includes(owner)) Reflect.deleteProperty(entries, key);
+    });
+  });
 }
 
 function clearBrowserPerformanceMarkFallbacks(): void {
