@@ -4,12 +4,3 @@
 # Usage: Run `bin/skip-bundle-size-check` to set the current branch, then commit and push.
 #
 # This is useful when you have an intentional size increase that exceeds the 0.5KB threshold.
-#
-# Audited intentional growth for PR 5404 (Turbo 8 morph refreshes, issue 5232):
-# the morph handling grows each client entry past the dynamic base+512 B budget.
-# gzip growth over main, measured locally with size-limit on e04c4403c:
-# - react-on-rails/client: +833 B
-# - react-on-rails-pro/client: +1,129 B
-# - registerServerComponent/client: +1,129 B
-# Clear this file after PR 5404 merges.
-justin808-m1/5232-turbo-morph-refreshes
