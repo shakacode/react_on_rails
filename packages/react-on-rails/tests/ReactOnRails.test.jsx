@@ -143,6 +143,68 @@ describe('ReactOnRails', () => {
     expect(getRootErrorHandlers()).toEqual({});
   });
 
+  describe('store hydration', () => {
+    const context = '<script type="application/json" id="js-react-on-rails-context">{}</script>';
+    const store = '<script type="application/json" data-js-react-on-rails-store="Cart">{"count":2}</script>';
+    const widget = (id, dependencies = '') => `
+      <div id="${id}"></div>
+      <script type="application/json" class="js-react-on-rails-component"
+        data-dom-id="${id}" data-component-name="Widget" ${dependencies}>{}</script>`;
+
+    afterEach(() => {
+      document.body.innerHTML = '';
+    });
+
+    // #5443 removes the v17 fallback for an omitted attribute. Explicit [] already opts out.
+    it('initializes a later store on manual notification only when the dependency attribute is missing', async () => {
+      const atMount = {};
+      ReactOnRails.registerStoreGenerators({ Cart: (props) => createStore(() => props) });
+      ReactOnRails.register({
+        Widget(_props, _context, id) {
+          atMount[id] = ReactOnRails.getStore('Cart', false)?.getState();
+        },
+      });
+      document.body.innerHTML =
+        context + widget('before') + store + widget('empty', 'data-store-dependencies="[]"');
+
+      await ReactOnRails.reactOnRailsComponentLoaded('empty');
+      expect(atMount).toStrictEqual({ empty: undefined });
+      await ReactOnRails.reactOnRailsComponentLoaded('before');
+      expect(atMount.before).toEqual({ count: 2 });
+    });
+
+    it('hydrates a store on a page with no roots', async () => {
+      document.body.innerHTML = context + store;
+      ReactOnRails.registerStoreGenerators({ Cart: (props) => createStore(() => props) });
+      await ReactOnRails.reactOnRailsPageLoaded();
+      expect(ReactOnRails.getStore('Cart').getState()).toEqual({ count: 2 });
+    });
+
+    it('aborts the page for a missing generator but still attempts a manually notified dependent root', async () => {
+      const Widget = jest.fn((_props, _context, _id) => undefined);
+      ReactOnRails.register({ Widget });
+      document.body.innerHTML =
+        context +
+        store +
+        widget('independent', 'data-store-dependencies="[]"') +
+        widget('dependent', `data-store-dependencies='["Cart"]'`);
+
+      // #5444 will let the independent root mount during the full scan.
+      expect(() => ReactOnRails.reactOnRailsPageLoaded()).toThrow(/store registered with name 'Cart'/);
+      expect(Widget).not.toHaveBeenCalled();
+
+      const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await ReactOnRails.reactOnRailsComponentLoaded('dependent');
+        expect(error).toHaveBeenCalledWith(expect.stringContaining('Cart'), expect.any(Error));
+        expect(Widget).toHaveBeenCalledTimes(1);
+        expect(Widget).toHaveBeenCalledWith({}, {}, 'dependent');
+      } finally {
+        error.mockRestore();
+      }
+    });
+  });
+
   it('registerStore throws if passed a falsey object (null, undefined, etc)', () => {
     expect(() => ReactOnRails.registerStore(null)).toThrow(/null or undefined/);
 

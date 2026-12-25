@@ -91,11 +91,7 @@ import { use } from 'react';
 import { renderToPipeableStream } from 'react-dom/server';
 import type { RailsContextWithServerStreamingCapabilities, RenderParams } from 'react-on-rails/types';
 import getReactServerComponent from '../src/getReactServerComponent.server.ts';
-import streamServerRenderedReactComponent from '../src/streamServerRenderedReactComponent.ts';
-import wrapServerComponentRenderer from '../src/wrapServerComponentRenderer/server.tsx';
-import RSCRoute from '../src/RSCRoute.tsx';
-import ReactOnRails from '../src/ReactOnRails.node.ts';
-import * as ComponentRegistry from '../src/ComponentRegistry.ts';
+import ReactOnRails from './fixtures/sharedRegistration.jsx';
 import LengthPrefixedStreamParser from '../src/parseLengthPrefixedStream.ts';
 import { flushMacrotasks, toLengthPrefixedEnvelope } from './testUtils.ts';
 
@@ -274,15 +270,15 @@ const testingRailsContext = () =>
     reactServerClientManifestFileName: serverClientManifestPath,
   }) as unknown as RenderParams['railsContext'];
 
-const renderThroughFullPipeline = (payloadStreamFactory: () => PassThrough) =>
-  streamServerRenderedReactComponent({
-    name: 'RscSynchronyRoute',
+const renderThroughFullPipeline = (payloadStreamFactory: (name: string, props: unknown) => PassThrough) =>
+  ReactOnRails.streamServerRenderedReactComponent({
+    name: 'ServerCard',
     domNodeId: 'rsc-synchrony-node',
     trace: false,
-    props: {},
+    props: { label: 'Ada' },
     throwJsErrors: true,
     railsContext: testingRailsContext(),
-    generateRSCPayload: () => Promise.resolve(payloadStreamFactory()),
+    generateRSCPayload: (name: string, props: unknown) => Promise.resolve(payloadStreamFactory(name, props)),
   } as unknown as RenderParams);
 
 type CollectedRender = {
@@ -433,20 +429,6 @@ beforeAll(async () => {
     return Promise.resolve();
   };
 
-  // Register the production-style component wrapper once: this is exactly what
-  // registerServerComponent/server does internally (RSCRoute inside
-  // wrapServerComponentRenderer), spelled out so the test registers through
-  // ReactOnRails.node like the server bundle does.
-  ComponentRegistry.clear();
-  ReactOnRails.register({
-    RscSynchronyRoute: wrapServerComponentRenderer(
-      (props: unknown) => (
-        <RSCRoute componentName="ServerCard" componentProps={props as Record<string, unknown>} />
-      ),
-      'RscSynchronyRoute',
-    ) as unknown as Parameters<typeof ReactOnRails.register>[0][string],
-  });
-
   // Warm-up: one decode + one full-pipeline render. This loads the manifest
   // files (module-level caches in getReactServerComponent.server.ts and
   // cache/manifestStylesheets.ts), putting the process in the warm steady state
@@ -467,7 +449,6 @@ beforeAll(async () => {
 afterAll(() => {
   delete webpackGlobals.__webpack_require__;
   delete webpackGlobals.__webpack_chunk_load__;
-  ComponentRegistry.clear();
   if (manifestDir) {
     fs.rmSync(manifestDir, { recursive: true, force: true });
   }
@@ -616,15 +597,15 @@ describe('cold manifest cache', () => {
 
 describe('end-to-end: complete payload through streamServerRenderedReactComponent', () => {
   it('case 5: renders real markup with no fallback, no pending boundary, and no completion script', async () => {
-    const collected = collectRenderStream(
-      renderThroughFullPipeline(() => completePayloadStream(flight.mixedNested)),
-    );
+    const payload = jest.fn(() => completePayloadStream(flight.mixedNested));
+    const collected = collectRenderStream(renderThroughFullPipeline(payload));
 
     const turns = await macrotaskTurnsUntil(collected.ended, COMPLETE_RENDER_TURN_BUDGET + 1);
     expect(collected.ended()).toBe(true);
     expect(turns).toBeLessThanOrEqual(COMPLETE_RENDER_TURN_BUDGET);
 
     const html = await collected.finished;
+    expect(payload).toHaveBeenCalledWith('ServerCard', { label: 'Ada' });
     // The real content is in the first (and only) flush...
     expect(html).toContain('<h2>MIXED_SHELL_MARKER</h2>');
     expect(html).toContain('client:MIXED_CARD_MARKER');
