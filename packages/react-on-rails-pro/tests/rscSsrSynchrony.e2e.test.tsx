@@ -91,7 +91,9 @@ import { use } from 'react';
 import { renderToPipeableStream } from 'react-dom/server';
 import type { RailsContextWithServerStreamingCapabilities, RenderParams } from 'react-on-rails/types';
 import getReactServerComponent from '../src/getReactServerComponent.server.ts';
-import ReactOnRails from './fixtures/sharedRegistration.jsx';
+import ReactOnRails from '../src/ReactOnRails.node.ts';
+import registerServerComponent from '../src/registerServerComponent/server.tsx';
+import registerSharedComponents from './fixtures/sharedRegistration.tsx';
 import LengthPrefixedStreamParser from '../src/parseLengthPrefixedStream.ts';
 import { flushMacrotasks, toLengthPrefixedEnvelope } from './testUtils.ts';
 
@@ -428,6 +430,8 @@ beforeAll(async () => {
     chunkLoadCalls += 1;
     return Promise.resolve();
   };
+
+  registerSharedComponents(registerServerComponent);
 
   // Warm-up: one decode + one full-pipeline render. This loads the manifest
   // files (module-level caches in getReactServerComponent.server.ts and

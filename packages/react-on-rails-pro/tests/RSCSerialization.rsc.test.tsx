@@ -25,7 +25,9 @@ import type { RailsContextWithServerStreamingCapabilities } from 'react-on-rails
 import { buildServerRenderer } from 'react-on-rails-rsc/server.node';
 import { buildClientRenderer } from 'react-on-rails-rsc/client.node';
 import LengthPrefixedStreamParser from '../src/parseLengthPrefixedStream.ts';
-import ReactOnRails from './fixtures/sharedRegistration.jsx';
+import ReactOnRails from '../src/ReactOnRailsRSC.ts';
+import registerServerComponent from '../src/registerServerComponent/server.rsc.ts';
+import registerSharedComponents from './fixtures/sharedRegistration.tsx';
 
 const emptyManifestObject = {
   filePathToModuleMetadata: {},
@@ -36,6 +38,7 @@ const { renderToPipeableStream } = buildServerRenderer(emptyManifestObject);
 const { createFromNodeStream } = buildClientRenderer(emptyManifestObject, emptyManifestObject);
 
 test('the shared server registration renders the card itself in the Flight build', async () => {
+  registerSharedComponents(registerServerComponent);
   const manifest = path.join(__dirname, 'react-client-manifest.json');
   mock({ [manifest]: JSON.stringify(emptyManifestObject) });
   try {

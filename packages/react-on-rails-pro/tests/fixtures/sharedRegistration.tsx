@@ -13,15 +13,17 @@
  * https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE.md
  */
 
-import ReactOnRails from 'react-on-rails-pro';
-import registerServerComponent from 'react-on-rails-pro/registerServerComponent/server';
+import * as React from 'react';
 
-// The same pack runs in the HTML and react-server builds. Only Flight renders this body.
-// #5431 changes the registration interface while keeping this split.
-function ServerCard({ label }) {
+function ServerCard({ label }: { label: string }) {
   return <p>{`Server card: ${label}`}</p>;
 }
 
-registerServerComponent({ ServerCard });
-
-export default ReactOnRails;
+// Each suite supplies its source entry for react-on-rails-pro/registerServerComponent/server
+// so both builds exercise this registration without having to rebuild lib. Only Flight
+// renders the component body. #5431 changes the registration API while keeping this split.
+export default function registerSharedComponents(
+  registerServerComponent: (components: { ServerCard: typeof ServerCard }) => void,
+) {
+  registerServerComponent({ ServerCard });
+}
