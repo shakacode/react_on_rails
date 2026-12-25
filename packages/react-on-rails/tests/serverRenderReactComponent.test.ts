@@ -1,5 +1,8 @@
+/** @jest-environment node */
+
 import * as React from 'react';
 import { Script } from 'node:vm';
+import ReactOnRails from '../src/ReactOnRails.full.ts';
 import serverRenderReactComponent from '../src/serverRenderReactComponent.ts';
 import ComponentRegistry from '../src/ComponentRegistry.ts';
 import type {
@@ -48,35 +51,42 @@ const assertIsPromise: <T>(value: null | string | Promise<T>) => asserts value i
 describe('serverRenderReactComponent', () => {
   beforeEach(() => {
     ComponentRegistry.components().clear();
-    // Setup globalThis.ReactOnRails for serverRenderReactComponent
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/unbound-method, @typescript-eslint/no-explicit-any
-    globalThis.ReactOnRails = { getComponent: ComponentRegistry.get } as any;
   });
 
   afterEach(() => {
     delete (globalThis as GlobalWithSourceMappedStackRemapper)[SOURCE_MAPPED_STACK_REMAPPER_KEY];
   });
 
-  it('serverRenderReactComponent renders a registered component', () => {
-    const X1: React.FC = () => React.createElement('div', null, 'HELLO');
-    ComponentRegistry.register({ X1 });
-
-    const renderParams: RenderParams = {
-      name: 'X1',
-      domNodeId: 'myDomId',
-      trace: false,
-      throwJsErrors: false,
-      renderingReturnsPromises: false,
+  it('replays a failed Rails render’s console messages only for that request', () => {
+    const Greeting: React.FC = () => React.createElement('div', null, 'Olá');
+    ReactOnRails.register({ Greeting });
+    const render = (name: string) => {
+      const result = globalThis.ReactOnRails?.serverRenderReactComponent({
+        name,
+        domNodeId: 'greeting',
+        trace: false,
+        throwJsErrors: false,
+        renderingReturnsPromises: false,
+      });
+      assertIsString(result);
+      return parseLengthPrefixed(result);
     };
 
-    const renderResult = serverRenderReactComponent(renderParams);
-    assertIsString(renderResult);
-    const { html, hasErrors } = parseLengthPrefixed(renderResult);
+    // ExecJS supplies this history to the Rails-facing renderer.
+    console.history = [{ level: 'log', arguments: ['first request'] }];
+    const failure = render('MissingGreeting');
+    expect(failure.hasErrors).toBe(true);
+    expect(failure.renderingError).toMatchObject({ message: expect.stringContaining('MissingGreeting') });
+    assertIsString(failure.consoleReplayScript);
+    const log = jest.fn();
+    new Script(failure.consoleReplayScript).runInNewContext({ console: { log } });
+    expect(log.mock.calls).toEqual([['first request']]);
 
-    assertIsString(html);
-    const result = html && html.indexOf('>HELLO</div>') > 0;
-    expect(result).toBeTruthy();
-    expect(hasErrors).toBeFalsy();
+    expect(render('Greeting')).toMatchObject({
+      html: '<div>Olá</div>',
+      hasErrors: false,
+      consoleReplayScript: '',
+    });
   });
 
   it('serverRenderReactComponent renders errors', () => {
