@@ -94,11 +94,13 @@ function excludes(paths, pattern) {
 }
 
 const forms = /\/(?:railsAction|useRailsForm)\.js$/;
-const serverRendering =
-  /\/(?:ReactDOMServer\.cjs|(?:serverRenderReactComponent|streamServerRenderedReactComponent|serverRenderUtils)\.js|react-dom\/(?:server|cjs\/react-dom-server)[.-])/;
+const serverHelpers =
+  /\/(?:ReactDOMServer\.cjs|(?:serverRenderReactComponent|streamServerRenderedReactComponent|serverRenderUtils)\.js|react-dom\/server[.-])/;
+const serverRenderer = /\/react-dom\/cjs\/react-dom-server[.-]/;
 const flightRuntime = /\/(?:react-server-dom-webpack|react-on-rails-rsc)\//;
-const rscClient =
-  /\/(?:RSCProvider|RSCRoute|ServerComponentFetchError|getReactServerComponent\.client|prefetchServerComponent\.client)\.js$/;
+// v17 streaming roots use rscPreparation even without a provider. Reject the
+// rest of the RSC family, including independently reachable prefetch state.
+const rscClient = /\/react-on-rails-pro\/lib\/(?!rscPreparation\.js$).*(?:RSC|ServerComponent)/i;
 const browserDOM =
   /\/react-dom\/(?:client\.js|profiling\.js|(?:server|static)\.browser\.|cjs\/react-dom-(?:client|profiling|server(?:-legacy)?\.browser)\.)/;
 const store = '<script type="application/json" data-js-react-on-rails-store="Cart">{"items":3}</script>';
@@ -111,7 +113,8 @@ for (const bundler of ['webpack', 'rspack']) {
       const { initial, total } = entryModules(result, 'app');
       if (feature === 'registration') includes(initial, browserDOM);
       excludes(total, forms);
-      excludes(total, serverRendering);
+      excludes(total, serverHelpers);
+      excludes(total, serverRenderer);
       excludes(total, flightRuntime);
       excludes(total, rscClient);
       return visit(t, result, { markup });
@@ -129,7 +132,7 @@ for (const bundler of ['webpack', 'rspack']) {
         { app: consumer(`${product} all exports`, 'node') },
         { target: 'node' },
       );
-      includes(entryModules(result, 'app').total, serverRendering);
+      includes(entryModules(result, 'app').total, serverRenderer);
     });
 
     test(`${bundler} ${product} hydrates a store without registering a component`, async (t) => {
@@ -259,8 +262,8 @@ for (const bundler of ['webpack', 'rspack']) {
     excludes(clean.total, forms);
     excludes(lazy.total, /\/other\.mjs$/);
     excludes(lazy.initial, forms);
-    assert.throws(() => excludes(eager.initial, forms), /railsAction|useRailsForm/);
-    assert.throws(() => excludes(lazy.total, forms), /railsAction|useRailsForm/);
+    assert.throws(() => excludes(eager.initial, forms), { actual: forms });
+    assert.throws(() => excludes(lazy.total, forms), { actual: forms });
   });
 
   test(`${bundler} detects a standalone RSC helper hidden behind a dynamic import`, async (t) => {
@@ -270,6 +273,6 @@ for (const bundler of ['webpack', 'rspack']) {
     });
     const { initial, total } = entryModules(result, 'app');
     excludes(initial, rscClient);
-    assert.throws(() => excludes(total, rscClient), /ServerComponentFetchError/);
+    assert.throws(() => excludes(total, rscClient), { actual: /\/ServerComponentFetchError\.js$/ });
   });
 }
