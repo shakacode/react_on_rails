@@ -12,7 +12,7 @@ const { chromium } = createRequire(resolve('react_on_rails_pro/spec/dummy/packag
 let browser;
 test.after(async () => browser?.close());
 
-async function visit(t, { outputPath, stats, entries }, markup = '', names = ['app']) {
+async function visit(t, { outputPath, stats, entries }, { markup = '', names = ['app'], flight } = {}) {
   browser ??= await chromium.launch({ channel: 'chrome' });
   const page = await browser.newPage();
   const errors = [];
@@ -25,11 +25,19 @@ async function visit(t, { outputPath, stats, entries }, markup = '', names = ['a
   t.after(async () => {
     await page.close();
     assert.deepEqual(errors, []);
+    // Check the entry chunks independently of the group's script list. Shared
+    // internals may download on both pages, but each pack must be opt-in.
+    for (const [name, group] of stats.compilation.entrypoints) {
+      const pack = [...group.getEntrypointChunk().files].filter((file) => file.endsWith('.js'));
+      assert.ok(pack.length, `No JS entry chunk for ${name}`);
+      for (const file of pack) assert.equal(downloads.includes(file), names.includes(name), file);
+    }
     const expected = new Set(names.flatMap((name) => entries[name].initial.files));
     assert.deepEqual(downloads.sort(), [...expected].sort());
     if (names.includes('products')) t.diagnostic(`${names.join(' + ')} downloaded ${downloads.join(', ')}`);
   });
   const files = readdirSync(outputPath);
+  const context = flight ? { rscPayloadGenerationUrlPath: '/rsc_payload' } : {};
   // Emit in compiler order, deduplicating the shared runtime across script tags.
   const ordered = new Set(names.flatMap((name) => stats.compilation.entrypoints.get(name).getFiles()));
   const scripts = [...ordered].map((file) => `<script defer src="/${file}"></script>`).join('');
@@ -39,9 +47,13 @@ async function visit(t, { outputPath, stats, entries }, markup = '', names = ['a
       return route.fulfill({
         contentType: 'text/html',
         body: `<meta name="csrf-token" content="test-token">
-        <script id="js-react-on-rails-context" type="application/json">{}</script>
+        <script id="js-react-on-rails-context" type="application/json">${JSON.stringify(context)}</script>
         ${markup}${scripts}`,
       });
+    if (flight && file === 'rsc_payload/Recommendations') {
+      // Rails prefixes each Flight record with metadata and its byte length in hex.
+      return route.fulfill({ body: `{}\t${Buffer.byteLength(flight).toString(16)}\n${flight}` });
+    }
     if (files.includes(file)) return route.fulfill({ path: join(outputPath, file) });
     return route.abort();
   });
@@ -86,7 +98,7 @@ const serverRendering =
   /\/(?:ReactDOMServer\.cjs|(?:serverRenderReactComponent|streamServerRenderedReactComponent|serverRenderUtils)\.js|react-dom\/(?:server|cjs\/react-dom-server)[.-])/;
 const flightRuntime = /\/(?:react-server-dom-webpack|react-on-rails-rsc)\//;
 const rscClient =
-  /\/(?:RSCProvider|RSCRoute|getReactServerComponent\.client|prefetchServerComponent\.client)\.js$/;
+  /\/(?:RSCProvider|RSCRoute|ServerComponentFetchError|getReactServerComponent\.client|prefetchServerComponent\.client)\.js$/;
 const browserDOM =
   /\/react-dom\/(?:client\.js|profiling\.js|(?:server|static)\.browser\.|cjs\/react-dom-(?:client|profiling|server(?:-legacy)?\.browser)\.)/;
 const store = '<script type="application/json" data-js-react-on-rails-store="Cart">{"items":3}</script>';
@@ -102,12 +114,22 @@ for (const bundler of ['webpack', 'rspack']) {
       excludes(total, serverRendering);
       excludes(total, flightRuntime);
       excludes(total, rscClient);
-      return visit(t, result, markup);
+      return visit(t, result, { markup });
     }
 
     test(`${bundler} ${product} registration keeps rendering without forms, SSR or RSC`, async (t) => {
       const page = await isolated(t, 'registration');
       assert.equal(await page.evaluate(() => window.ReactOnRails.registeredComponents().has('Cart')), true);
+    });
+
+    test(`${bundler} ${product} HTML server exports include the SSR renderer`, async (t) => {
+      const result = await bundle(
+        t,
+        bundler,
+        { app: consumer(`${product} all exports`, 'node') },
+        { target: 'node' },
+      );
+      includes(entryModules(result, 'app').total, serverRendering);
     });
 
     test(`${bundler} ${product} hydrates a store without registering a component`, async (t) => {
@@ -159,10 +181,10 @@ for (const bundler of ['webpack', 'rspack']) {
         <script type="application/json" class="js-react-on-rails-component"
           data-dom-id="products" data-component-name="Products"
           data-store-dependencies='${dashboard ? '["Cart"]' : '[]'}'>${JSON.stringify({ dashboard })}</script>`;
-      const alone = await visit(t, result, root(false), ['products']);
+      const alone = await visit(t, result, { markup: root(false), names: ['products'] });
       await alone.getByText('Products', { exact: true }).waitFor();
       assert.equal(await alone.evaluate(() => window.ReactOnRails.storeGenerators().has('Cart')), false);
-      const both = await visit(t, result, root(true) + store, ['products', 'dashboard']);
+      const both = await visit(t, result, { markup: root(true) + store, names: ['products', 'dashboard'] });
       await both.getByText('Products in cart: 3', { exact: true }).waitFor();
     });
 
@@ -183,14 +205,19 @@ for (const bundler of ['webpack', 'rspack']) {
     });
   }
 
-  test(`${bundler} Pro RSC registration opts into the browser Flight runtime`, async (t) => {
+  test(`${bundler} Pro RSC registration renders a Flight response`, async (t) => {
     const result = await bundle(t, bundler, { app: consumer('Pro full RSC root') });
     const { initial } = entryModules(result, 'app');
     includes(initial, flightRuntime);
     includes(initial, rscClient);
     includes(initial, browserDOM);
-    const page = await visit(t, result);
-    assert.equal(await page.evaluate(() => window.ReactOnRails.registeredComponents().has('Cart')), true);
+    const page = await visit(t, result, {
+      markup: `<div id="cart"></div>
+        <script type="application/json" class="js-react-on-rails-component"
+          data-component-name="Cart" data-dom-id="cart">{}</script>`,
+      flight: '0:"Recommended hat"\n',
+    });
+    await page.getByText('Recommended hat', { exact: true }).waitFor();
   });
 
   test(`${bundler} Flight payload excludes browser React DOM even from lazy chunks`, async (t) => {
@@ -234,5 +261,15 @@ for (const bundler of ['webpack', 'rspack']) {
     excludes(lazy.initial, forms);
     assert.throws(() => excludes(eager.initial, forms), /railsAction|useRailsForm/);
     assert.throws(() => excludes(lazy.total, forms), /railsAction|useRailsForm/);
+  });
+
+  test(`${bundler} detects a standalone RSC helper hidden behind a dynamic import`, async (t) => {
+    const result = await bundle(t, bundler, {
+      app: `${consumer('Pro registration')}
+        window.loadError = () => import('react-on-rails-pro/ServerComponentFetchError');`,
+    });
+    const { initial, total } = entryModules(result, 'app');
+    excludes(initial, rscClient);
+    assert.throws(() => excludes(total, rscClient), /ServerComponentFetchError/);
   });
 }
