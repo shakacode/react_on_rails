@@ -95,7 +95,7 @@ function excludes(paths, pattern) {
 
 const forms = /\/(?:railsAction|useRailsForm)\.js$/;
 const serverHelpers =
-  /\/(?:ReactDOMServer\.cjs|(?:serverRenderReactComponent|streamServerRenderedReactComponent|serverRenderUtils)\.js|react-dom\/server[.-])/;
+  /\/(?:ReactDOMServer\.cjs|(?:serverRender(?:ReactComponent|Utils)?|streamServerRenderedReactComponent)\.js|react-dom\/server[.-])/;
 const serverRenderer = /\/react-dom\/cjs\/react-dom-server[.-]/;
 const flightRuntime = /\/(?:react-server-dom-webpack|react-on-rails-rsc)\//;
 // v17 streaming roots use rscPreparation even without a provider. Reject the
@@ -266,13 +266,16 @@ for (const bundler of ['webpack', 'rspack']) {
     assert.throws(() => excludes(lazy.total, forms), { actual: forms });
   });
 
-  test(`${bundler} detects a standalone RSC helper hidden behind a dynamic import`, async (t) => {
+  test(`${bundler} detects standalone RSC and SSR helpers behind dynamic imports`, async (t) => {
     const result = await bundle(t, bundler, {
       app: `${consumer('Pro registration')}
-        window.loadError = () => import('react-on-rails-pro/ServerComponentFetchError');`,
+        window.loadError = () => import('react-on-rails-pro/ServerComponentFetchError');
+        window.loadSSR = () => import('react-on-rails-pro/tanstack-router').then(m => m.serverRenderTanStackAppAsync);`,
     });
     const { initial, total } = entryModules(result, 'app');
     excludes(initial, rscClient);
+    excludes(initial, serverHelpers);
     assert.throws(() => excludes(total, rscClient), { actual: /\/ServerComponentFetchError\.js$/ });
+    assert.throws(() => excludes(total, serverHelpers), { actual: /\/tanstack-router\/serverRender\.js$/ });
   });
 }
