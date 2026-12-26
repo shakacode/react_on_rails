@@ -32,6 +32,7 @@ export async function measure({ bundler, sha, cases = productionCases() }) {
 export function markdown(head, base) {
   const lines = [
     `## ${head.bundler} · ${head.sha}`,
+    head.tree ? `Tree ${head.tree} · Parents ${head.parents.join(', ')}` : '',
     '',
     Object.entries({ ...head.versions, ...head.packages })
       .map(([name, version]) => `${name} ${version}`)

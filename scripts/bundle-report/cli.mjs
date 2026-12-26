@@ -16,8 +16,12 @@ const {
 if (!['webpack', 'rspack'].includes(bundler))
   throw new Error('Specify --bundler webpack or --bundler rspack');
 const before = base ? JSON.parse(readFileSync(base, 'utf8')) : undefined;
-const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-const report = await measure({ bundler, sha });
+const [sha, tree, ...parents] = execFileSync('git', ['show', '-s', '--format=%H %T %P', 'HEAD'], {
+  encoding: 'utf8',
+})
+  .trim()
+  .split(' ');
+const report = { ...(await measure({ bundler, sha })), tree, parents };
 const summary = markdown(report, before);
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, `${bundler}.json`), `${JSON.stringify(report, null, 2)}\n`);

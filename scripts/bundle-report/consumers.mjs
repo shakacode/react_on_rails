@@ -39,6 +39,19 @@ function browser(name, pkg) {
   };
 }
 
+function rscRoot(deferred) {
+  const setup = deferred
+    ? "import 'react-on-rails-pro/registerDefaultRSCProvider/client';"
+    : "import wrap from 'react-on-rails-pro/wrapServerComponentRenderer/client';";
+  return `${setup}
+    import Rails from 'react-on-rails-pro/client';
+    import { createElement, Suspense } from 'react';
+    import Route from 'react-on-rails-pro/RSCRoute';
+    const Cart = () => createElement(Suspense, { fallback: null },
+      createElement(Route, { componentName: 'Recommendations', componentProps: {}, ssr: ${!deferred} }));
+    Rails.register({ Cart: ${deferred ? 'Cart' : "wrap(Cart, 'Cart')"} });`;
+}
+
 function consumers(target) {
   if (target === 'flight')
     return {
@@ -93,12 +106,10 @@ function consumers(target) {
       '/registerServerComponent/client',
       '/wrapServerComponentRenderer/client',
     ]),
-    'Pro full RSC root': `import Rails from 'react-on-rails-pro/client';
-      import wrap from 'react-on-rails-pro/wrapServerComponentRenderer/client';
-      Rails.register({ Cart: wrap(() => null, 'Cart') });`,
+    'Pro full RSC root': rscRoot(false),
+    'Pro deferred RSC root': rscRoot(true),
     'Pro registerServerComponent': `import register from 'react-on-rails-pro/registerServerComponent/client'; register('Cart');`,
     'Pro prefetchServerComponent': `import { prefetchServerComponent } from 'react-on-rails-pro/prefetchServerComponent'; prefetchServerComponent('Cart', {});`,
-    'Pro default RSC provider': "import 'react-on-rails-pro/registerDefaultRSCProvider/client';",
   };
 }
 

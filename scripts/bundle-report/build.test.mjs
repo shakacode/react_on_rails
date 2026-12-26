@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -76,6 +76,19 @@ for (const bundler of ['webpack', 'rspack']) {
     }
     const { modules } = external.stats.toJson({ all: false, modules: true, nestedModules: true });
     assert.ok(modules.some((module) => module.name?.includes('external "react-dom/client"')));
+  });
+
+  test(`${bundler} preserves a consumer's own dependency even when the dummy app also installs it`, async (t) => {
+    const dir = fixture(t, {
+      'app.mjs': "import { nestedVersion } from 'redux'; globalThis.name = nestedVersion;",
+    });
+    const nested = join(dir, 'node_modules/redux');
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(join(nested, 'package.json'), JSON.stringify({ exports: './index.mjs' }));
+    writeFileSync(join(nested, 'index.mjs'), "export const nestedVersion = 'local-redux';");
+    const outputPath = join(dir, 'out');
+    await build({ bundler, entry: { app: join(dir, 'app.mjs') }, outputPath });
+    assert.match(readFileSync(join(outputPath, 'app.js'), 'utf8'), /local-redux/);
   });
 
   test(`${bundler} fails a broken consumer instead of reporting an unavailable scenario`, async (t) => {

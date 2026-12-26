@@ -29,8 +29,10 @@ not browser requests or execution time.
 
 - Web registration uses the current default `/client` export with no RSC opt-in.
   Turbo adds `setOptions` with Turbo enabled. Stores, lookup, authenticity and
-  forms have independent fixtures. The Pro root, registration, prefetch and
-  default provider use their existing public subpaths.
+  forms have independent fixtures. Both Pro RSC roots register a cart containing
+  a route. The full root wraps it for SSR. The deferred root imports the default
+  provider and sets `ssr` to false. Server Component registration and prefetch
+  have separate fixtures.
 - All-exports rows keep the target's public runtime namespaces live. Browser
   uses `/client`, Node HTML uses the root and Flight uses the Pro root with
   `react-server`. Tooling, internal imports, compatibility aliases and entry
@@ -53,6 +55,9 @@ node scripts/bundle-report/cli.mjs --bundler rspack --base "$BASE_DIR/rspack.jso
 
 Bundle Size CI compares the merge commit with its first parent. It uses the same
 branch skip as size-limit and uploads both revisions' JSON and the Markdown summary.
+The PR merge SHA can expire. Retain the reported tree and parent SHAs with the
+artifact to identify the inputs and verify a reconstructed merge. A failed base
+build leaves the candidate report standalone and fails the job after upload.
 There are no byte budgets here. A base predating the reporter has zero rows.
 A new scenario starts at its first successful measurement. Save that artifact for
 long-term comparisons. Deltas require the same scenario, source, target, React
