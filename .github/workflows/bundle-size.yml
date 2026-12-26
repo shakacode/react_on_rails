@@ -7,6 +7,8 @@ on:
   pull_request:
     paths:
       - 'packages/**'
+      - 'scripts/bundle-report/**'
+      - 'react_on_rails_pro/spec/dummy/package.json'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - '.tool-versions'
@@ -154,6 +156,28 @@ jobs:
           echo "Base branch sizes:"
           cat /tmp/base-sizes.json
 
+      # Archive historical results only with the base's own config.
+      - name: Record matching size-limit results
+        id: history
+        continue-on-error: true
+        run: |
+          if git show HEAD:.size-limit.json | cmp -s - .size-limit.json; then
+            jq -n --arg sha "$(git rev-parse HEAD)" \
+              --arg node "$(node --version)" \
+              --slurpfile config .size-limit.json \
+              --slurpfile sizes /tmp/base-sizes.json \
+              '{sha: $sha, node: $node, config: $config[0], sizes: $sizes[0]}' \
+              > "$RUNNER_TEMP/size-limit.json"
+            echo "matched=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: steps.history.outputs.matched == 'true'
+        continue-on-error: true
+        with:
+          name: size-limit-${{ steps.base-sha.outputs.base-sha }}
+          path: ${{ runner.temp }}/size-limit.json
+
       # 3. Checkout PR and set dynamic limits
       - name: Checkout PR branch
         uses: actions/checkout@v4
@@ -178,3 +202,76 @@ jobs:
           package_manager: pnpm
           build_script: build-for-size-limit
           skip_step: install
+
+  production-bundles:
+    needs: check-skip
+    if: needs.check-skip.outputs.skip != 'true'
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        bundler: [webpack, rspack]
+    env:
+      BUNDLER: ${{ matrix.bundler }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .tool-versions
+      - uses: pnpm/action-setup@v4
+
+      # Each revision builds its own fixtures and available exports.
+      - name: Measure merge commit's first parent
+        id: baseline
+        # Still report the candidate, then fail the job after saving it.
+        continue-on-error: true
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD^2)" = "$HEAD_SHA"
+          git switch --detach HEAD^1
+          if test -f scripts/bundle-report/cli.mjs; then
+            pnpm install --frozen-lockfile
+            pnpm run build
+            node scripts/bundle-report/cli.mjs --bundler "$BUNDLER" \
+              --out "$RUNNER_TEMP/base"
+          else
+            mkdir -p "$RUNNER_TEMP/base"
+            jq -n --arg sha "$(git rev-parse HEAD)" \
+              '{sha: $sha, rows: []}' > "$RUNNER_TEMP/base/$BUNDLER.json"
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - name: Report production sizes (informational)
+        env:
+          BASE_STATUS: ${{ steps.baseline.outcome }}
+        run: |
+          args=()
+          if [ "$BASE_STATUS" = success ]; then
+            args=(--base "$RUNNER_TEMP/base/$BUNDLER.json")
+          else
+            echo 'Base build failed. No comparison.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          node scripts/bundle-report/cli.mjs --bundler "$BUNDLER" \
+            "${args[@]}" --out "$RUNNER_TEMP/head" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-${{ matrix.bundler }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/base/*.json
+            ${{ runner.temp }}/head/*
+      # Save this bundler's report before testing both compilers together.
+      - name: Test production reports
+        if: matrix.bundler == 'rspack'
+        run: node --test scripts/bundle-report/*.test.mjs
+      - name: Propagate base build failure
+        if: steps.baseline.outcome == 'failure'
+        run: exit 1
