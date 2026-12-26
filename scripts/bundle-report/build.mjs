@@ -16,7 +16,9 @@ const peers = ['react', 'react-dom', 'react-on-rails-rsc', 'react-server-dom-web
 
 export function environment(bundler) {
   const tools = [compilers[bundler], ...peers];
-  const versions = { node: process.version };
+  // Both packages compile with the workspace's tsc before the consumer bundles them.
+  const workspace = createRequire(resolve('package.json'));
+  const versions = { node: process.version, typescript: workspace('typescript/package.json').version };
   for (const name of tools) versions[name] = consumer(`${name}/package.json`).version;
   const compiler = createRequire(consumer.resolve(compilers[bundler]));
   versions.scheduler = createRequire(consumer.resolve('react-dom'))('scheduler/package.json').version;

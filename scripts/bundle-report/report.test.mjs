@@ -75,14 +75,15 @@ test('production consumers use built package exports on the browser, HTML server
 
 test('tool changes suppress deltas, product versions can change', async () => {
   const head = await measure({ bundler: 'webpack', sha: 'after', cases: [shop] });
+  assert.match(head.versions.typescript, /^\d+\./);
   assert.match(head.versions.terser, /^\d+\./);
   assert.match(head.versions.scheduler, /^\d+\./);
   const base = { ...head, sha: 'before', packages: { 'react-on-rails': '17.0.0' } };
   assert.match(markdown(head, base), /shop.*compared/);
-  assert.match(
-    markdown(head, { ...base, versions: { ...head.versions, terser: 'older' } }),
-    /shop.*not comparable/,
-  );
+  for (const tool of ['typescript', 'terser']) {
+    const versions = { ...head.versions, [tool]: 'older' };
+    assert.match(markdown(head, { ...base, versions }), /shop.*not comparable/);
+  }
 });
 
 test('a merge report identifies the exact package tree and both input revisions', async () => {
