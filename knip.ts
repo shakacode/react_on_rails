@@ -176,6 +176,11 @@ const config: KnipConfig = {
         // Optional peer dependency: only apps using the Redis cache handler need it.
         // Knip flags optional peers referenced in code via lazy require().
         'ioredis',
+        // Older TanStack Router versions for scripts/run-tanstack-router-version-guard.mjs, which
+        // finds them in package.json and loads them through jest.config.js.
+        /^tanstack-router-guard-/,
+        // tests/tanstackRouterRealHydration.test.ts reads the router-core that a guarded router pins.
+        '@tanstack/router-core',
       ],
       project: ['src/**/*.[jt]s{x,}!', 'tests/**/*.[jt]s{x,}', '!lib/**'],
       ignore: [
