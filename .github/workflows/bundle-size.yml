@@ -250,9 +250,6 @@ jobs:
           persist-credentials: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
-      - name: Test production reports
-        if: matrix.bundler == 'rspack'
-        run: node --test scripts/bundle-report/*.test.mjs
       - name: Report production sizes (informational)
         env:
           BASE_STATUS: ${{ steps.baseline.outcome }}
@@ -271,6 +268,10 @@ jobs:
           path: |
             ${{ runner.temp }}/base/*.json
             ${{ runner.temp }}/head/*
+      # Save this bundler's report before testing both compilers together.
+      - name: Test production reports
+        if: matrix.bundler == 'rspack'
+        run: node --test scripts/bundle-report/*.test.mjs
       - name: Propagate base build failure
         if: steps.baseline.outcome == 'failure'
         run: exit 1
