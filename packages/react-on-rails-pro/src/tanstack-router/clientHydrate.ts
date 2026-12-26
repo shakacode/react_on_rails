@@ -46,6 +46,7 @@ type TanStackRouterStoresHydrationInternals = TanStackRouter & {
 type TanStackRouterChunkPreloadInternals = TanStackRouter & {
   loadRouteChunk?: (route: unknown) => Promise<unknown>;
   looseRoutesById?: Record<string, unknown>;
+  routesById?: Record<string, unknown>;
 };
 
 // Shared across mounts of the same router instance. React 18's StrictMode
@@ -72,8 +73,10 @@ function preloadMatchedRouteChunks(
   router: TanStackRouterChunkPreloadInternals,
   matches: unknown[],
 ): Promise<void> | null {
-  const { loadRouteChunk, looseRoutesById } = router;
-  if (typeof loadRouteChunk !== 'function' || !looseRoutesById) {
+  const { loadRouteChunk } = router;
+  // TanStack Router 1.170.19 removed looseRoutesById; routesById holds the same routes.
+  const routes = router.looseRoutesById ?? router.routesById;
+  if (typeof loadRouteChunk !== 'function' || !routes) {
     return null;
   }
 
@@ -84,7 +87,7 @@ function preloadMatchedRouteChunks(
       return;
     }
 
-    const route = looseRoutesById[routeId];
+    const route = routes[routeId];
     if (!route) {
       return;
     }
@@ -265,6 +268,10 @@ function applyDehydratedMatchData(
         ...(ssrMatch.b !== undefined ? { __beforeLoadContext: ssrMatch.b } : {}),
         ...(ssrMatch.e !== undefined ? { error: restoreRouteError(ssrMatch) } : {}),
         ...(ssrMatch.ssr !== undefined ? { ssr: ssrMatch.ssr } : {}),
+        // Like TanStack Router's own hydration, only set the not-found flag, never clear it.
+        // TanStack Router reads `globalNotFound` before 1.170.19 and `_notFound` from 1.170.19;
+        // each version ignores the other field.
+        ...(ssrMatch.g ? { globalNotFound: true, _notFound: true } : {}),
       };
     }
 
@@ -408,7 +415,7 @@ function TanStackHydrationApp({
           didWarnPrivateInternalsRef.current = true;
           console.warn(
             'react-on-rails-pro/tanstack-router: Hydration uses TanStack Router private internals ' +
-              '(matchRoutes, __store/stores, loadRouteChunk, looseRoutesById). Keep @tanstack/react-router ' +
+              '(matchRoutes, __store/stores, loadRouteChunk, routesById). Keep @tanstack/react-router ' +
               'within the supported range (>=1.139.0 <2.0.0) and run integration tests when upgrading.',
           );
         }

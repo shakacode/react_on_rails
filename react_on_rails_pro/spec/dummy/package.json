@@ -23,7 +23,7 @@
     "@rspack/cli": "2.2.1",
     "@rspack/core": "2.2.1",
     "@sentry/node": "^11.28.0",
-    "@tanstack/react-router": "^1.139.0",
+    "@tanstack/react-router": "^1.171.0",
     "@shakacode/use-ssr-computation.macro": "^1.2.4",
     "@shakacode/use-ssr-computation.runtime": "^2.0.0",
     "autoprefixer": "^10.4.14",
