@@ -14,6 +14,37 @@ Each command prints Markdown and writes Markdown and JSON to `tmp/bundle-report/
 `--out DIR` to retain a run. Use clean revisions for comparisons. The SHA identifies
 `HEAD`, so local edits and stale package builds can invalidate a comparison.
 
+## Test tree shaking
+
+After the install and build above, run `node --test scripts/bundle-report/tree-shaking.test.mjs`
+to check both compilers. The tests use the Pro dummy app's Playwright and locally
+installed Google Chrome. Each visit uses a fresh browser context. Playwright serves
+the emitted scripts and a small Rails page locally and records completed script
+downloads. Missing fixtures, build errors and browser failures fail the suite.
+
+`entryModules(result, name)` takes a `build()` result and an entry name. Its
+`initial` and `total` sets contain normalized module paths from the corresponding
+emitted files, including concatenated modules. Check exclusions against `total`
+to catch unused lazy code. The negative controls add the forms consumer to Core
+registration directly and behind two dynamic imports. The enabled forms case
+submits a Rails action with a CSRF header.
+
+The v17 products page omits the dashboard **pack**. Both still share client
+internals, including store coordination. Flight can include React DOM's
+`client.react-server.js` stub. The browser renderer must stay out.
+
+Extend the cases with the corresponding v18 exports as they land in #5411.
+
+- With named registration and stores (#5423, #5424, #5426), exclude store
+  initialization from plain registration, rendering from store-only packs and
+  both from standalone lookup. Keep lightweight coordination and Pro streaming.
+- With navigation opt-ins (#5425), logging and error handlers (#5427), and
+  manual rendering and hydration (#5428), prove each is absent when unused
+  and exercise its enabled consumer.
+- With independent authenticity helpers (#5430), exclude rendering, navigation
+  and stores. With explicit RSC roots and prefetch (#5431–#5433), distinguish
+  deferred runtime downloads from features absent across all chunks.
+
 ## What the report measures
 
 Each row builds an isolated, minified consumer of the workspace packages through
