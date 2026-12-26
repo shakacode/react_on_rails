@@ -1,0 +1,82 @@
+# Production consumer sizes
+
+From the repository root, use the Node version in `.tool-versions` and the pinned pnpm version.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run build
+node --test scripts/bundle-report/*.test.mjs
+node scripts/bundle-report/cli.mjs --bundler webpack
+node scripts/bundle-report/cli.mjs --bundler rspack
+```
+
+Each command prints Markdown and writes Markdown and JSON to `tmp/bundle-report/`. Use
+`--out DIR` to retain a run. Use clean revisions for comparisons. The SHA identifies
+`HEAD`, so local edits and stale package builds can invalidate a comparison.
+
+## What the report measures
+
+Each row builds an isolated, minified consumer of the workspace packages through
+their public export maps. The Pro dummy app supplies both compilers and one React
+and Flight dependency set. External mode excludes React, React DOM and their
+subpaths, including both JSX runtimes. It leaves other dependencies in the bundle.
+
+Initial includes the entry's synchronous JS files. Total includes those files and
+all reachable async descendants. A file shared across paths counts once per entry.
+Each file is compressed independently using Node's default gzip and Brotli settings.
+JSON includes the filenames and consumer source. Sizes describe emitted assets,
+not browser requests or execution time.
+
+- Web registration uses the current default `/client` export with no RSC opt-in.
+  Turbo adds `setOptions` with Turbo enabled. Stores, lookup, authenticity and
+  forms have independent fixtures. The Pro root, registration, prefetch and
+  default provider use their existing public subpaths.
+- All-exports rows keep the target's public runtime namespaces live. Browser
+  uses `/client`, Node HTML uses the root and Flight uses the Pro root with
+  `react-server`. Tooling, internal imports, compatibility aliases and entry
+  points for other targets are excluded. Node results are compilation checks.
+- The report lists unavailable v18 opt-ins. Add each new consumer to
+  `consumers.mjs` under its own scenario name when the export lands. Remove its
+  unavailable note then. A failed build of any enabled consumer fails the run.
+  `productionCases()` exposes the sources and `build()` accepts multiple entries
+  and returns the entry files and native stats, including access to nested modules.
+
+## Compare revisions
+
+Run each revision's own commands above, saving the base JSON in a directory outside
+the checkout. At the candidate revision, for example, run
+
+```sh
+node scripts/bundle-report/cli.mjs --bundler webpack --base "$BASE_DIR/webpack.json"
+node scripts/bundle-report/cli.mjs --bundler rspack --base "$BASE_DIR/rspack.json"
+```
+
+Bundle Size CI compares the merge commit with its first parent. It uses the same
+branch skip as size-limit and uploads both revisions' JSON and the Markdown summary.
+There are no byte budgets here. A base predating the reporter has zero rows.
+A new scenario starts at its first successful measurement. Save that artifact for
+long-term comparisons. Deltas require the same scenario, source, target, React
+mode, bundler, dependency versions and method. Increment `method` in `report.mjs`
+when changing the measurement protocol. Product packages are the subject of the
+comparison and can change version.
+
+## Preserve the last v17 result
+
+Keep the existing size-limit measurements separate. The original job archives
+its base SHA, Node version, config and original results when the PR's config
+matches the base. Once the final v17 commit on main is known, choose a Bundle
+Size run with that exact first parent. Download before the artifact expires.
+
+```sh
+sha=$(git rev-parse "$LAST_V17^{commit}")
+gh run download "$RUN_ID" --name "size-limit-$sha" --dir "tmp/v17-$sha"
+record="tmp/v17-$sha/size-limit.json"
+jq -e --arg sha "$sha" '.sha == $sha and (.sizes | length > 0)' "$record"
+diff -u <(git show "$sha:.size-limit.json" | jq -S .) <(jq -S .config "$record")
+jq '.sizes[] | {name, size}' "$record"
+```
+
+Check that each original gzip and Brotli row is present. Retain the verified
+record with the release evidence and the run URL. If the artifact has expired,
+use the exact base SHA and original JSON printed in the matching CI log.
+Do not designate a moving branch tip or substitute consumer sizes for that record.
