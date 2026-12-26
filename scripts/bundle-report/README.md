@@ -82,6 +82,11 @@ jq '.sizes[] | {name, size}' "$record"
 ```
 
 Check that each original gzip and Brotli row is present. Retain the verified
-record with the release evidence and the run URL. If the artifact has expired,
-use the exact base SHA and original JSON printed in the matching CI log.
-Do not designate a moving branch tip or substitute consumer sizes for that record.
+record with the release evidence and the run URL.
+
+If the artifact has expired, recover the base SHA and original JSON from CI
+logs only when the **same job attempt** shows a successful upload of
+`size-limit-$sha`. That upload runs only after the base and candidate configs
+match byte for byte. The job prints sizes even for changed imports with
+identical row names. Without proof of a match, leave the historical result
+unknown. Do not substitute a moving branch tip or consumer sizes.
