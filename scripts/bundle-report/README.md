@@ -69,11 +69,24 @@ comparison and can change version.
 
 Keep the existing size-limit measurements separate. The original job archives
 its base SHA, Node version, config and original results when the PR's config
-matches the base. Once the final v17 commit on main is known, choose a Bundle
-Size run with that exact first parent. Download before the artifact expires.
+matches the base. Once the final v17 commit on main is known, use a trusted,
+maintainer-controlled Bundle Size run for both downloads and log recovery.
+Verify the run's merge commit (`MERGE_SHA`) from the repository's CI history.
+A PR can change the workflow that prints the SHA and produces the artifact.
+Check the first parent and compare the workflow and setup files against the
+trusted revision before relying on either source.
 
 ```sh
 sha=$(git rev-parse "$LAST_V17^{commit}")
+test "$(git rev-parse "$MERGE_SHA^1")" = "$sha" &&
+  git diff --exit-code "$sha" "$MERGE_SHA" -- .github/workflows/bundle-size.yml \
+    .github/actions/read-tool-versions bin/read-tool-version .tool-versions \
+    .minimum.tool-versions .size-limit.json
+```
+
+If either check fails, reject that run. Download before the artifact expires.
+
+```sh
 gh run download "$RUN_ID" --name "size-limit-$sha" --dir "tmp/v17-$sha"
 record="tmp/v17-$sha/size-limit.json"
 jq -e --arg sha "$sha" '.sha == $sha and (.sizes | length > 0)' "$record"
