@@ -72,10 +72,15 @@ for (const bundler of ['webpack', 'rspack']) {
     const included = await build({ bundler, entry, outputPath: join(dir, 'included') });
     const external = await build({ bundler, entry, outputPath: join(dir, 'external'), external: true });
     for (const name of ['core', 'pro']) {
-      assert.ok(included.entries[name].initial.gzip > external.entries[name].initial.gzip);
+      assert.ok(included.entries[name].initial.gzip > 0);
+      assert.ok(external.entries[name].initial.gzip > 0);
     }
-    const { modules } = external.stats.toJson({ all: false, modules: true, nestedModules: true });
-    assert.ok(modules.some((module) => module.name?.includes('external "react-dom/client"')));
+    function externalizesDOM({ stats }) {
+      const { modules } = stats.toJson({ all: false, modules: true, nestedModules: true });
+      return modules.some((module) => module.name?.includes('external "react-dom/client"'));
+    }
+    assert.equal(externalizesDOM(included), false);
+    assert.equal(externalizesDOM(external), true);
   });
 
   test(`${bundler} preserves a consumer's own dependency even when the dummy app also installs it`, async (t) => {

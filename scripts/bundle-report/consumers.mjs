@@ -14,6 +14,17 @@ function surface(pkg, paths) {
 const core = 'react-on-rails';
 const pro = 'react-on-rails-pro';
 const forms = ['/railsAction', '/useRailsForm'];
+const sharedCore = [
+  ...forms,
+  '/types',
+  '/context',
+  '/createReactOutput',
+  '/isServerRenderResult',
+  '/isRenderFunction',
+  '/captureReactOwnerStack',
+  '/generateRenderingErrorMessage',
+  '/buildConsoleReplay',
+];
 const serverRsc = ['/registerServerComponent/server', '/wrapServerComponentRenderer/server'];
 const proHelpers = [
   '/cache',
@@ -67,17 +78,9 @@ function consumers(target) {
     return {
       'Core all exports': surface(core, [
         '',
-        ...forms,
-        '/types',
-        '/context',
-        '/createReactOutput',
-        '/isServerRenderResult',
-        '/isRenderFunction',
+        ...sharedCore,
         '/handleError',
-        '/generateRenderingErrorMessage',
-        '/captureReactOwnerStack',
         '/serverRenderUtils',
-        '/buildConsoleReplay',
         '/ReactDOMServer',
         '/serverRenderReactComponent',
       ]),
@@ -88,15 +91,11 @@ function consumers(target) {
     ...browser('Pro', pro),
     'Core all exports': surface(core, [
       '/client',
-      ...forms,
-      '/context',
+      ...sharedCore,
       '/pageLifecycle',
-      '/types',
       '/reactApis',
       '/reactHydrateOrRender',
       '/turbolinksUtils',
-      '/isRenderFunction',
-      '/captureReactOwnerStack',
     ]),
     'Pro all exports': surface(pro, [
       '/client',

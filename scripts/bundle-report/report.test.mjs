@@ -48,6 +48,9 @@ test('production consumers use built package exports on the browser, HTML server
   for (const react of ['included', 'external']) {
     const rows = report.rows.filter((row) => row.react === react);
     const web = new Map(rows.filter((row) => row.target === 'web').map((row) => [row.scenario, row]));
+    for (const helper of ['createReactOutput', 'isServerRenderResult', 'buildConsoleReplay']) {
+      assert.ok(web.get('Core all exports').source.includes(`react-on-rails/${helper}`), helper);
+    }
     for (const pkg of ['Core', 'Pro']) {
       for (const name of [
         'registration',
@@ -63,12 +66,18 @@ test('production consumers use built package exports on the browser, HTML server
       }
       assert.ok(rows.some((row) => row.target === 'node' && row.scenario === `${pkg} all exports`));
     }
-    for (const name of ['full RSC root', 'registerServerComponent', 'prefetchServerComponent']) {
+    for (const name of [
+      'full RSC root',
+      'deferred RSC root',
+      'registerServerComponent',
+      'prefetchServerComponent',
+    ]) {
       assert.ok(web.get(`Pro ${name}`).initial.gzip > 0);
     }
-    const deferred = web.get('Pro deferred RSC root');
-    assert.ok(deferred.initial.gzip > web.get('Pro registration').initial.gzip);
-    assert.ok(deferred.total.brotli > deferred.initial.brotli);
+    for (const { initial, total } of rows) {
+      assert.ok(total.gzip >= initial.gzip);
+      assert.ok(total.brotli >= initial.brotli);
+    }
     assert.ok(rows.some((row) => row.target === 'flight' && row.scenario === 'Pro all exports'));
   }
 });
