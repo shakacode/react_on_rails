@@ -35,7 +35,7 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   worked after about 0.3 to 0.4 s instead of about 4.3 s, in Chromium, Firefox and WebKit. Rails can now receive one
   more chunk per streamed component, and the `on_complete` callback of `buffered_stream_react_component` gets it too.
   When Rails raises `ReactOnRails::PrerenderError` for a render error in a streamed chunk, it now first reads the
-  rest of the stream without writing it to the page. This can delay the exception. With console replay enabled,
+  rest of the stream without writing it to the page. This can delay the exception. With `logging_on_server` enabled,
   the Rails log includes messages from every chunk. The exception includes messages from the failing chunk and
   the chunks that follow it.
   [PR 5385](https://github.com/shakacode/react_on_rails/pull/5385) and [PR 5387](https://github.com/shakacode/react_on_rails/pull/5387) by [AbanoubGhadban](https://github.com/AbanoubGhadban).

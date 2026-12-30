@@ -103,6 +103,16 @@ RSpec.describe ReactOnRailsPro::StreamCache, :caching do
       expect(Rails.cache.read(cache_key)).to be_nil
     end
 
+    it "stops taking cache snapshots at the first error while draining the remaining frames" do
+      tail = { "html" => "x" * 100_000, "consoleReplayScript" => "later" }
+      expect(error_chunk).not_to receive(:dup)
+      expect(tail).not_to receive(:dup)
+      stream = described_class.wrap_and_cache(cache_key, upstream_yielding([clean_chunk, error_chunk, tail]))
+
+      expect(stream.each_chunk.to_a).to eq([clean_chunk, error_chunk, tail])
+      expect(Rails.cache.read(cache_key)).to be_nil
+    end
+
     it "still caches a clean stream (no chunk reports hasErrors)" do
       described_class
         .wrap_and_cache(cache_key, upstream_yielding([clean_chunk]))

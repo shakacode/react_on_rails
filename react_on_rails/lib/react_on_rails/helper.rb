@@ -1076,6 +1076,9 @@ module ReactOnRails
         result = raise_streaming_prerender_error_at_stream_end(result, render_options, js_code)
 
         result.rescue do |err|
+          # A held render failure already carries the component, original error and console output.
+          raise err if err.is_a?(ReactOnRails::PrerenderError)
+
           # This error came from the renderer
           raise_renderer_prerender_error(err, react_component_name, props, js_code)
         end
