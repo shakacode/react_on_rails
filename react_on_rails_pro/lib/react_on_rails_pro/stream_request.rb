@@ -41,8 +41,8 @@ module ReactOnRailsPro
       false
     end
 
-    def skip_waiting_for_tasks
-      @component.skip_waiting_for_tasks if @component.respond_to?(:skip_waiting_for_tasks)
+    def stop_async_props_tasks
+      @component.stop_async_props_tasks if @component.respond_to?(:stop_async_props_tasks)
     end
 
     # Add a prepend action
@@ -136,8 +136,8 @@ module ReactOnRailsPro
       held_chunks = []
       @stream.each_chunk do |chunk|
         held_chunks << chunk.except("html") if held_chunks.any? || @error_chunk_test.call(chunk)
-        # Signal this once, on the first held chunk. The renderer can still request props until the stream ends.
-        @stream.skip_waiting_for_tasks if held_chunks.one?
+        # Stopping the producer closes the request body so the renderer can finish pending boundaries.
+        @stream.stop_async_props_tasks if held_chunks.one?
         yield chunk if held_chunks.empty?
       end
       @raise_error.call(held_chunks) if held_chunks.any?
@@ -158,9 +158,11 @@ module ReactOnRailsPro
 
     def http_status_recorded? = @status_recorded
 
-    # After the renderer's last chunk, stop the async-props tasks at once instead of waiting for them.
-    def skip_waiting_for_tasks
-      @skip_waiting_for_tasks = true
+    def stop_async_props_tasks
+      return unless @active_tasks
+
+      @active_tasks.each(&:stop)
+      @active_tasks.clear
     end
 
     def initialize(first_chunk_warn_callback: nil, pull_enabled: false, &request_block)
@@ -170,7 +172,6 @@ module ReactOnRailsPro
       @emitter = nil
       @status = nil
       @status_recorded = false
-      @skip_waiting_for_tasks = false
     end
 
     private_class_method :new
@@ -208,8 +209,10 @@ module ReactOnRailsPro
           stream_response, @emitter = normalize_executor_result(@request_executor.call(send_bundle, tasks))
 
           begin
+            @active_tasks = tasks
             process_response_chunks(stream_response, &block)
           ensure
+            @active_tasks = nil
             # renderComplete control messages normally close this queue earlier.
             # This safety net covers parser errors, stream aborts, and timeouts
             # before renderComplete arrives. The user's pull_requests.dequeue loop
@@ -233,7 +236,7 @@ module ReactOnRailsPro
           stop_tasks(tasks)
         end
 
-        tasks.each(&:wait) unless @skip_waiting_for_tasks
+        tasks.each(&:wait)
       ensure
         tasks.each(&:stop)
       end
