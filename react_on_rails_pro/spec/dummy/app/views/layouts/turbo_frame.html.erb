@@ -20,6 +20,7 @@ https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE
   <%= csp_meta_tag %>
   <%= csrf_meta_tags %>
   <%= javascript_pack_tag("turbo-frame-bundle", async: true) %>
+  <%= yield :head %>
 </head>
 <body>
   <%= yield %>

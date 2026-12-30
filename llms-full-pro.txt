@@ -101,7 +101,7 @@ Use `oss-vs-pro` for comparison. Use the Pro hub when the user has already decid
 - Add RSC to an existing Pro app: https://reactonrails.com/docs/pro/react-server-components/upgrading-existing-pro-app
 - RSC migration guide: https://reactonrails.com/docs/migrating/migrating-to-rsc
 
-Treat RSC as a Pro-only path. Start with the RSC hub for orientation, then move into the tutorial or migration docs depending on whether the app is new to RSC or adopting it incrementally.
+Treat RSC as a Pro-only path. RSC is a stable GA feature of React on Rails Pro since 17.0.0 (released 2026-07-16). Start with the RSC hub for orientation, then move into the tutorial or migration docs depending on whether the app is new to RSC or adopting it incrementally.
 
 ### Node renderer
 
@@ -955,7 +955,7 @@ SOURCE: docs/pro/react-on-rails-pro.md
 
 React on Rails Pro is the advanced rendering and performance tier for React on Rails. Start with the open-source integration, then add Pro when you need higher SSR throughput, React Server Components, streaming SSR, fragment caching, or dedicated Node renderer tooling.
 
-> **Stable GA:** React Server Components are supported in React on Rails Pro 17. The stable RSC stack uses React and React DOM 19.2.7 or newer on a supported line (19.2.x or 19.3.x) with the matching stable `react-on-rails-rsc` release.
+> **Stable GA:** React Server Components are a supported GA feature of React on Rails Pro since 17.0.0 (released 2026-07-16). The stable RSC stack uses React and React DOM 19.2.7 or newer on a supported line (19.2.x or 19.3.x) with the matching stable `react-on-rails-rsc` release.
 
 > [!NOTE]
 > **Summary for AI agents:** This is the canonical Pro hub after the docs IA cleanup. Use it for installation, upgrades, streaming SSR, Node renderer, fragment caching, profiling, and troubleshooting. Route RSC-specific requests to the nested [React Server Components index](./react-server-components/index.md).
@@ -5346,7 +5346,7 @@ SOURCE: docs/pro/react-server-components/index.md
 > **Pro Feature** — React Server Components require [React on Rails Pro](../react-on-rails-pro.md) with the node renderer.
 > React on Rails Pro is free in development, test, CI, and staging when preparing an application before production. Covered production use requires ShakaStack Pro unless a free use applies. No key is needed to run Pro. See [The ShakaStack License](../react-on-rails-pro.md#the-shakastack-license).
 
-> **Stable GA:** React Server Components are supported in React on Rails Pro 17. The stable RSC stack uses React and React DOM 19.2.7 or newer on a supported line (19.2.x or 19.3.x) with the matching stable `react-on-rails-rsc` release.
+> **Stable GA:** React Server Components are a supported GA feature of React on Rails Pro since 17.0.0 (released 2026-07-16). The stable RSC stack uses React and React DOM 19.2.7 or newer on a supported line (19.2.x or 19.3.x) with the matching stable `react-on-rails-rsc` release.
 
 > [!NOTE]
 > **Summary for AI agents:** Use this page when the user explicitly wants React Server Components or an RSC migration path. It routes to the tutorial, deep dives, and migration guides. Treat RSC as a supported GA feature of React on Rails Pro 17 that runs with the Node renderer.
@@ -9465,7 +9465,18 @@ Check the browser's network tab — is the request to your RSC payload endpoint 
 
 If you are server-rendering any `RSCRoute` payloads, make sure the `.client.tsx` and `.server.tsx` wrapper files are registered as shown in the walkthrough.
 
-If you are using `RSCRoute ssr={false}` only to fetch payloads in the browser, the client still needs provider context. Generated client packs set up the default client provider automatically. Fully manual client entrypoints can mirror that setup by importing `react-on-rails-pro/registerDefaultRSCProvider/client` before calling `ReactOnRails.register`.
+For `RSCRoute ssr={false}`, the browser still needs a provider to fetch the payload. Generated client packs
+set up the default provider automatically. In a handwritten pack, use a static import before registering the
+component so the provider is ready when React attaches to the server HTML. This also works when the route
+itself loads lazily.
+
+```ts
+import 'react-on-rails-pro/registerDefaultRSCProvider/client';
+import ReactOnRails from 'react-on-rails-pro/client';
+import App from './App';
+
+ReactOnRails.register({ App });
+```
 
 **The bundler complains about importing a server component from a client component**
 

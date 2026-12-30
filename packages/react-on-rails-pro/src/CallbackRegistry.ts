@@ -33,6 +33,20 @@ export function isPageUnloadRegistryError(error: unknown): boolean {
   return error instanceof Error && error.name === PAGE_UNLOAD_REGISTRY_ERROR_NAME;
 }
 
+// The registries bound to the page lifecycle, so a Turbo 8 page morph can reset them.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const pageLifecycleRegistries = new Set<CallbackRegistry<any>>();
+
+/**
+ * Resets every registry's timeout as a page unload does: clears an earlier timeout and starts no new
+ * timer until the next page load. A Turbo 8 page morph keeps the page loaded, so it calls this before
+ * rendering. Unlike an unload, it leaves pending waits pending: a component the morph keeps mounted may
+ * hold one, and the renderers the sweep starts again reuse them.
+ */
+export function resetRegistriesForPageMorph(): void {
+  pageLifecycleRegistries.forEach((registry) => registry.resetTimeoutForNewPage());
+}
+
 export default class CallbackRegistry<T> {
   private readonly registryType: string;
 
@@ -90,6 +104,7 @@ export default class CallbackRegistry<T> {
     // Server registries must not be retained by browser page-lifecycle callbacks.
     if (!this.bindPageLifecycle || this.timeoutEventsInitialized) return;
     this.timeoutEventsInitialized = true;
+    pageLifecycleRegistries.add(this);
 
     onPageLoaded(() => {
       this.pageLoaded = true;
@@ -97,14 +112,18 @@ export default class CallbackRegistry<T> {
     });
 
     onPageUnloaded(() => {
-      this.pageLoaded = false;
       this.waitingPromises.forEach((waitingPromiseInfo, itemName) => {
         waitingPromiseInfo.reject(this.createPageUnloadError(itemName));
       });
       this.waitingPromises.clear();
-      this.timedout = false;
-      this.clearPendingTimeout();
+      this.resetTimeoutForNewPage();
     });
+  }
+
+  resetTimeoutForNewPage(): void {
+    this.pageLoaded = false;
+    this.timedout = false;
+    this.clearPendingTimeout();
   }
 
   set(name: string, item: T): void {

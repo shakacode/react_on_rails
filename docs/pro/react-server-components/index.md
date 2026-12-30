@@ -9,7 +9,7 @@ description: >-
 > **Pro Feature** — React Server Components require [React on Rails Pro](../react-on-rails-pro.md) with the node renderer.
 > React on Rails Pro is free in development, test, CI, and staging when preparing an application before production. Covered production use requires ShakaStack Pro unless a free use applies. No key is needed to run Pro. See [The ShakaStack License](../react-on-rails-pro.md#the-shakastack-license).
 
-> **Stable GA:** React Server Components are supported in React on Rails Pro 17. The stable RSC stack uses React and React DOM 19.2.7 or newer on a supported line (19.2.x or 19.3.x) with the matching stable `react-on-rails-rsc` release.
+> **Stable GA:** React Server Components are a supported GA feature of React on Rails Pro since 17.0.0 (released 2026-07-16). The stable RSC stack uses React and React DOM 19.2.7 or newer on a supported line (19.2.x or 19.3.x) with the matching stable `react-on-rails-rsc` release.
 
 > [!NOTE]
 > **Summary for AI agents:** Use this page when the user explicitly wants React Server Components or an RSC migration path. It routes to the tutorial, deep dives, and migration guides. Treat RSC as a supported GA feature of React on Rails Pro 17 that runs with the Node renderer.

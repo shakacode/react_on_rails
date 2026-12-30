@@ -72,7 +72,22 @@ describe "Server Rendering", :server_rendering do
       expect(new_html_nodes.css("div#my-hello-world-id p").text).to eq(replacement_text)
     end
 
-    it "does NOT reload the server bundle on a new request if was changed but development mode false" do
+    # A test process that rebuilds bundles in place must render the rebuilt bytes even with development mode off;
+    # keeping the pre-rebuild artifact ID broke every later render (https://github.com/shakacode/react_on_rails/issues/5290).
+    it "reloads the server bundle in the test environment even when development mode is false" do
+      ReactOnRails.configure { |config| config.development_mode = true }
+      get server_side_hello_world_with_options_path
+      sentinel = "Say hello to:"
+      expect(Nokogiri::HTML(response.body).css("div#my-hello-world-id p").text).to eq(sentinel)
+
+      ReactOnRails.configure { |config| config.development_mode = false }
+      replacement_text = "Y" * 19
+      File.open(server_bundle, "w") { |f| f.puts original_bundle_text.gsub(sentinel, replacement_text) }
+      get server_side_hello_world_with_options_path
+      expect(Nokogiri::HTML(response.body).css("div#my-hello-world-id p").text).to eq(replacement_text)
+    end
+
+    it "does NOT reload the server bundle in a production-like process when development mode is false" do
       ReactOnRails.configure { |config| config.development_mode = true }
       get server_side_hello_world_with_options_path
       html_nodes = Nokogiri::HTML(response.body)
@@ -80,6 +95,8 @@ describe "Server Rendering", :server_rendering do
       expect(html_nodes.css("div#my-hello-world-id p").text).to eq(sentinel)
 
       ReactOnRails.configure { |config| config.development_mode = false }
+      # Production-like processes keep their first artifact IDs; Rails test revalidates them.
+      allow(ReactOnRailsPro::Utils).to receive(:memoize_artifact_ids?).and_return(true)
       original_mtime = File.mtime(server_bundle)
       replacement_text = "ZZZZZZZZZZZZZZZZZZZ"
       new_bundle_text = original_bundle_text.gsub(sentinel, replacement_text)

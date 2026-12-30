@@ -1,0 +1,13 @@
+<h1>Turbo Frame morph</h1>
+
+<%# client-bundle registers HydrationSchedulingProbe, so skip the auto-loaded generated pack. %>
+
+<%# Lives outside the frame, so a frame morph must leave it mounted. %>
+<%= react_component("HydrationSchedulingProbe",
+                    props: { label: "Outside frame island", mode: "immediate", testId: "frame-morph-outside" },
+                    prerender: false,
+                    auto_load_bundle: false,
+                    id: "frame-morph-outside") %>
+
+<%# Reloading a frame with a src and refresh="morph" morphs its content. %>
+<%= turbo_frame_tag "morph-frame", src: turbo_frame_morph_content_path, refresh: "morph" %>

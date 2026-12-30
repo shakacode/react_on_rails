@@ -126,6 +126,9 @@ module ReactOnRailsPro
       ids
     end
 
+    # Production-like processes serve fixed bytes, so artifact IDs can live for the process. Development and
+    # test processes may rebuild bundles in place (watchers, Shakapacker `compile: true`), so every caller must
+    # revalidate IDs against the current files.
     def self.memoize_artifact_ids?
       !Rails.env.development? && !Rails.env.test?
     end
@@ -167,7 +170,6 @@ module ReactOnRailsPro
                          :artifact_id_fresh?,
                          :artifact_source_signatures,
                          :configured_artifact_roles,
-                         :memoize_artifact_ids?,
                          :refresh_artifact_ids
 
     # Returns the hashed file name when using Shakapacker. Useful for creating cache keys.

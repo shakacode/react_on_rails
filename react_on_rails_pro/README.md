@@ -221,7 +221,7 @@ reactOnRailsProNodeRenderer({
 
 ### 4. React Server Components (RSC)
 
-Full support for React 18+ Server Components with streaming.
+React Server Components are a supported GA feature of React on Rails Pro since 17.0.0 (released 2026-07-16). RSC requires the Node renderer and a supported set of React, React DOM, and `react-on-rails-rsc` versions. React 19.2.x works from Pro 17.0, and React 19.3 needs Pro 17.2 or later. Use React and React DOM 19.2.9 or later on 19.2.x, or 19.3.1 or later on 19.3.x, and refresh the lockfile so every `react-server-dom-webpack` copy is patched against React's October 2026 RSC advisories. See the [supported version sets](https://reactonrails.com/docs/pro/react-server-components/#requirements).
 
 ```ruby
 # Stream React Server Components
@@ -238,7 +238,7 @@ Full support for React 18+ Server Components with streaming.
 - Progressive rendering with Suspense
 - Automatic code splitting
 
-**📖 Learn more**: Contact [justin@shakacode.com](mailto:justin@shakacode.com) for RSC documentation
+**📖 Learn more**: [React Server Components docs](https://reactonrails.com/docs/pro/react-server-components/)
 
 ### 5. Bundle Caching
 
@@ -275,7 +275,7 @@ end
 - **Rails**: >= 6.0 (recommended: 7.0+)
 - **React on Rails**: >= 11.0.7 (recommended: latest)
 - **Node.js**: >= 18 (for Node Renderer)
-- **React**: >= 16.8 (recommended: 18+ for RSC/Streaming)
+- **React**: >= 16.8 (streaming SSR needs 18+; RSC needs patched React and React DOM, 19.2.9+ or 19.3.1+)
 
 ### Compatibility Matrix
 
@@ -492,7 +492,7 @@ For apps that do not require advanced performance features, ExecJS (the default)
 
 **Q: Is React on Rails Pro compatible with my React version?**
 
-A: Pro works with React 16.8+. For React Server Components and Streaming SSR, you need React 18+. [See requirements →](#requirements)
+A: Pro works with React 16.8+. Streaming SSR needs React 18+. React Server Components need React and React DOM 19.2.9 or later on 19.2.x, or 19.3.1 or later on 19.3.x with Pro 17.2 or later. [See requirements →](#requirements)
 
 **Q: Can I use Pro with Vite instead of Webpack/Shakapacker?**
 

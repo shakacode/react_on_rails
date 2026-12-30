@@ -7,11 +7,13 @@ import {
   renderComponent,
   renderAllComponents,
   reactOnRailsComponentLoaded,
+  keepMountedComponentThroughMorph,
   mountedComponentIdsWithin,
   renderComponentsWithin,
   unmountDetachedComponents,
 } from '../src/ClientRenderer.ts';
 import { clientStartup, reactOnRailsPageLoaded } from '../src/clientStartup.ts';
+import { componentSpecText, sameComponentSpec } from '../src/turbolinksUtils.ts';
 import type { RendererFunction } from '../src/types/index.ts';
 import ComponentRegistry from '../src/ComponentRegistry.ts';
 import StoreRegistry from '../src/StoreRegistry.ts';
@@ -895,6 +897,30 @@ describe('ClientRenderer', () => {
       expect(mockHydrateOrRender).toHaveBeenCalledTimes(1);
     });
 
+    it('lets a Turbo morph refresh a component that has not hydrated yet, then hydrates it once', () => {
+      const idleCallbacks: Array<() => void> = [];
+      const cancelIdleCallback = jest.fn();
+      Object.defineProperty(window, 'requestIdleCallback', {
+        configurable: true,
+        value: jest.fn((callback: () => void) => idleCallbacks.push(callback)),
+      });
+      Object.defineProperty(window, 'cancelIdleCallback', { configurable: true, value: cancelIdleCallback });
+
+      const container = setupScheduledComponentDom('hydrate-morph-unit', 'idle');
+      const mockHydrateOrRender = require('../src/reactHydrateOrRender.ts').default as jest.Mock;
+      renderComponent('hydrate-morph-unit');
+      expect(idleCallbacks).toHaveLength(1);
+
+      const newPage = document.body.cloneNode(true) as HTMLElement;
+      const newContainer = newPage.querySelector('#hydrate-morph-unit') as HTMLElement;
+      expect(keepMountedComponentThroughMorph(container, newContainer)).toBe(false);
+      expect(cancelIdleCallback).toHaveBeenCalledTimes(1);
+
+      renderComponent('hydrate-morph-unit');
+      idleCallbacks.forEach((callback) => callback());
+      expect(mockHydrateOrRender).toHaveBeenCalledTimes(1);
+    });
+
     it('renders empty visible roots on the next tick instead of observing a zero-size target', () => {
       jest.useFakeTimers();
       const observerConstructor = jest.fn();
@@ -1315,18 +1341,19 @@ describe('ClientRenderer', () => {
     let turboEnabled = false;
     let rootUnmounts: Record<string, jest.Mock>;
 
-    const appendComponent = (parent: Element, domNodeId: string): void => {
+    // Emits the container before its spec, in the order the view helper does.
+    const appendComponent = (parent: Element, domNodeId: string, message = domNodeId): void => {
+      const targetNode = document.createElement('div');
+      targetNode.id = domNodeId;
+      parent.appendChild(targetNode);
+
       const componentElement = document.createElement('script');
       componentElement.type = 'application/json';
       componentElement.className = 'js-react-on-rails-component';
       componentElement.setAttribute('data-component-name', 'TestComponent');
       componentElement.setAttribute('data-dom-id', domNodeId);
-      componentElement.textContent = JSON.stringify({ message: domNodeId });
+      componentElement.textContent = JSON.stringify({ message });
       parent.appendChild(componentElement);
-
-      const targetNode = document.createElement('div');
-      targetNode.id = domNodeId;
-      parent.appendChild(targetNode);
     };
 
     const createFrame = (): Element => {
@@ -1422,6 +1449,351 @@ describe('ClientRenderer', () => {
       expect(rootUnmounts.outside).not.toHaveBeenCalled();
       // The outside root was not mounted again.
       expect(mockHydrateOrRender).toHaveBeenCalledTimes(3);
+    });
+
+    // Issue #5232: a Turbo 8 morph updates the page or frame in place.
+    describe('Turbo morph (issue #5232)', () => {
+      // Dispatches turbo:before-morph-element as Turbo does; a removal carries no new element.
+      const dispatchBeforeMorphElement = (target: Element, newElement?: Element): boolean =>
+        target.dispatchEvent(
+          new CustomEvent('turbo:before-morph-element', {
+            bubbles: true,
+            cancelable: true,
+            detail: { currentElement: target, newElement },
+          }),
+        );
+      const dispatchPageEvent = (type: string, detail?: unknown): void => {
+        document.documentElement.dispatchEvent(new CustomEvent(type, { bubbles: true, detail }));
+      };
+      const containerIn = (root: Element, domNodeId: string): Element =>
+        root.querySelector(`[id="${domNodeId}"]`) as Element;
+
+      it('keeps a component whose spec is unchanged and unmounts one whose props changed', () => {
+        appendComponent(document.body, 'same');
+        appendComponent(document.body, 'changed');
+        renderAllComponents();
+        const newPage = document.createElement('body');
+        appendComponent(newPage, 'same');
+        appendComponent(newPage, 'changed', 'new props');
+
+        const same = document.getElementById('same') as Element;
+        expect(keepMountedComponentThroughMorph(same, containerIn(newPage, 'same'))).toBe(true);
+        expect(rootUnmounts.same).not.toHaveBeenCalled();
+
+        const changed = document.getElementById('changed') as Element;
+        expect(keepMountedComponentThroughMorph(changed, containerIn(newPage, 'changed'))).toBe(false);
+        expect(rootUnmounts.changed).toHaveBeenCalledTimes(1);
+
+        // The changed component mounts again on the next sweep; the kept one is not mounted twice.
+        const mockHydrateOrRender = require('../src/reactHydrateOrRender.ts').default as jest.Mock;
+        mockHydrateOrRender.mockClear();
+        renderAllComponents();
+        expect(mockHydrateOrRender).toHaveBeenCalledTimes(1);
+        expect(mockHydrateOrRender).toHaveBeenCalledWith(
+          changed,
+          expect.anything(),
+          false,
+          expect.anything(),
+        );
+      });
+
+      it('puts back the nodes an unmount removed, since Turbo looks up their ids later in the morph', () => {
+        appendComponent(document.body, 'form');
+        renderAllComponents();
+        const form = document.getElementById('form') as Element;
+        form.innerHTML = '<label>Name</label><div><input id="name-field"></div>';
+        const field = document.getElementById('name-field');
+        // React empties the container when it unmounts.
+        rootUnmounts.form.mockImplementation(() => form.replaceChildren());
+        const newPage = document.createElement('body');
+        appendComponent(newPage, 'form', 'new props');
+
+        expect(keepMountedComponentThroughMorph(form, containerIn(newPage, 'form'))).toBe(false);
+        expect(rootUnmounts.form).toHaveBeenCalledTimes(1);
+        // The same nodes, not copies: Turbo indexed them before the morph.
+        expect(document.getElementById('name-field')).toBe(field);
+        expect(form.innerHTML).toBe('<label>Name</label><div><input id="name-field"></div>');
+      });
+
+      it('does nothing for an element whose morph an app listener already cancelled', () => {
+        clientStartup();
+        turboEnabled = true;
+        appendComponent(document.body, 'form');
+        renderAllComponents();
+        const form = document.getElementById('form') as Element;
+        const portal = document.createElement('div');
+        Object.assign(portal, { __reactFiber$test: {} });
+        document.body.append(portal);
+        const newPage = document.createElement('body');
+        appendComponent(newPage, 'form', 'new props');
+        const added = document.createElement('div');
+        added.id = 'added';
+        const cancel = (event: Event) => event.preventDefault();
+
+        dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
+        document.addEventListener('turbo:before-morph-element', cancel, true);
+        dispatchBeforeMorphElement(form, containerIn(newPage, 'form'));
+        dispatchBeforeMorphElement(portal, added);
+        document.removeEventListener('turbo:before-morph-element', cancel, true);
+
+        expect(rootUnmounts.form).not.toHaveBeenCalled();
+        expect(document.getElementById('added')).toBeNull();
+      });
+      it('does not put back nodes without an id, since connecting them again can have side effects', () => {
+        appendComponent(document.body, 'form');
+        renderAllComponents();
+        const form = document.getElementById('form') as Element;
+        form.innerHTML = '<iframe title="old"></iframe>';
+        rootUnmounts.form.mockImplementation(() => form.replaceChildren());
+        const newPage = document.createElement('body');
+        appendComponent(newPage, 'form', 'new props');
+
+        expect(keepMountedComponentThroughMorph(form, containerIn(newPage, 'form'))).toBe(false);
+        expect(rootUnmounts.form).toHaveBeenCalledTimes(1);
+        expect(form.childNodes).toHaveLength(0);
+      });
+      it('puts back nested nodes an unmount removed, such as by a renderer with its own root in a wrapper', () => {
+        appendComponent(document.body, 'form');
+        renderAllComponents();
+        const form = document.getElementById('form') as Element;
+        const html = '<section><label>Name</label><div><input id="name-field"></div></section><p></p>';
+        form.innerHTML = html;
+        const field = document.getElementById('name-field');
+        rootUnmounts.form.mockImplementation(() => {
+          field?.remove();
+          form.querySelector('section')?.replaceChildren();
+        });
+        const newPage = document.createElement('body');
+        appendComponent(newPage, 'form', 'new props');
+
+        expect(keepMountedComponentThroughMorph(form, containerIn(newPage, 'form'))).toBe(false);
+        expect(document.getElementById('name-field')).toBe(field);
+        expect(form.innerHTML).toBe(html);
+      });
+
+      it('keeps a React portal as it is, and nothing else', () => {
+        // React marks the nodes it renders and the containers it renders roots into.
+        const mark = (node: Element, key: string) => Object.assign(node, { [`${key}$test`]: {} });
+        document.body.innerHTML =
+          '<div id="portal"><p id="in-portal"></p></div><div id="root"><p id="in-root"></p></div><div id="plain"></div>';
+        const byId = (id: string) => document.getElementById(id) as Element;
+        ['portal', 'in-portal', 'in-root'].forEach((id) => mark(byId(id), '__reactFiber'));
+        mark(byId('root'), '__reactContainer');
+        // React 17 marks the element a portal renders into too.
+        mark(document.body, '__reactEvents');
+
+        // Without the `turbo` option, morph events are ignored like other Turbo events.
+        turboEnabled = false;
+        clientStartup();
+        expect(dispatchBeforeMorphElement(byId('portal'))).toBe(true);
+        turboEnabled = true;
+
+        // Returning false means a listener cancelled the removal.
+        expect(dispatchBeforeMorphElement(byId('portal'))).toBe(false);
+        expect(dispatchBeforeMorphElement(byId('in-portal'))).toBe(true);
+        expect(dispatchBeforeMorphElement(byId('in-root'))).toBe(true);
+        expect(dispatchBeforeMorphElement(byId('plain'))).toBe(true);
+        // A morph may reuse the portal's node for a new element: keep the node and insert a copy of the element.
+        const added = document.createElement('div');
+        added.id = 'added';
+        expect(dispatchBeforeMorphElement(byId('portal'), added)).toBe(false);
+        expect(byId('added').nextElementSibling).toBe(byId('portal'));
+        expect(added.isConnected).toBe(false);
+        expect(dispatchBeforeMorphElement(byId('plain'), document.createElement('div'))).toBe(true);
+      });
+
+      it('leaves containers alone that hold no mounted component or a different one', () => {
+        appendComponent(document.body, 'mounted');
+        renderAllComponents();
+        const newPage = document.createElement('body');
+        appendComponent(newPage, 'mounted');
+        const unrelated = document.createElement('div');
+        unrelated.id = 'unrelated';
+
+        expect(keepMountedComponentThroughMorph(unrelated, unrelated)).toBe(false);
+        // A detached copy with the same id is not the mounted container.
+        const copy = document.createElement('div');
+        copy.id = 'mounted';
+        expect(keepMountedComponentThroughMorph(copy, containerIn(newPage, 'mounted'))).toBe(false);
+        expect(rootUnmounts.mounted).not.toHaveBeenCalled();
+      });
+
+      it('unmounts a component whose spec is missing from the new page', () => {
+        appendComponent(document.body, 'orphan');
+        renderAllComponents();
+        const newContainer = document.createElement('div');
+        newContainer.id = 'orphan';
+        document.createElement('body').appendChild(newContainer);
+
+        expect(
+          keepMountedComponentThroughMorph(document.getElementById('orphan') as Element, newContainer),
+        ).toBe(false);
+        expect(rootUnmounts.orphan).toHaveBeenCalledTimes(1);
+      });
+
+      it('handles a page morph once Turbo is enabled: keeps, remounts, and unmounts removed components', () => {
+        clientStartup();
+        turboEnabled = true;
+        appendComponent(document.body, 'kept');
+        appendComponent(document.body, 'updated');
+        appendComponent(document.body, 'removed');
+        renderAllComponents();
+        const newPage = document.createElement('body');
+        appendComponent(newPage, 'kept');
+        appendComponent(newPage, 'updated', 'new props');
+        const kept = document.getElementById('kept') as Element;
+
+        // Without the `turbo` option, morph events are ignored like other Turbo events.
+        turboEnabled = false;
+        expect(dispatchBeforeMorphElement(kept, containerIn(newPage, 'kept'))).toBe(true);
+
+        turboEnabled = true;
+        dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
+        // Returning false means a listener cancelled the morph of the kept container.
+        expect(dispatchBeforeMorphElement(kept, containerIn(newPage, 'kept'))).toBe(false);
+        const updated = document.getElementById('updated') as Element;
+        expect(dispatchBeforeMorphElement(updated, containerIn(newPage, 'updated'))).toBe(true);
+        expect(rootUnmounts.updated).toHaveBeenCalledTimes(1);
+        // Turbo asks before removing a node too; the removal goes ahead.
+        const removed = document.getElementById('removed') as Element;
+        expect(dispatchBeforeMorphElement(removed)).toBe(true);
+        removed.remove();
+        expect(rootUnmounts.removed).not.toHaveBeenCalled();
+
+        dispatchPageEvent('turbo:morph');
+
+        expect(rootUnmounts.removed).toHaveBeenCalledTimes(1);
+        expect(rootUnmounts.kept).not.toHaveBeenCalled();
+        expect(rootUnmounts.updated).toHaveBeenCalledTimes(1);
+      });
+
+      it('handles a frame morph that runs right after turbo:before-frame-morph', async () => {
+        clientStartup();
+        turboEnabled = true;
+        const frame = createFrame();
+        appendComponent(frame, 'in-frame');
+        renderAllComponents();
+        const newFrame = document.createElement('turbo-frame');
+        appendComponent(newFrame, 'in-frame', 'new props');
+        const inFrame = document.getElementById('in-frame') as Element;
+
+        dispatchFrameEvent(frame, 'turbo:before-frame-render');
+        dispatchFrameEvent(frame, 'turbo:before-frame-morph');
+        expect(dispatchBeforeMorphElement(inFrame, containerIn(newFrame, 'in-frame'))).toBe(true);
+        expect(rootUnmounts['in-frame']).toHaveBeenCalledTimes(1);
+        dispatchFrameEvent(frame, 'turbo:frame-render');
+
+        // The frame stops counting as morphing once the morph's synchronous run is over.
+        renderAllComponents();
+        dispatchFrameEvent(frame, 'turbo:before-frame-morph');
+        await Promise.resolve();
+        const remounted = document.getElementById('in-frame') as Element;
+        expect(dispatchBeforeMorphElement(remounted, containerIn(newFrame, 'in-frame'))).toBe(true);
+        // The root mounted again by the sweep is a new one, and this morph event leaves it alone.
+        expect(rootUnmounts['in-frame']).not.toHaveBeenCalled();
+      });
+
+      it('unmounts a frame component that mounted while the frame morph render waited and that the morph removed', () => {
+        clientStartup();
+        turboEnabled = true;
+        const frame = createFrame();
+        appendComponent(frame, 'early');
+        renderAllComponents();
+
+        dispatchFrameEvent(frame, 'turbo:before-frame-render');
+        // The app paused the render; meanwhile another component mounts in the frame.
+        appendComponent(frame, 'late');
+        renderAllComponents();
+        dispatchFrameEvent(frame, 'turbo:before-frame-morph');
+        frame.innerHTML = '';
+        dispatchFrameEvent(frame, 'turbo:frame-render');
+
+        expect(rootUnmounts.early).toHaveBeenCalledTimes(1);
+        expect(rootUnmounts.late).toHaveBeenCalledTimes(1);
+      });
+
+      it('leaves components alone during a Turbo Stream morph, even while a page morph render waits', async () => {
+        clientStartup();
+        turboEnabled = true;
+        const frame = createFrame();
+        appendComponent(document.body, 'streamed');
+        appendComponent(frame, 'framed');
+        renderAllComponents();
+        const streamContent = document.createElement('div');
+        appendComponent(streamContent, 'streamed', 'new props');
+        appendComponent(streamContent, 'framed', 'new props');
+
+        // A page morph render that an app paused, and a frame morph that is over, though
+        // turbo:frame-render has not fired.
+        const newPage = document.createElement('body');
+        appendComponent(newPage, 'streamed', 'other props');
+        dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
+        dispatchFrameEvent(frame, 'turbo:before-frame-render');
+        dispatchFrameEvent(frame, 'turbo:before-frame-morph');
+        await Promise.resolve();
+
+        const streamed = document.getElementById('streamed') as Element;
+        expect(dispatchBeforeMorphElement(streamed, containerIn(streamContent, 'streamed'))).toBe(true);
+        const framed = document.getElementById('framed') as Element;
+        expect(dispatchBeforeMorphElement(framed, containerIn(streamContent, 'framed'))).toBe(true);
+        expect(rootUnmounts.streamed).not.toHaveBeenCalled();
+        expect(rootUnmounts.framed).not.toHaveBeenCalled();
+      });
+
+      it('treats props JSON that differs only in whitespace or key order as the same props', () => {
+        const spec = (props: string): Element => {
+          const element = document.createElement('script');
+          element.setAttribute('data-component-name', 'TestComponent');
+          element.textContent = props;
+          return element;
+        };
+
+        const same = (a: string, b: string): boolean =>
+          sameComponentSpec(componentSpecText(spec(a)), componentSpecText(spec(b)));
+
+        expect(same('{"a":1,"b":[1,{"c":true}]}', '{ "b": [1, { "c": true }], "a": 1 }')).toBe(true);
+        expect(same('{"a":1}', '{"a":2}')).toBe(false);
+        expect(same('not json', 'not json')).toBe(true);
+        expect(same('not json', 'not  json')).toBe(false);
+      });
+
+      it('unmounts a component the page morph removed that mounted while the render waited', () => {
+        clientStartup();
+        turboEnabled = true;
+        appendComponent(document.body, 'early');
+        renderAllComponents();
+        dispatchPageEvent('turbo:before-render', {
+          renderMethod: 'morph',
+          newBody: document.createElement('body'),
+        });
+        // The app paused the render; meanwhile another component mounts.
+        appendComponent(document.body, 'late');
+        renderAllComponents();
+        (document.getElementById('early') as Element).remove();
+        (document.getElementById('late') as Element).remove();
+        dispatchPageEvent('turbo:morph');
+
+        expect(rootUnmounts.early).toHaveBeenCalledTimes(1);
+        expect(rootUnmounts.late).toHaveBeenCalledTimes(1);
+      });
+
+      it("unmounts the removed components on a morph's turbo:render when turbo:morph does not fire", () => {
+        clientStartup();
+        turboEnabled = true;
+        appendComponent(document.body, 'removed');
+        renderAllComponents();
+        // An app's custom render replaces Turbo's morph, so turbo:morph never fires.
+        dispatchPageEvent('turbo:before-render', {
+          renderMethod: 'morph',
+          newBody: document.createElement('body'),
+        });
+        (document.getElementById('removed') as Element).remove();
+        dispatchPageEvent('turbo:render', { renderMethod: 'replace' });
+        expect(rootUnmounts.removed).not.toHaveBeenCalled();
+        dispatchPageEvent('turbo:render', { renderMethod: 'morph' });
+
+        expect(rootUnmounts.removed).toHaveBeenCalledTimes(1);
+      });
     });
   });
 

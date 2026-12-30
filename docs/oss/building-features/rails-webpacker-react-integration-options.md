@@ -197,8 +197,7 @@ Keep each shim explicit and narrow:
    field of `packages/react-on-rails/package.json`. Note that some exports resolve to `.cjs` rather than `.js`
    (for example, `react-on-rails/reactApis` → `react-on-rails/lib/reactApis.cjs`); using the wrong extension yields
    a module-not-found error. Exports prefixed with `@internal/` (for example, `@internal/sanitizeNonce`,
-   `@internal/base/client`, `@internal/createReactOnRails`) are not public API — never import them directly,
-   even via the `lib/` path fallback.
+   `@internal/createReactOnRails`) are private. Use public entry points even when importing from `lib/`.
 
    **Alternative: redirect with `resolve.alias` instead of changing imports**
 

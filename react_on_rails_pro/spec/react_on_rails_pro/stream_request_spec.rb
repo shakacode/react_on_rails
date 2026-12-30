@@ -403,22 +403,30 @@ RSpec.describe ReactOnRailsPro::StreamRequest do
     end
 
     it "stops async tasks without waiting for them when a chunk with an error is held" do
-      task_finished = false
-      response = mock_ok_response(to_length_prefixed("root", "hasErrors" => true), to_length_prefixed("large part"))
+      task_stopped = false
+      response = mock_ok_response(
+        to_length_prefixed("root", "hasErrors" => true, "consoleReplayScript" => "first"),
+        to_length_prefixed("large part", "consoleReplayScript" => "later")
+      )
       stream = described_class.create do |_send_bundle, tasks|
         tasks.push(Async::Task.current.async do
-          sleep 1
-          task_finished = true
+          sleep
+        ensure
+          task_stopped = true
         end)
         response
       end
       render_error_class = Class.new(StandardError)
       stream_with_held_error = stream.raise_at_stream_end(->(chunk) { chunk["hasErrors"] }) do |held_chunks|
-        raise render_error_class, held_chunks.map { |chunk| chunk["html"] }.join("|")
+        raise render_error_class, held_chunks.map { |chunk| chunk["consoleReplayScript"] }.join("|")
       end
 
-      expect { stream_with_held_error.each_chunk { nil } }.to raise_error(render_error_class, "root|large part")
-      expect(task_finished).to be(false)
+      expect do
+        Sync do
+          Async::Task.current.with_timeout(5) { stream_with_held_error.each_chunk { nil } }
+        end
+      end.to raise_error(render_error_class, "first|later")
+      expect(task_stopped).to be(true)
     end
 
     it "closes pull request queues when unexpected chunk parsing errors abort the stream" do

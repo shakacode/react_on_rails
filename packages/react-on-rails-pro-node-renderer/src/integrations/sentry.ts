@@ -53,8 +53,11 @@ export function init({ fastify = false, tracing = false } = {}) {
   }
 
   if (fastify) {
-    // The check and the cast can be removed if/when we require Sentry SDK v8
+    // The check and the cast can be removed if/when we require Sentry SDK v8.
+    // Sentry SDK v8-v10 need this call to report Fastify errors. In v11 it is a deprecated no-op,
+    // because the default `fastifyIntegration` reports them.
     if ('setupFastifyErrorHandler' in Sentry) {
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- still required by Sentry SDK v8-v10
       configureFastify(Sentry.setupFastifyErrorHandler as FastifyConfigFunction);
     } else {
       message('Please upgrade to Sentry SDK v8 to use Fastify integration');

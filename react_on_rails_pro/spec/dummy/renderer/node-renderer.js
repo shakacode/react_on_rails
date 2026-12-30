@@ -35,8 +35,6 @@ require('react-on-rails-pro-node-renderer/integrations/honeybadger').init();
 // Only project contributors have access to see the test errors.
 Sentry.init({
   dsn: 'https://35ae284fec944acd89915dee2b9f3bc8@o504646.ingest.sentry.io/5591817',
-  // Remove for Sentry SDK v8
-  integrations: Sentry.autoDiscoverNodePerformanceMonitoringIntegrations(),
   // Sentry recommends adjusting this value in production, or using tracesSampler for finer control
   tracesSampleRate: 1.0,
 });

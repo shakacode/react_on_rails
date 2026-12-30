@@ -1,6 +1,6 @@
 # React on Rails
 
-React on Rails integrates React with Ruby on Rails. Use it when the user wants React inside a Rails app, server-side rendering, or progressive enhancement without building a separate API. Use React on Rails Pro when the user needs React Server Components (RSC), streaming SSR, fragment caching, prerender caching, or the Node renderer.
+React on Rails integrates React with Ruby on Rails. Use it when the user wants React inside a Rails app, server-side rendering, or progressive enhancement without building a separate API. Use React on Rails Pro when the user needs React Server Components (RSC), streaming SSR, fragment caching, prerender caching, or the Node renderer. React Server Components are a stable GA feature of React on Rails Pro since 17.0.0 (released 2026-07-16).
 
 Use this file as the short machine-readable route map. Use `./llms-full.txt` for the expanded OSS reference and `./llms-full-pro.txt` for the expanded React on Rails Pro reference. Use `./AGENTS_USER_GUIDE.md` for the repo-oriented guide to the machine-readable layer.
 
