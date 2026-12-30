@@ -23,6 +23,8 @@ import { getRailsContext, resetRailsContext } from 'react-on-rails/context';
 import { supportsReact19RootErrorCallbacks } from 'react-on-rails/reactApis';
 import type { RailsContext, RendererFunction } from 'react-on-rails/types';
 import { resetRootErrorHandlers, setRootErrorHandlers } from 'react-on-rails/@internal/rootErrorHandlers';
+// Exercise streamed DOM preparation with RSC support but no implicit default provider.
+import '../src/RSCProvider.tsx';
 import * as ComponentRegistry from '../src/ComponentRegistry.ts';
 import * as StoreRegistry from '../src/StoreRegistry.ts';
 import {

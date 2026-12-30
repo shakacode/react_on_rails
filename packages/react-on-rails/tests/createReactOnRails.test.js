@@ -88,22 +88,34 @@ describe('createReactOnRails validation', () => {
     });
   });
 
-  it('rejects an existing global from a separate production runtime', () => {
-    const originalEnv = process.env.NODE_ENV;
-    process.env.NODE_ENV = 'production';
-    try {
+  it.each(['production', 'no process global'])(
+    'keeps initialization errors concise and actionable (%s)',
+    (environment) => {
       const createReactOnRails = require('../src/createReactOnRails.ts').default;
-      expect(() =>
-        createReactOnRails([makeCoreCapability()], {
-          currentGlobal: makeCoreCapability(),
-          startup: null,
-          registries: makeRegistries(),
-        }),
-      ).toThrow(/another bundle or runtime instance/);
-    } finally {
-      process.env.NODE_ENV = originalEnv;
-    }
-  });
+      const initialRegistries = makeRegistries();
+      const initialize = (currentGlobal, registries = initialRegistries) => {
+        const original = globalThis.process;
+        if (environment === 'production') {
+          globalThis.process = { env: { NODE_ENV: 'production' } };
+        } else {
+          Reflect.deleteProperty(globalThis, 'process');
+        }
+        try {
+          return createReactOnRails([makeCoreCapability()], { currentGlobal, startup: null, registries });
+        } finally {
+          globalThis.process = original;
+        }
+      };
+
+      expect(() => initialize({})).toThrow(/^.*another bundle.*runtime.*$/);
+      const client = initialize(null);
+      expect(() => initialize(null)).toThrow(/^.*optimization\.runtimeChunk.*single.*$/);
+      expect(() => initialize({})).toThrow(/^.*global object mismatch.*$/);
+      expect(() => initialize(client, makeRegistries())).toThrow(
+        /^Cannot mix react-on-rails .*react-on-rails-pro.*$/,
+      );
+    },
+  );
 
   it('restores server replay when development reloads the client as a server entry', () => {
     const originalEnv = process.env.NODE_ENV;

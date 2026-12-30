@@ -62,17 +62,16 @@ Registered component names include [ ${keys} ]. Maybe you forgot to register the
     return registeredComponents;
   },
 
-  ...(process.env.NODE_ENV !== 'production' && {
-    /**
-     * Pro-only method that waits for component registration
-     * @param _name Component name to wait for
-     * @throws Always throws error indicating pro package is required
-     */
+  /**
+   * Pro-only method that waits for component registration
+   * @param _name Component name to wait for
+   * @throws Always throws error indicating pro package is required
+   */
 
-    getOrWaitForComponent(_name: string): never {
-      throw new Error('getOrWaitForComponent requires react-on-rails-pro package');
-    },
-  }),
+  getOrWaitForComponent(_name: string): never {
+    throw new Error('getOrWaitForComponent requires react-on-rails-pro package');
+  },
+
   /**
    * Clear all registered components (for testing purposes)
    * @private

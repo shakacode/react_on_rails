@@ -27,11 +27,27 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 #### Improved
 
 - The `react-on-rails/client` and `react-on-rails-pro/client` browser bundles skip server console replay code.
-  Unsupported methods are absent in production and in the client TypeScript declarations. Development builds
-  still explain unsupported calls. TypeScript users of `globalThis.ReactOnRails` should check for optional
-  methods before calling them. Use the package root for server rendering and `react-on-rails-pro/client`
-  for async store access in the browser.
+  The two replay helpers return an empty string in standalone clients. Server rendering continues to replay
+  console messages. Existing method signatures and errors for unsupported calls are unchanged.
   [PR 5397](https://github.com/shakacode/react_on_rails/pull/5397) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
+- **[Pro]** **Node Renderer Sentry integration supports `@sentry/node` 11**: The optional peer range now allows
+  Sentry SDK 11, so installing it no longer produces peer dependency conflicts. Messages, errors, and tracing spans
+  are reported as before. Sentry SDK 11 reports Fastify route errors through its default `fastifyIntegration`, so
+  `init({ fastify: true })` is optional there. Sentry SDK 11 requires Node.js 20.19.0+, 22.12.0+, or 23.2.0+.
+  **Action required for upgraders:** apps that also use the renderer's OpenTelemetry integration with Fastify
+  instrumentation must remove Sentry's `Fastify` integration, or the renderer fails at startup. The docs show how.
+  Fixes [Issue 5129](https://github.com/shakacode/react_on_rails/issues/5129).
+  [PR 5405](https://github.com/shakacode/react_on_rails/pull/5405) by [justin808](https://github.com/justin808).
+
+- **[Pro]** Apps that import only `react-on-rails-pro/client` ship less JavaScript. The browser loads React Server
+  Components hydration and error handling code only when the app imports an RSC entry point.
+  [PR 5396](https://github.com/shakacode/react_on_rails/pull/5396) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
+- **Production builds of React on Rails and React on Rails Pro ship less JavaScript.**
+  They omit the extra hydration and owner stack logs and keep startup errors to one line.
+  Applications still receive their registered error callbacks.
+  [PR 5395](https://github.com/shakacode/react_on_rails/pull/5395) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
 
 - The browser can start hydrating server-rendered React components without serializing their entire DOM subtree.
   This applies to React on Rails, React on Rails Pro, and React Server Components.
@@ -45,6 +61,37 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   [PR 5360](https://github.com/shakacode/react_on_rails/pull/5360) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
 
 #### Fixed
+
+- **[Pro]** **TanStack Router 1.170.19 and later hydrate correctly**: `react-on-rails-pro/tanstack-router` now
+  works with `@tanstack/react-router` 1.170.19 and later, which changed the router internals the helper reads.
+  A not-found page shown by the root route, such as a `notFound()` from a route without its own
+  `notFoundComponent`, no longer causes a hydration mismatch; the mismatch also affected older routers such as
+  1.170.18. Lazy route chunks preload again before the first client-side load. Status codes, redirects
+  and loader error privacy are unchanged.
+  Fixes [Issue 5189](https://github.com/shakacode/react_on_rails/issues/5189).
+  [PR 5410](https://github.com/shakacode/react_on_rails/pull/5410) by [justin808](https://github.com/justin808).
+
+- **[Pro]** **Node Renderer SSR no longer fails for the rest of a test run after bundles are rebuilt in place**:
+  When a Rails test process recompiled its bundles (for example Shakapacker `compile: true` with a stale digest),
+  the renderer pool kept the pre-rebuild artifact IDs. Every later render then failed with "Renderer artifacts
+  changed after this render request was prepared". Test processes now revalidate artifact IDs like development
+  does. Production-like processes still keep their first IDs, and the guard still refuses bytes that change while
+  one request is in flight.
+  Fixes [Issue 5290](https://github.com/shakacode/react_on_rails/issues/5290).
+  [PR 5407](https://github.com/shakacode/react_on_rails/pull/5407) by [justin808](https://github.com/justin808).
+
+- **React components survive Turbo 8 morph refreshes**: With `turbo: true`, the `react-on-rails` and
+  `react-on-rails-pro` packages now handle page refreshes with `turbo-refresh-method` set to morph and reloads of
+  `<turbo-frame refresh="morph">`. A component the morph keeps with the same props stays mounted and keeps its
+  state. One whose props change is mounted again with the new props, removed components are unmounted, and new
+  ones are mounted. Previously a page morph unmounted and remounted every component, and a frame morph could
+  overwrite a mounted component's DOM or leave it showing stale props. Components need a fixed `id:` to survive
+  a morph, because random DOM ids change on every response. Redux stores also keep their state through a page
+  morph and no longer take new props from the refreshed page. **[Pro]** A React Server Component is
+  mounted again on every morph, so it shows the server's current data. One whose content came with the initial
+  page inside a Turbo Frame no longer shows that old output again after the frame navigates or reloads.
+  Fixes [Issue 5232](https://github.com/shakacode/react_on_rails/issues/5232).
+  [PR 5404](https://github.com/shakacode/react_on_rails/pull/5404) by [justin808](https://github.com/justin808).
 
 - **`react_component` prerenders no longer replay console output logged after an earlier render returned**: With
   an ExecJS runtime that keeps its JavaScript context between calls and runs promise callbacks after a call (such as

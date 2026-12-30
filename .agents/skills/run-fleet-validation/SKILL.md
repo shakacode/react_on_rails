@@ -41,6 +41,28 @@ prove that the dynamic selector still resolves to the same candidate. A changed 
 policy/inventory manifest fails closed. Generate a fresh pack in a fresh output directory; one pack
 must never replace another pack's durable result ledger.
 
+## Open the first upgrade PRs with the script
+
+Once `APP_WORK_ALLOWED` is recorded and per-repository ownership is confirmed, let
+`script/demo-fleet-upgrade` do the mechanical bump in `tier: hard_gate` apps instead of a lane per
+repo (`tier: soft_track` repositories stay report-only and are not mutated by `--execute`). It pins
+the coordinated gems and npm packages declared in each repo's `packages` manifest entry (pass
+`--bump npm:react-on-rails-rsc=VERSION` when the RSC candidate also changes), regenerates lockfiles
+with each repo's own tools, runs a local install smoke (skipping provisional `verify: true`
+commands), and opens one draft PR per repo:
+
+```bash
+script/demo-fleet-upgrade <VERSION>                  # dry run: hard_gate plan table only
+script/demo-fleet-upgrade <VERSION> --execute --json tmp/fleet-upgrade.json
+```
+
+It never merges, deploys, or force-pushes; it stops with `needs agent` when another open React on
+Rails upgrade PR already exists on a different branch (or when the open-PR check fails), and reruns
+reuse the branch and PR. It still opens a draft PR when local install smoke fails so a lane can
+pick up the branch. Hand failed, `needs agent`, `pr closed`, and `skipped` rows to lanes for
+remediation; passing rows still need their lane for the build/test ladder, review-app deploy,
+smoke, and teardown.
+
 ## Generate public standing-health evidence
 
 Standing health is a sibling contract, not a shortened candidate closeout. It reads only manifest

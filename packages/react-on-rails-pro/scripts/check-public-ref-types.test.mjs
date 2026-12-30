@@ -82,7 +82,7 @@ test('a ref for the wrong instance type is rejected by the shipped types', () =>
   );
 });
 
-test('client imports expose only supported methods and server imports retain rendering', () => {
+test('client, server and global declarations retain the v17 API', () => {
   const result = compile('client-entries.ts');
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });

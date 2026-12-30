@@ -26,19 +26,12 @@ proClient.getOrWaitForStore('Store');
 full.getConsoleReplayScript();
 node.isServerStreamingSupported();
 
-// @ts-expect-error The OSS client cannot wait for Pro stores.
+// Keep the v17 client and global signatures, including methods that throw
+// when the active bundle lacks the corresponding capability.
 client.getOrWaitForStore('Store');
-// @ts-expect-error Only the server entry can prerender.
 void client.serverRenderReactComponent;
-// @ts-expect-error Pro client bundles cannot stream server renders.
 void proClient.streamServerRenderedReactComponent;
-// @ts-expect-error React Server Components render on the server.
 void proClient.serverRenderRSCReactComponent;
-
-// A global may be initialized by either client or a server entry.
 globalThis.ReactOnRails?.getStore('Store');
-globalThis.ReactOnRails?.getOrWaitForStore?.('Store');
-// @ts-expect-error Only the Pro entry guarantees async store access.
 globalThis.ReactOnRails?.getOrWaitForStore('Store');
-// @ts-expect-error A production client may have initialized the global.
 globalThis.ReactOnRails?.isServerStreamingSupported();

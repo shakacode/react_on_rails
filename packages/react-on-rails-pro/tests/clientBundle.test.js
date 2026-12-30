@@ -32,7 +32,7 @@ describe.each(['react-on-rails', 'react-on-rails-pro'])('%s/client', (pkg) => {
       minify: true,
       write: false,
       external: ['react', 'react-dom'],
-      define: { 'process.env.NODE_ENV': JSON.stringify(mode) },
+      define: { 'process.env.NODE_ENV': mode ? JSON.stringify(mode) : 'process.env.NODE_ENV' },
     });
     return outputFiles[0].text;
   };
@@ -41,23 +41,25 @@ describe.each(['react-on-rails', 'react-on-rails-pro'])('%s/client', (pkg) => {
     expect(browserBundle('production')).not.toMatch(/console\.history|consoleReplayLog/);
   });
 
-  it('exposes only supported methods in production and explains unsupported calls in development', async () => {
-    const load = (mode) => runInNewContext(`${browserBundle(mode)};globalThis.ReactOnRails`, { require });
-    const client = load('production');
+  const load = (mode) => runInNewContext(`${browserBundle(mode)};globalThis.ReactOnRails`, { require });
+
+  it('registers components without a process global or NODE_ENV substitution', () => {
+    expect(load().getComponent('App')).toBeDefined();
+  });
+
+  it.each(['development', 'production'])('keeps v17 behavior in %s', async (mode) => {
+    const client = load(mode);
     expect(client.buildConsoleReplay()).toBe('');
     expect(client.getConsoleReplayScript()).toBe('');
     expect(client.getComponent('App')).toBeDefined();
-    expect(client).not.toHaveProperty('serverRenderReactComponent');
-    expect(client).not.toHaveProperty('streamServerRenderedReactComponent');
-    expect(client).not.toHaveProperty('serverRenderRSCReactComponent');
+    expect(() => client.serverRenderReactComponent()).toThrow(/client bundle/);
+    expect(() => client.streamServerRenderedReactComponent()).toThrow(/react-on-rails-pro/);
+    expect(() => client.serverRenderRSCReactComponent()).toThrow(/react-on-rails-pro/);
     if (pkg === 'react-on-rails-pro') {
       await expect(client.getOrWaitForComponent('App')).resolves.toBeDefined();
     } else {
-      expect(client).not.toHaveProperty('getOrWaitForComponent');
-      expect(browserBundle('production').match(/getOrWaitFor(Component|Store)/g)).toBeNull();
-      expect(() => load('development').getOrWaitForStore('store')).toThrow(/react-on-rails-pro/);
+      expect(() => client.getOrWaitForStore('store')).toThrow(/react-on-rails-pro/);
     }
-    expect(() => load('development').serverRenderReactComponent()).toThrow(/client bundle/);
   });
 });
 

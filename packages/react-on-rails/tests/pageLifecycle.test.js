@@ -9,6 +9,7 @@ jest.mock('../src/turbolinksUtils.ts', () => ({
   turbolinksSupported: jest.fn(() => false),
   turboInstalled: jest.fn(() => false),
   turbolinksVersion5: jest.fn(() => false),
+  isTurboMorphRender: jest.requireActual('../src/turbolinksUtils.ts').isTurboMorphRender,
 }));
 
 // Import will be done dynamically in tests to allow module reset
@@ -41,6 +42,7 @@ describe('pageLifecycle', () => {
     turbolinksSupported: jest.fn(() => false),
     turboInstalled: jest.fn(() => false),
     turbolinksVersion5: jest.fn(() => false),
+    isTurboMorphRender: jest.requireActual('../src/turbolinksUtils.ts').isTurboMorphRender,
     ...overrides,
   });
 
@@ -136,6 +138,29 @@ describe('pageLifecycle', () => {
       expect(addEventListenerSpy).toHaveBeenCalledWith('turbo:render', expect.any(Function));
       // Callback should be called immediately
       expect(callback).toHaveBeenCalledTimes(1);
+    });
+
+    // Issue #5232: a Turbo 8 morph refresh updates the page in place, so it must not unload the page.
+    it('keeps the page loaded through a morph refresh but unloads it for a replace render', () => {
+      setReadyState('complete');
+      const { onPageLoaded, onPageUnloaded } = importPageLifecycle();
+      const loaded = jest.fn();
+      const unloaded = jest.fn();
+      onPageLoaded(loaded);
+      onPageUnloaded(unloaded);
+      const beforeRender = getEventHandler('turbo:before-render');
+      const render = getEventHandler('turbo:render');
+
+      beforeRender(new CustomEvent('turbo:before-render', { detail: { renderMethod: 'morph' } }));
+      render(new CustomEvent('turbo:render', { detail: { renderMethod: 'morph' } }));
+      expect(unloaded).not.toHaveBeenCalled();
+      // The page-loaded callbacks run again to mount the components the morph inserted.
+      expect(loaded).toHaveBeenCalledTimes(2);
+
+      beforeRender(new CustomEvent('turbo:before-render', { detail: { renderMethod: 'replace' } }));
+      render(new CustomEvent('turbo:render', { detail: { renderMethod: 'replace' } }));
+      expect(unloaded).toHaveBeenCalledTimes(1);
+      expect(loaded).toHaveBeenCalledTimes(3);
     });
   });
 

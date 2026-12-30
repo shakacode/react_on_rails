@@ -13,6 +13,7 @@
  * https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE.md
  */
 
+import { AsyncLocalStorage } from 'async_hooks';
 import * as React from 'react';
 import { Suspense } from 'react';
 import { render, screen, act, waitFor } from '@testing-library/react';
@@ -381,9 +382,66 @@ describe('RSCRoute successful-version error reset', () => {
     return { callsByKey };
   };
 
+  // Jest does not stop a timed-out case's async body, and that body keeps
+  // calling act() while the next case renders (#5264). Each case runs with its
+  // own state in AsyncLocalStorage, which follows the body's continuations, so
+  // caseAct refuses calls from a case that has ended. afterEach also waits for
+  // the act() that case left running before the next case starts.
+  type CaseState = { ended: boolean; runningAct: Promise<void> };
+  const caseStorage = new AsyncLocalStorage<CaseState>();
+  let currentCase: CaseState | null = null;
+
+  // Shadows Jest's global `it` for this describe so every case below runs
+  // with its own case state; `test` is Jest's alias for the global `it`.
+  const it = (name: string, body: () => Promise<void>, timeout?: number) => {
+    test(
+      name,
+      () => {
+        if (!currentCase) {
+          throw new Error('beforeEach did not create the case state');
+        }
+        return caseStorage.run(currentCase, body);
+      },
+      timeout,
+    );
+  };
+
+  const caseAct = async (callback: () => unknown) => {
+    const state = caseStorage.getStore();
+    if (!state || state.ended) {
+      throw new Error('act() called after its test case ended');
+    }
+    // act() returns a thenable, not a Promise; wrap it so .catch exists.
+    const running = Promise.resolve(
+      act(async () => {
+        await callback();
+      }),
+    );
+    state.runningAct = running.catch(() => undefined);
+    await running;
+  };
+
+  // The provider releases a settled load's pin in a setTimeout(0). Cases i-p
+  // settle up to 254 loads in sequence, so waiting on a real timer for each
+  // one made their runtime scale with the runner's timer latency (#5264).
+  // They run under fake timers and release each pin directly instead.
+  const useFakePinReleaseTimers = () => {
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick'] });
+  };
+
+  // getComponent() returns its .finally() chain, so awaiting a load's promise
+  // guarantees the release timer is already scheduled. Advancing by 0 ms runs
+  // only timers that are already due, like the real setTimeout(0) did, and
+  // stays synchronous: the async timer APIs yield to a real timer between
+  // fake ones.
+  const runPinRelease = () => {
+    jest.advanceTimersByTime(0);
+    expect(jest.getTimerCount()).toBe(0);
+  };
+
   const renderInAct = async (ui: React.ReactElement) => {
     let result!: ReturnType<typeof render>;
-    await act(async () => {
+    await caseAct(async () => {
       result = render(ui);
       await Promise.resolve();
     });
@@ -391,7 +449,7 @@ describe('RSCRoute successful-version error reset', () => {
   };
 
   const rerenderInAct = async (result: ReturnType<typeof render>, ui: React.ReactElement) => {
-    await act(async () => {
+    await caseAct(async () => {
       result.rerender(ui);
       await Promise.resolve();
     });
@@ -425,12 +483,28 @@ describe('RSCRoute successful-version error reset', () => {
   const originalNodeEnv = process.env.NODE_ENV;
 
   beforeEach(() => {
+    currentCase = { ended: false, runningAct: Promise.resolve() };
+    // afterEach skips cleanup when its own timeout let this case start, so
+    // reset the globals it would have restored here as well.
+    jest.useRealTimers();
+    delete window.REACT_ON_RAILS_RSC_PAYLOADS;
     process.env.NODE_ENV = originalNodeEnv;
     resetRSCPrefetchStoreForTesting();
     setupCountingFetcher();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    const ending = currentCase;
+    if (ending) {
+      ending.ended = true;
+      await ending.runningAct;
+    }
+    // If this hook itself timed out, the next case's beforeEach has already
+    // replaced currentCase; leave that case's timers and globals alone.
+    if (currentCase !== ending) {
+      return;
+    }
+    currentCase = null;
     jest.useRealTimers();
     process.env.NODE_ENV = originalNodeEnv;
     delete window.REACT_ON_RAILS_RSC_PAYLOADS;
@@ -551,7 +625,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     for (const d of pending) {
       // eslint-disable-next-line no-await-in-loop
-      await act(async () => {
+      await caseAct(async () => {
         const { id } = d.args.componentProps as { id: number };
         d.resolve(<span data-testid={`payload-${id}`}>{`payload ${id}`}</span>);
         await d.promise;
@@ -580,7 +654,7 @@ describe('RSCRoute successful-version error reset', () => {
     await waitFor(() => expect(screen.getByTestId('payload')).toHaveTextContent('id":7}#1'));
     expect(getServerComponent).toHaveBeenCalledTimes(1);
 
-    await act(async () => {
+    await caseAct(async () => {
       await getRouteHandle(ref).refetch();
     });
 
@@ -624,7 +698,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     // recoverOnError refetch fails; the route must keep showing the prior
     // successful payload (restoreLastSuccessfulPromise) rather than blanking.
-    await act(async () => {
+    await caseAct(async () => {
       await expect(getRouteHandle(ref).refetch()).rejects.toThrow('refetch boom');
     });
 
@@ -657,26 +731,26 @@ describe('RSCRoute successful-version error reset', () => {
     );
     expect(screen.getByTestId('version')).toHaveTextContent('0');
 
-    await act(async () => {
+    await caseAct(async () => {
       await rscApi.getComponent('Card', { id: 0 });
     });
-    await act(async () => {
+    await caseAct(async () => {
       await flushMacrotasks();
     });
     for (let id = 1; id <= CACHE_CAP; id += 1) {
       // eslint-disable-next-line no-await-in-loop
-      await act(async () => {
+      await caseAct(async () => {
         await rscApi.getComponent('Card', { id });
       });
     }
-    await act(async () => {
+    await caseAct(async () => {
       await flushMacrotasks();
     });
     expect(fetchCount(CACHE_CAP)).toBe(1);
 
     let refetchPromise!: Promise<React.ReactNode>;
     jest.useFakeTimers();
-    await act(async () => {
+    await caseAct(async () => {
       refetchPromise = rscApi.refetchComponent('Card', { id: 0 }, true);
       void refetchPromise.catch(() => undefined);
       await expect(refetchPromise).rejects.toThrow('refetch boom');
@@ -684,7 +758,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     expect(screen.getByTestId('version')).toHaveTextContent('1');
 
-    await act(async () => {
+    await caseAct(async () => {
       await Promise.resolve();
       await jest.runOnlyPendingTimersAsync();
     });
@@ -739,7 +813,7 @@ describe('RSCRoute successful-version error reset', () => {
     // Mount the pinned route and resolve its initial payload so id 0 has a
     // last-successful companion entry to restore to.
     const result = await renderInAct(<Root fillerId={null} />);
-    await act(async () => {
+    await caseAct(async () => {
       pending[0].resolve(<span data-testid="payload">id 0 v1</span>);
       await pending[0].promise;
     });
@@ -751,7 +825,7 @@ describe('RSCRoute successful-version error reset', () => {
     // pin ref-count is 2. pending[1] = refetch A, pending[2] = refetch B.
     let refetchA!: Promise<React.ReactNode>;
     let refetchB!: Promise<React.ReactNode>;
-    await act(async () => {
+    await caseAct(async () => {
       const routeHandle = getRouteHandle(ref);
       refetchA = routeHandle.refetch();
       refetchB = routeHandle.refetch();
@@ -778,7 +852,7 @@ describe('RSCRoute successful-version error reset', () => {
       );
       if (fillerDeferred) {
         // eslint-disable-next-line no-await-in-loop
-        await act(async () => {
+        await caseAct(async () => {
           fillerDeferred.resolve(<span>{`filler ${id}`}</span>);
           await fillerDeferred.promise;
         });
@@ -793,7 +867,7 @@ describe('RSCRoute successful-version error reset', () => {
     // promise, so A's failure is stale and its restore is a no-op — but its
     // `.finally` runs ONE unpin, dropping id 0's pin ref-count 2 → 1. id 0 stays
     // pinned because refetch B is still in flight.
-    await act(async () => {
+    await caseAct(async () => {
       deferredA.reject(new Error('refetch A failed'));
       await expect(refetchA).rejects.toThrow('refetch A failed');
     });
@@ -806,7 +880,7 @@ describe('RSCRoute successful-version error reset', () => {
       (d) => !d.args.enforceRefetch && (d.args.componentProps as { id: number }).id === extraColdId,
     );
     if (extraColdDeferred) {
-      await act(async () => {
+      await caseAct(async () => {
         extraColdDeferred.resolve(<span>{`filler ${extraColdId}`}</span>);
         await extraColdDeferred.promise;
       });
@@ -814,7 +888,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     // Fail refetch B — the live cache entry. recoverOnError restores id 0 to its
     // last-successful v1, which requires id 0's companion entry to still exist.
-    await act(async () => {
+    await caseAct(async () => {
       deferredB.reject(new Error('refetch B failed'));
       await expect(refetchB).rejects.toThrow('refetch B failed');
     });
@@ -867,7 +941,7 @@ describe('RSCRoute successful-version error reset', () => {
       );
       if (fillerDeferred) {
         // eslint-disable-next-line no-await-in-loop
-        await act(async () => {
+        await caseAct(async () => {
           fillerDeferred.resolve(<span>{`filler ${id}`}</span>);
           await fillerDeferred.promise;
         });
@@ -876,7 +950,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     // Now resolve id 0's initial payload. Because it was pinned, the LRU
     // entry is still live and markSuccessfulPromise records it.
-    await act(async () => {
+    await caseAct(async () => {
       initialDeferred.resolve(<span data-testid="payload">id 0 v1</span>);
       await initialDeferred.promise;
     });
@@ -885,7 +959,7 @@ describe('RSCRoute successful-version error reset', () => {
     // A recoverOnError refetch that fails must restore id 0 from its
     // last-successful companion — which was recorded only because of the pin.
     let refetchPromise!: Promise<React.ReactNode>;
-    await act(async () => {
+    await caseAct(async () => {
       refetchPromise = getRouteHandle(ref).refetch();
       void refetchPromise.catch(() => undefined);
       await Promise.resolve();
@@ -895,7 +969,7 @@ describe('RSCRoute successful-version error reset', () => {
     if (!refetchDeferred) {
       throw new Error('Expected recoverOnError refetch request to be pending');
     }
-    await act(async () => {
+    await caseAct(async () => {
       refetchDeferred.reject(new Error('refetch boom'));
       await expect(refetchPromise).rejects.toThrow('refetch boom');
     });
@@ -968,7 +1042,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     // Now drain every in-flight load so the cache reconciles back toward cap
     // and no unsettled promises leak into later tests.
-    await act(async () => {
+    await caseAct(async () => {
       const initialLoads = pending.filter((d) => !d.args.enforceRefetch);
       initialLoads.forEach((d, i) => d.resolve(<span>{`payload ${i}`}</span>));
       await Promise.all(initialLoads.map((d) => d.promise));
@@ -1013,7 +1087,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     const startLoad = async (id: number) => {
       let promise!: Promise<React.ReactNode>;
-      await act(async () => {
+      await caseAct(async () => {
         promise = rscApi.getComponent('Card', { id });
         await Promise.resolve();
       });
@@ -1027,7 +1101,7 @@ describe('RSCRoute successful-version error reset', () => {
     }
     expect(getServerComponent).toHaveBeenCalledTimes(CACHE_CAP + 1);
 
-    await act(async () => {
+    await caseAct(async () => {
       started[0].deferred.resolve(<span>healthy payload 0</span>);
       await started[0].promise;
       await flushMacrotasks();
@@ -1035,7 +1109,7 @@ describe('RSCRoute successful-version error reset', () => {
     expect(fetchCount(0)).toBe(1);
 
     void started[1].promise.catch(() => undefined);
-    await act(async () => {
+    await caseAct(async () => {
       started[1].deferred.reject(new Error('boom 1'));
     });
     await waitFor(() =>
@@ -1049,18 +1123,18 @@ describe('RSCRoute successful-version error reset', () => {
       .reverse()
       .find((entry) => entry.args.enforceRefetch && (entry.args.componentProps as { id: number }).id === 1);
     if (!retryForId1) throw new Error('Expected forced retry for id 1');
-    await act(async () => {
+    await caseAct(async () => {
       retryForId1.reject(new Error('retry boom 1'));
       await expect(started[1].promise).rejects.toThrow('retry boom 1');
     });
 
-    await act(async () => {
+    await caseAct(async () => {
       void rscApi.getComponent('Card', { id: 0 });
       await Promise.resolve();
     });
     expect(fetchCount(0)).toBe(1);
 
-    await act(async () => {
+    await caseAct(async () => {
       await flushMacrotasks();
       pending
         .filter((entry) => !entry.settled)
@@ -1073,6 +1147,7 @@ describe('RSCRoute successful-version error reset', () => {
   });
 
   it('i. evicted-success markers survive marker-cache churn while a replacement load is pending', async () => {
+    useFakePinReleaseTimers();
     process.env.NODE_ENV = 'production';
 
     type PendingEntry = Deferred & { args: GetServerComponentArgs };
@@ -1097,7 +1172,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     const startLoad = async (id: number) => {
       let promise!: Promise<React.ReactNode>;
-      await act(async () => {
+      await caseAct(async () => {
         promise = rscApi.getComponent('Card', { id });
         await Promise.resolve();
       });
@@ -1105,12 +1180,10 @@ describe('RSCRoute successful-version error reset', () => {
     };
 
     const resolveLoad = async (started: Awaited<ReturnType<typeof startLoad>>, payload: React.ReactNode) => {
-      await act(async () => {
+      await caseAct(async () => {
         started.deferred.resolve(payload);
         await started.promise;
-        // The provider releases a settled load's pin in a setTimeout(0). Flush
-        // it before the next load so eviction does not depend on runner timing.
-        await flushMacrotasks();
+        runPinRelease();
       });
     };
 
@@ -1147,6 +1220,7 @@ describe('RSCRoute successful-version error reset', () => {
   });
 
   it('j. replacement load degrades gracefully when its marker drops before it starts', async () => {
+    useFakePinReleaseTimers();
     process.env.NODE_ENV = 'production';
 
     type PendingEntry = Deferred & { args: GetServerComponentArgs };
@@ -1171,7 +1245,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     const startLoad = async (id: number) => {
       let promise!: Promise<React.ReactNode>;
-      await act(async () => {
+      await caseAct(async () => {
         promise = rscApi.getComponent('Card', { id });
         await Promise.resolve();
       });
@@ -1179,12 +1253,10 @@ describe('RSCRoute successful-version error reset', () => {
     };
 
     const resolveLoad = async (started: Awaited<ReturnType<typeof startLoad>>, payload: React.ReactNode) => {
-      await act(async () => {
+      await caseAct(async () => {
         started.deferred.resolve(payload);
         await started.promise;
-        // The provider releases a settled load's pin in a setTimeout(0). Flush
-        // it before the next load so eviction does not depend on runner timing.
-        await flushMacrotasks();
+        runPinRelease();
       });
     };
 
@@ -1215,6 +1287,7 @@ describe('RSCRoute successful-version error reset', () => {
   });
 
   it('k. stale replacement loads do not notify after a newer refetch succeeds', async () => {
+    useFakePinReleaseTimers();
     process.env.NODE_ENV = 'production';
 
     type PendingEntry = Deferred & { args: GetServerComponentArgs };
@@ -1239,7 +1312,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     const startLoad = async (id: number) => {
       let promise!: Promise<React.ReactNode>;
-      await act(async () => {
+      await caseAct(async () => {
         promise = rscApi.getComponent('Card', { id });
         await Promise.resolve();
       });
@@ -1247,12 +1320,10 @@ describe('RSCRoute successful-version error reset', () => {
     };
 
     const resolveLoad = async (started: Awaited<ReturnType<typeof startLoad>>, payload: React.ReactNode) => {
-      await act(async () => {
+      await caseAct(async () => {
         started.deferred.resolve(payload);
         await started.promise;
-        // The provider releases a settled load's pin in a setTimeout(0). Flush
-        // it before the next load so eviction does not depend on runner timing.
-        await flushMacrotasks();
+        runPinRelease();
       });
     };
 
@@ -1268,7 +1339,7 @@ describe('RSCRoute successful-version error reset', () => {
     // assertions below vacuous; require a fresh replacement fetch.
     expect(fetchCount(0)).toBe(2);
     let refetchPromise!: Promise<React.ReactNode>;
-    await act(async () => {
+    await caseAct(async () => {
       refetchPromise = rscApi.refetchComponent('Card', { id: 0 });
       await Promise.resolve();
     });
@@ -1280,7 +1351,7 @@ describe('RSCRoute successful-version error reset', () => {
       throw new Error('Expected refetch request for id 0');
     }
 
-    await act(async () => {
+    await caseAct(async () => {
       refetch.resolve(<span>refetch 0</span>);
       await refetchPromise;
     });
@@ -1295,6 +1366,7 @@ describe('RSCRoute successful-version error reset', () => {
   });
 
   it('l. stale replacement successes keep the marker when a recoverable refetch owns the cache', async () => {
+    useFakePinReleaseTimers();
     process.env.NODE_ENV = 'production';
 
     type PendingEntry = Deferred & { args: GetServerComponentArgs };
@@ -1319,7 +1391,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     const startLoad = async (id: number) => {
       let promise!: Promise<React.ReactNode>;
-      await act(async () => {
+      await caseAct(async () => {
         promise = rscApi.getComponent('Card', { id });
         await Promise.resolve();
       });
@@ -1327,12 +1399,10 @@ describe('RSCRoute successful-version error reset', () => {
     };
 
     const resolveLoad = async (started: Awaited<ReturnType<typeof startLoad>>, payload: React.ReactNode) => {
-      await act(async () => {
+      await caseAct(async () => {
         started.deferred.resolve(payload);
         await started.promise;
-        // The provider releases a settled load's pin in a setTimeout(0). Flush
-        // it before the next load so eviction does not depend on runner timing.
-        await flushMacrotasks();
+        runPinRelease();
       });
     };
 
@@ -1348,7 +1418,7 @@ describe('RSCRoute successful-version error reset', () => {
     // assertions below vacuous; require a fresh replacement fetch.
     expect(fetchCount(0)).toBe(2);
     let refetchPromise!: Promise<React.ReactNode>;
-    await act(async () => {
+    await caseAct(async () => {
       refetchPromise = rscApi.refetchComponent('Card', { id: 0 }, true);
       void refetchPromise.catch(() => undefined);
       await Promise.resolve();
@@ -1363,7 +1433,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     await resolveLoad(staleReplacement, <span>stale replacement 0</span>);
 
-    await act(async () => {
+    await caseAct(async () => {
       refetch.reject(new Error('refetch boom'));
       await expect(refetchPromise).rejects.toThrow('refetch boom');
     });
@@ -1376,6 +1446,7 @@ describe('RSCRoute successful-version error reset', () => {
   });
 
   it('m. stale replacement settlement does not clear a newer replacement success latch', async () => {
+    useFakePinReleaseTimers();
     process.env.NODE_ENV = 'production';
 
     type PendingEntry = Deferred & { args: GetServerComponentArgs };
@@ -1400,7 +1471,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     const startLoad = async (id: number) => {
       let promise!: Promise<React.ReactNode>;
-      await act(async () => {
+      await caseAct(async () => {
         promise = rscApi.getComponent('Card', { id });
         await Promise.resolve();
       });
@@ -1408,12 +1479,10 @@ describe('RSCRoute successful-version error reset', () => {
     };
 
     const resolveLoad = async (started: Awaited<ReturnType<typeof startLoad>>, payload: React.ReactNode) => {
-      await act(async () => {
+      await caseAct(async () => {
         started.deferred.resolve(payload);
         await started.promise;
-        // The provider releases a settled load's pin in a setTimeout(0). Flush
-        // it before the next load so eviction does not depend on runner timing.
-        await flushMacrotasks();
+        runPinRelease();
       });
     };
 
@@ -1429,7 +1498,7 @@ describe('RSCRoute successful-version error reset', () => {
     // assertions below vacuous; require a fresh replacement fetch.
     expect(fetchCount(0)).toBe(2);
     let refetchPromise!: Promise<React.ReactNode>;
-    await act(async () => {
+    await caseAct(async () => {
       refetchPromise = rscApi.refetchComponent('Card', { id: 0 }, true);
       void refetchPromise.catch(() => undefined);
       await Promise.resolve();
@@ -1442,7 +1511,7 @@ describe('RSCRoute successful-version error reset', () => {
       throw new Error('Expected recoverable refetch request for id 0');
     }
 
-    await act(async () => {
+    await caseAct(async () => {
       refetch.reject(new Error('refetch boom'));
       await expect(refetchPromise).rejects.toThrow('refetch boom');
     });
@@ -1456,6 +1525,7 @@ describe('RSCRoute successful-version error reset', () => {
   });
 
   it('n. stale replacement successes do not keep an unbounded in-flight marker latch', async () => {
+    useFakePinReleaseTimers();
     process.env.NODE_ENV = 'production';
 
     type PendingEntry = Deferred & { args: GetServerComponentArgs };
@@ -1480,7 +1550,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     const startLoad = async (id: number) => {
       let promise!: Promise<React.ReactNode>;
-      await act(async () => {
+      await caseAct(async () => {
         promise = rscApi.getComponent('Card', { id });
         await Promise.resolve();
       });
@@ -1488,13 +1558,13 @@ describe('RSCRoute successful-version error reset', () => {
     };
 
     const resolveLoad = async (started: Awaited<ReturnType<typeof startLoad>>, payload: React.ReactNode) => {
-      await act(async () => {
+      await caseAct(async () => {
         started.deferred.resolve(payload);
         await started.promise;
         // Make each settled entry evictable before starting the next load;
         // otherwise timer scheduling can change whether marker churn reaches
         // the intended bounded-cache state.
-        await flushMacrotasks();
+        runPinRelease();
       });
     };
 
@@ -1510,7 +1580,7 @@ describe('RSCRoute successful-version error reset', () => {
     // assertions below vacuous; require a fresh replacement fetch.
     expect(fetchCount(0)).toBe(2);
     let refetchPromise!: Promise<React.ReactNode>;
-    await act(async () => {
+    await caseAct(async () => {
       refetchPromise = rscApi.refetchComponent('Card', { id: 0 }, true);
       void refetchPromise.catch(() => undefined);
       await Promise.resolve();
@@ -1525,7 +1595,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     await resolveLoad(staleReplacement, <span>stale replacement 0</span>);
 
-    await act(async () => {
+    await caseAct(async () => {
       refetch.reject(new Error('refetch boom'));
       await expect(refetchPromise).rejects.toThrow('refetch boom');
     });
@@ -1548,6 +1618,7 @@ describe('RSCRoute successful-version error reset', () => {
   });
 
   it('o. synchronous replacement throws recover inside the same logical load', async () => {
+    useFakePinReleaseTimers();
     process.env.NODE_ENV = 'production';
 
     type PendingEntry = Deferred & { args: GetServerComponentArgs };
@@ -1579,7 +1650,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     const startLoad = async (id: number) => {
       let promise!: Promise<React.ReactNode>;
-      await act(async () => {
+      await caseAct(async () => {
         promise = rscApi.getComponent('Card', { id });
         await Promise.resolve();
       });
@@ -1587,12 +1658,10 @@ describe('RSCRoute successful-version error reset', () => {
     };
 
     const resolveLoad = async (started: Awaited<ReturnType<typeof startLoad>>, payload: React.ReactNode) => {
-      await act(async () => {
+      await caseAct(async () => {
         started.deferred.resolve(payload);
         await started.promise;
-        // The provider releases a settled load's pin in a setTimeout(0). Flush
-        // it before the next load so eviction does not depend on runner timing.
-        await flushMacrotasks();
+        runPinRelease();
       });
     };
 
@@ -1607,7 +1676,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     syncThrowIds.add(0);
     let replacementPromise!: Promise<React.ReactNode>;
-    await act(async () => {
+    await caseAct(async () => {
       replacementPromise = rscApi.getComponent('Card', { id: 0 });
     });
     await waitFor(() =>
@@ -1621,7 +1690,7 @@ describe('RSCRoute successful-version error reset', () => {
       .reverse()
       .find((entry) => entry.args.enforceRefetch && (entry.args.componentProps as { id: number }).id === 0);
     if (!retry) throw new Error('Expected forced retry for synchronous replacement failure');
-    await act(async () => {
+    await caseAct(async () => {
       retry.resolve(<span>replacement 0</span>);
       await replacementPromise;
     });
@@ -1632,6 +1701,7 @@ describe('RSCRoute successful-version error reset', () => {
   });
 
   it('p. terminal replacement failures preserve the marker for explicit recovery', async () => {
+    useFakePinReleaseTimers();
     type PendingEntry = Deferred & { args: GetServerComponentArgs };
     const pending: PendingEntry[] = [];
     getServerComponent = jest.fn((..._args: [GetServerComponentArgs]) => {
@@ -1654,7 +1724,7 @@ describe('RSCRoute successful-version error reset', () => {
 
     const startLoad = async (id: number) => {
       let promise!: Promise<React.ReactNode>;
-      await act(async () => {
+      await caseAct(async () => {
         promise = rscApi.getComponent('Card', { id });
         await Promise.resolve();
       });
@@ -1662,19 +1732,19 @@ describe('RSCRoute successful-version error reset', () => {
     };
 
     const resolveLoad = async (started: Awaited<ReturnType<typeof startLoad>>, payload: React.ReactNode) => {
-      await act(async () => {
+      await caseAct(async () => {
         started.deferred.resolve(payload);
         await started.promise;
-        // Flush the timer-scheduled unpin after each resolve; otherwise the
-        // fill loop keeps every entry pinned and never records the
-        // evicted-success marker that the retry assertions depend on.
-        await flushMacrotasks();
+        // Release the settled load's pin; otherwise the fill loop keeps every
+        // entry pinned and never records the evicted-success marker that the
+        // retry assertions depend on.
+        runPinRelease();
       });
     };
 
     const rejectLoad = async (started: Awaited<ReturnType<typeof startLoad>>, message: string) => {
       void started.promise.catch(() => undefined);
-      await act(async () => {
+      await caseAct(async () => {
         started.deferred.reject(new Error(message));
       });
       const id = (started.deferred.args.componentProps as { id: number }).id;
@@ -1691,7 +1761,7 @@ describe('RSCRoute successful-version error reset', () => {
           (entry) => entry.args.enforceRefetch && (entry.args.componentProps as { id: number }).id === id,
         );
       if (!retry) throw new Error(`Expected forced retry for id ${id}`);
-      await act(async () => {
+      await caseAct(async () => {
         retry.reject(new Error(`${message} retry`));
         await expect(started.promise).rejects.toThrow(`${message} retry`);
       });
@@ -1728,7 +1798,7 @@ describe('RSCRoute successful-version error reset', () => {
     expect(rscApi.successfulVersions[key] ?? 0).toBe(0);
 
     let explicitRefetch!: Promise<React.ReactNode>;
-    await act(async () => {
+    await caseAct(async () => {
       explicitRefetch = rscApi.refetchComponent('Card', { id: 0 });
     });
     const recovery = [...pending]
@@ -1736,7 +1806,7 @@ describe('RSCRoute successful-version error reset', () => {
       .find((entry) => entry.args.enforceRefetch && (entry.args.componentProps as { id: number }).id === 0);
     if (!recovery) throw new Error('Expected explicit recovery request for id 0');
     expect(fetchCount(0)).toBe(4);
-    await act(async () => {
+    await caseAct(async () => {
       recovery.resolve(<span>replacement after rejection</span>);
       await explicitRefetch;
     });
