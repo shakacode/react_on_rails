@@ -1306,11 +1306,8 @@ describe('injectRSCPayload', () => {
 
   it('keeps opt-in observability scripts out of split raw-text closing tags', async () => {
     const flightData = '{"test": "data"}';
-    const mockRSC = createMockRSCStream({ 0: flightData });
-    const mockHTML = createMockHTMLStream({
-      5: 'before<script>window.x = 1;</scr',
-      25: 'ipt>after',
-    });
+    const mockRSC = new PassThrough();
+    const mockHTML = new PassThrough();
     const { rscRequestTracker, domNodeId } = setupTest(mockRSC);
 
     const result = injectWithOptions(mockHTML, rscRequestTracker, domNodeId, {
@@ -1319,11 +1316,16 @@ describe('injectRSCPayload', () => {
     });
     const { allData, firstChunk } = collectStreamDataByChunk(result);
 
+    mockRSC.end(toLengthPrefixed(flightData));
+    mockHTML.write('before<script>window.x = 1;</scr');
+
+    // Keep the closing tag split until its first flush is observed.
     await expect(firstChunk).resolves.toContain(expectedInitializationScript);
     await expect(firstChunk).resolves.toContain('before');
     await expect(firstChunk).resolves.toContain(expectedPayloadPushScript(flightData));
     await expect(firstChunk).resolves.not.toContain('window.x = 1');
 
+    mockHTML.end('ipt>after');
     const resultStr = await allData;
     const appScriptIndex = resultStr.indexOf('<script>window.x = 1;</script>after');
     const payloadScriptIndex = resultStr.indexOf(expectedPayloadPushScript(flightData));

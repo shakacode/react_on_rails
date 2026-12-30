@@ -97,7 +97,7 @@ Use `oss-vs-pro` for comparison. Use the Pro hub when the user has already decid
 - Add RSC to an existing Pro app: https://reactonrails.com/docs/pro/react-server-components/upgrading-existing-pro-app
 - RSC migration guide: https://reactonrails.com/docs/migrating/migrating-to-rsc
 
-Treat RSC as a Pro-only path. Start with the RSC hub for orientation, then move into the tutorial or migration docs depending on whether the app is new to RSC or adopting it incrementally.
+Treat RSC as a Pro-only path. RSC is a stable GA feature of React on Rails Pro since 17.0.0 (released 2026-07-16). Start with the RSC hub for orientation, then move into the tutorial or migration docs depending on whether the app is new to RSC or adopting it incrementally.
 
 ### Node renderer
 

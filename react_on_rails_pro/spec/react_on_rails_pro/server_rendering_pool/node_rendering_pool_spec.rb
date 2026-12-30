@@ -39,8 +39,20 @@ module ReactOnRailsPro
           expect([described_class.rsc_bundle_hash, described_class.rsc_bundle_hash]).to eq(%w[rsc-one rsc-two])
         end
 
-        it "memoizes server and RSC IDs when development mode is disabled" do
+        it "refreshes server and RSC IDs in the test environment even when development mode is disabled" do
           allow(ReactOnRails.configuration).to receive(:development_mode).and_return(false)
+          allow(Rails).to receive(:env).and_return(ActiveSupport::EnvironmentInquirer.new("test"))
+          allow(ReactOnRailsPro::Utils).to receive(:bundle_hash).and_return("server-one", "server-two")
+          allow(ReactOnRailsPro::Utils).to receive(:rsc_bundle_hash).and_return("rsc-one", "rsc-two")
+
+          expect([described_class.server_bundle_hash, described_class.server_bundle_hash])
+            .to eq(%w[server-one server-two])
+          expect([described_class.rsc_bundle_hash, described_class.rsc_bundle_hash]).to eq(%w[rsc-one rsc-two])
+        end
+
+        it "memoizes server and RSC IDs in production-like environments" do
+          allow(ReactOnRails.configuration).to receive(:development_mode).and_return(false)
+          allow(Rails).to receive(:env).and_return(ActiveSupport::EnvironmentInquirer.new("production"))
           allow(ReactOnRailsPro::Utils).to receive(:bundle_hash).and_return("server-one", "server-two")
           allow(ReactOnRailsPro::Utils).to receive(:rsc_bundle_hash).and_return("rsc-one", "rsc-two")
 

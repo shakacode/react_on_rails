@@ -41,6 +41,28 @@ prove that the dynamic selector still resolves to the same candidate. A changed 
 policy/inventory manifest fails closed. Generate a fresh pack in a fresh output directory; one pack
 must never replace another pack's durable result ledger.
 
+## Open the first upgrade PRs with the script
+
+Once `APP_WORK_ALLOWED` is recorded and per-repository ownership is confirmed, let
+`script/demo-fleet-upgrade` do the mechanical bump in `tier: hard_gate` apps instead of a lane per
+repo (`tier: soft_track` repositories stay report-only and are not mutated by `--execute`). It pins
+the coordinated gems and npm packages declared in each repo's `packages` manifest entry (pass
+`--bump npm:react-on-rails-rsc=VERSION` when the RSC candidate also changes), regenerates lockfiles
+with each repo's own tools, runs a local install smoke (skipping provisional `verify: true`
+commands), and opens one draft PR per repo:
+
+```bash
+script/demo-fleet-upgrade <VERSION>                  # dry run: hard_gate plan table only
+script/demo-fleet-upgrade <VERSION> --execute --json tmp/fleet-upgrade.json
+```
+
+It never merges, deploys, or force-pushes; it stops with `needs agent` when another open React on
+Rails upgrade PR already exists on a different branch (or when the open-PR check fails), and reruns
+reuse the branch and PR. It still opens a draft PR when local install smoke fails so a lane can
+pick up the branch. Hand failed, `needs agent`, `pr closed`, and `skipped` rows to lanes for
+remediation; passing rows still need their lane for the build/test ladder, review-app deploy,
+smoke, and teardown.
+
 ## Generate public standing-health evidence
 
 Standing health is a sibling contract, not a shortened candidate closeout. It reads only manifest
@@ -76,8 +98,14 @@ root identity fails closed. npm prereleases use the repository's dot-to-hyphen e
 normalization. CI remains exact-default-head. Reusable-smoke evidence requires a successful
 exact-head execution of the workflow that actually calls the shared contract; required commands
 must be nonblank and required stages must all succeed. PR-only review-app capability uses the exact
-`standing_health.review_app_workflow` public path and a recent `pull_request` run whose base branch,
-head branch, and head SHA agree with its public PR metadata. Staging, cleanup, delete, help, and
+`standing_health.review_app_workflow` public path and the newest recent human `pull_request` run
+whose base branch, head branch, and head SHA agree with its public PR metadata. GitHub drops the
+PR link from runs once a PR closes, so a run without one is matched through the public
+commit-to-PR lookup: only an open or merged same-repository PR into the default branch whose head
+branch and SHA equal the run's counts, which makes a merged PR's final-head run valid evidence.
+A failed, capped, truncated, or malformed lookup, a malformed PR entry on the run, or a run whose
+only listed PRs target other branches while its commit matches a default-branch PR leaves the
+status unknown, so an older run never stands in. Staging, cleanup, delete, help, and
 promotion workflows never substitute for that path. GitHub archival of an active target is
 surfaced as blocking manifest drift. Active public targets block on missing, stale, failed, or
 unknown required evidence.

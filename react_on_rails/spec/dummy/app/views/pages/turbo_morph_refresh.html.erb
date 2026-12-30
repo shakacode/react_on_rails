@@ -1,0 +1,47 @@
+<% content_for :head do %>
+  <meta name="turbo-refresh-method" content="morph">
+<% end %>
+
+<h1>Turbo morph refresh</h1>
+
+<%# client-bundle registers HydrationSchedulingProbe, so skip the auto-loaded generated pack.
+    Each probe has a fixed id so the morph matches its container across refreshes. %>
+<% step = params[:step] == "2" ? 2 : 1 %>
+
+<%# Same component and props on both steps: the morph must leave it and its open dialog alone. %>
+<%= react_component("HydrationSchedulingProbe",
+                    props: { label: "Kept island", mode: "immediate", testId: "morph-kept", withDialog: true },
+                    prerender: false,
+                    auto_load_bundle: false,
+                    id: "morph-kept") %>
+
+<%# Same id, new props on step 2: the morph must mount it again with the new props. %>
+<%= react_component("HydrationSchedulingProbe",
+                    props: { label: "Updated island v#{step}", mode: "immediate", testId: "morph-updated" },
+                    prerender: false,
+                    auto_load_bundle: false,
+                    id: "morph-updated") %>
+
+<%# Server rendered, with an element id in both responses. Turbo looks that element up while it morphs. %>
+<%= react_component("HydrationSchedulingProbe",
+                    props: { label: "Field island v#{step}", mode: "immediate", testId: "morph-field",
+                             fieldId: "morph-field-input" },
+                    prerender: true,
+                    auto_load_bundle: false,
+                    id: "morph-field") %>
+
+<% if step == 1 %>
+  <%= react_component("HydrationSchedulingProbe",
+                      props: { label: "Removed island", mode: "immediate", testId: "morph-removed", withDialog: true },
+                      prerender: false,
+                      auto_load_bundle: false,
+                      id: "morph-removed") %>
+  <%# Same path with action replace, so Turbo refreshes the page with a morph. %>
+  <%= link_to "Refresh with morph", turbo_morph_refresh_path(step: 2), data: { turbo_action: "replace" } %>
+<% else %>
+  <%= react_component("HydrationSchedulingProbe",
+                      props: { label: "Added island", mode: "immediate", testId: "morph-added" },
+                      prerender: false,
+                      auto_load_bundle: false,
+                      id: "morph-added") %>
+<% end %>

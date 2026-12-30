@@ -32,13 +32,13 @@ module ReactOnRailsPro
         def reset_pool_if_server_bundle_was_modified
           # Resetting the pool for server bundle modifications is accomplished by changing the mtime
           # of the server bundle in the request to the remote rendering server.
-          # In non-development mode, we don't need to re-read this value.
-          if @server_bundle_hash.blank? || ReactOnRails.configuration.development_mode
+          # Production-like processes keep the first value; development and test re-read it.
+          if @server_bundle_hash.blank? || volatile_artifact_ids?
             @server_bundle_hash = ReactOnRailsPro::Utils.bundle_hash
           end
 
           unless ReactOnRailsPro.configuration.enable_rsc_support &&
-                 (@rsc_bundle_hash.blank? || ReactOnRails.configuration.development_mode)
+                 (@rsc_bundle_hash.blank? || volatile_artifact_ids?)
             return
           end
 
@@ -149,8 +149,10 @@ module ReactOnRailsPro
           @rsc_bundle_hash ||= ReactOnRailsPro::Utils.rsc_bundle_hash
         end
 
+        # Follow the same freshness policy as Utils: a test process that rebuilds bundles in place must not keep
+        # naming the pre-rebuild ID, or every later render asks for bytes that no longer exist (issue #5290).
         def volatile_artifact_ids?
-          ReactOnRails.configuration.development_mode
+          ReactOnRails.configuration.development_mode || !ReactOnRailsPro::Utils.memoize_artifact_ids?
         end
         private :volatile_artifact_ids?
 

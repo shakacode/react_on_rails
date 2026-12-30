@@ -248,12 +248,18 @@ describe('tanstack-router server render: httpResponse', () => {
 
       expect(result).not.toHaveProperty('httpResponse');
       expect(html).toContain('ok page');
+      // The loader ran once: a router that normalizes the URL stops before route code.
+      expect(okLoaderCalls).toBe(1);
+      if (requestedUrl === undefined) {
+        // TanStack Router 1.139.0 keeps the trailing slash and renders the URL as requested.
+        expect(renderedUrl).toBe('/ok/');
+        expect(routersCreated).toBe(1);
+        return;
+      }
       expect(renderedUrl).toBe('/ok');
       expect(requestedUrl).toBe('/ok/');
       // One router for the requested URL, one for the normalized URL.
       expect(routersCreated).toBe(2);
-      // The first router stopped before route code, so the loader ran only once.
-      expect(okLoaderCalls).toBe(1);
     });
 
     // Which query strings TanStack Router normalizes depends on its version (1.163.3 rewrites
@@ -271,10 +277,11 @@ describe('tanstack-router server render: httpResponse', () => {
     });
 
     it('still reports a route redirect when the requested URL also needed normalization', async () => {
-      const { result, routersCreated } = await serverRender('/old/');
+      const { result, routersCreated, requestedUrl } = await serverRender('/old/');
 
       expect(result.httpResponse).toEqual({ status: 307, location: '/ok' });
-      expect(routersCreated).toBe(2);
+      // Two routers when the router normalized the URL first (not TanStack Router 1.139.0).
+      expect(routersCreated).toBe(requestedUrl === undefined ? 1 : 2);
     });
 
     it('still reports 404 when the requested URL also needed normalization', async () => {
@@ -315,9 +322,9 @@ describe('tanstack-router server render: httpResponse', () => {
     });
   });
 
-  // TanStack Router 1.170.46 no longer puts the result on `router.state`.
-  // It uses the private field `router._serverResult`. The installed test version (1.163.3)
-  // does not have that field, so these tests use a hand-made router.
+  // TanStack Router 1.170.19 and later put the result in the private field `router._serverResult`
+  // instead of `router.state`. The real-router tests above cover whichever router is installed;
+  // these hand-made routers pin each `_serverResult` outcome on its own.
   describe('newer TanStack Router versions (router._serverResult)', () => {
     it('reports a route redirect', async () => {
       const { result, routersCreated } = await serverRenderWithFakeRouter({

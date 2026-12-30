@@ -4,6 +4,7 @@ import {
   turbolinksSupported,
   turboInstalled,
   turbolinksVersion5,
+  isTurboMorphRender,
 } from './turbolinksUtils.ts';
 
 type PageLifecycleCallback = () => void | Promise<void>;
@@ -28,6 +29,17 @@ function runPageUnloadedCallbacks(): void {
   });
 }
 
+// A Turbo 8 morph refresh updates the page in place, so it does not unload the page: components the
+// morph keeps stay mounted. The client startups unmount the components it removes, and the page-loaded
+// callbacks that follow mount the ones it adds.
+function runPageUnloadedCallbacksUnlessMorphing(event: Event): void {
+  if (isTurboMorphRender(event)) {
+    debugTurbolinks('turbo:before-render for a morph refresh: keeping the page loaded');
+    return;
+  }
+  runPageUnloadedCallbacks();
+}
+
 function setupPageNavigationListeners(): void {
   // Install listeners when running on the client (browser).
   // We must check for navigation libraries AFTER the document is loaded because we load the
@@ -41,7 +53,7 @@ function setupPageNavigationListeners(): void {
 
   if (turboInstalled()) {
     debugTurbolinks('TURBO DETECTED: adding event listeners for turbo:before-render and turbo:render.');
-    document.addEventListener('turbo:before-render', runPageUnloadedCallbacks);
+    document.addEventListener('turbo:before-render', runPageUnloadedCallbacksUnlessMorphing);
     document.addEventListener('turbo:render', runPageLoadedCallbacks);
     runPageLoadedCallbacks();
   } else if (turbolinksVersion5()) {
