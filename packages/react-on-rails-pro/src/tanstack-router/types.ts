@@ -61,7 +61,10 @@ export interface TanStackRouter {
   // Optional companion of the stores API: batches multiple store writes into
   // a single subscriber notification, matching __store.setState's atomicity.
   batch?: (callback: () => void) => void;
+  // Route lookup used to preload matched route chunks. `looseRoutesById` was removed in
+  // @tanstack/react-router 1.170.19; `routesById` holds the same routes in every supported version.
   looseRoutesById?: Record<string, unknown>;
+  routesById?: Record<string, unknown>;
   loadRouteChunk?: (route: unknown) => Promise<unknown>;
   state: {
     status: string;
@@ -74,14 +77,14 @@ export interface TanStackRouter {
     };
     resolvedLocation: unknown;
     matches: unknown[];
-    // Older TanStack Router versions (seen in 1.139.0 to 1.170.0) store the result of a
-    // server-side load here: `statusCode` is 200, 404, 500 or the redirect status, and
-    // `redirect` is set when the load ended in a redirect.
+    // TanStack Router before 1.170.19 stores the result of a server-side load here:
+    // `statusCode` is 200, 404, 500 or the redirect status, and `redirect` is set when the
+    // load ended in a redirect. 1.170.19 removed both fields.
     statusCode?: number;
     redirect?: TanStackRouterRedirect;
   };
-  // Newer TanStack Router versions (seen in 1.170.46) store the result of a server-side load
-  // in this private field instead. TanStack Router's own request handler reads it the same way.
+  // TanStack Router 1.170.19 and later store the result of a server-side load in this private
+  // field instead. TanStack Router's own request handler reads it the same way.
   _serverResult?:
     | { type: 'render'; status?: number }
     | { type: 'redirect'; redirect?: TanStackRouterRedirect };
@@ -140,6 +143,12 @@ export interface TanStackSsrMatch {
   /** The error payload holds an Error's name/message and optional development stack. */
   er?: true;
   ssr?: unknown;
+  /**
+   * The match shows a not-found that no route handled itself, such as an unknown URL or a
+   * `notFound()` thrown to the root route. TanStack Router keeps this flag in
+   * `match.globalNotFound` before 1.170.19 and in `match._notFound` from 1.170.19.
+   */
+  g?: true;
 }
 
 export interface TanStackSsrRouterState {

@@ -238,12 +238,17 @@ describe('TanStack SSR serialization', () => {
     await router.load();
     router.load = async () => undefined;
     const legacyStore = router.__store;
-    if (!legacyStore) throw new Error('This legacy-router fixture requires __store');
-    router.stores = {
-      status: { set: jest.fn() },
-      resolvedLocation: { set: jest.fn() },
-      setMatches: (matches) => legacyStore.setState((state) => ({ ...state, matches })),
-    };
+    if (legacyStore) {
+      // Routers with __store (before 1.166) have no stores API: model it on top of __store.
+      router.stores = {
+        status: { set: jest.fn() },
+        resolvedLocation: { set: jest.fn() },
+        setMatches: (matches) => legacyStore.setState((state) => ({ ...state, matches })),
+      };
+    } else if (typeof router.stores?.setMatches !== 'function') {
+      throw new Error('This fixture requires router.__store or router.stores.setMatches()');
+    }
+    // TanStack Router 1.170.19 removed updateMatch; this covers the older routers that still have it.
     delete (router as unknown as { updateMatch?: unknown }).updateMatch;
     const server = await serverRenderTanStackAppAsync(
       { createRouter: () => router },
@@ -265,6 +270,10 @@ describe('TanStack SSR serialization', () => {
     await router.load();
     router.load = async () => undefined;
     delete (router as unknown as { updateMatch?: unknown }).updateMatch;
+    if (router.stores) {
+      // Keep the stores router.state reads from, but take away the only other way to update a match.
+      router.stores = { ...router.stores, setMatches: undefined as unknown as (matches: unknown[]) => void };
+    }
     await expect(
       serverRenderTanStackAppAsync(
         { createRouter: () => router },
