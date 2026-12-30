@@ -71,16 +71,20 @@ Keep the existing size-limit measurements separate. The original job archives
 its base SHA, Node version, config and original results when the PR's config
 matches the base. Once the final v17 commit on main is known, use a trusted,
 maintainer-controlled Bundle Size run for both downloads and log recovery.
-Save and verify the run's merge commit (`MERGE_SHA`) while the source PR is open.
-GitHub can replace the merge ref on the next push or remove it after closure.
+Save the Bundle Size run ID (`RUN_ID`) and its checkout's merge SHA (`MERGE_SHA`)
+while the source PR is open. GitHub can replace the merge ref on the next push.
+Check both parents because several runs can share the same base. The run's
+`head_sha` identifies the PR head, the merge commit's second parent.
 A PR can change the workflow that prints the SHA and produces the artifact.
 CI also selects pnpm from the PR's root `package.json` before checking out
-the base. Verify the first parent, pnpm pin, workflow and runtime setup
-against the trusted revision before relying on either source.
+the base. Verify the pnpm pin, workflow and runtime setup against the
+trusted revision before relying on either source.
 
 ```sh
 sha=$(git rev-parse --verify "$LAST_V17^{commit}") &&
-  test "$(git rev-parse --verify "$MERGE_SHA^1")" = "$sha" &&
+  pr_head=$(gh api "repos/shakacode/react_on_rails/actions/runs/$RUN_ID" |
+    jq -er 'select(.event == "pull_request" and .path == ".github/workflows/bundle-size.yml") | .head_sha') &&
+  test "$(git show -s --format=%P "$MERGE_SHA")" = "$sha $pr_head" &&
   pin=$(git show "$sha:package.json" | jq -er '.packageManager | select(startswith("pnpm@"))') &&
   test "$(git show "$MERGE_SHA:package.json" | jq -r .packageManager)" = "$pin" &&
   git diff --exit-code "$sha" "$MERGE_SHA" -- .github/workflows/bundle-size.yml \
@@ -91,7 +95,7 @@ sha=$(git rev-parse --verify "$LAST_V17^{commit}") &&
 If any check fails, reject that run. Download before the artifact expires.
 
 ```sh
-gh run download "$RUN_ID" --name "size-limit-$sha" --dir "tmp/v17-$sha"
+gh run download "$RUN_ID" --repo shakacode/react_on_rails --name "size-limit-$sha" --dir "tmp/v17-$sha"
 record="tmp/v17-$sha/size-limit.json"
 jq -e --arg sha "$sha" '.sha == $sha and (.sizes | length > 0)' "$record"
 diff -u <(git show "$sha:.size-limit.json" | jq -S .) <(jq -S .config "$record")
