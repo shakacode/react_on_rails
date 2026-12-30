@@ -289,6 +289,36 @@ const execWebpack = (webpack, webpackConfig) =>
     });
   });
 
+const verifyClientBundles = async (webpack, consumerDirectory) => {
+  const outputPath = path.join(consumerDirectory, 'dist');
+  const entry = { core: 'react-on-rails/client', pro: 'react-on-rails-pro/client' };
+  await execWebpack(webpack, {
+    mode: 'production',
+    target: 'web',
+    context: consumerDirectory,
+    entry,
+    output: { path: outputPath, filename: '[name].js' },
+    // Only measure the library's diagnostics, independently of the installed React version.
+    externals: { react: 'React', 'react-dom': 'ReactDOM', 'react-dom/client': 'ReactDOMClient' },
+  });
+
+  for (const [name, client] of Object.entries(entry)) {
+    const bundle = fs.readFileSync(path.join(outputPath, `${name}.js`), 'utf8');
+    assert.ok(bundle.includes('onRecoverableError'), `${client} lost error callback support`);
+    for (const text of [
+      'debugging-hydration-mismatches',
+      'Owner stack (the components',
+      'captureOwnerStack',
+      'Another library is interfering',
+      'the packages use incompatible registries',
+      'multiple webpack runtimes',
+      'already initialized, but',
+    ]) {
+      assert.ok(!bundle.includes(text), `${client} shipped development diagnostics: ${text}`);
+    }
+  }
+};
+
 const verifyConsumer = async (consumerDirectory, { reactVersion, streaming }) => {
   const consumerRequire = createRequire(path.join(consumerDirectory, 'package.json'));
   const coreEntry = fs.realpathSync(consumerRequire.resolve('react-on-rails'));
@@ -327,6 +357,7 @@ const verifyConsumer = async (consumerDirectory, { reactVersion, streaming }) =>
   );
 
   const webpack = consumerRequire('webpack');
+  await verifyClientBundles(webpack, consumerDirectory);
   const webpackConfig = consumerRequire('./webpack.config.cjs');
   const stats = await execWebpack(webpack, webpackConfig);
   const moduleNames = collectModuleNames(
@@ -336,6 +367,44 @@ const verifyConsumer = async (consumerDirectory, { reactVersion, streaming }) =>
   assert.ok(
     !moduleNames.some((moduleName) => moduleName.includes('react-on-rails-rsc')),
     'react-on-rails-rsc unexpectedly appeared in the webpack module graph',
+  );
+
+  // Keep React and the optional RSC runtime external so we can check SSR imports across React versions.
+  const ssrStats = await execWebpack(webpack, {
+    ...webpackConfig,
+    context: consumerDirectory,
+    entry: ['react-on-rails-pro/RSCProvider', 'react-on-rails-pro/wrapServerComponentRenderer/server'],
+    externals: [/^(react|react-dom|react-on-rails-rsc)(?:\/|$)/],
+    output: { ...webpackConfig.output, filename: 'rsc-server.cjs' },
+  });
+  const ssrModules = collectModuleNames(
+    ssrStats.toJson({ all: false, modules: true, nestedModules: true }).modules,
+  );
+  assert.ok(
+    !ssrModules.some((name) => name.includes('react-dom/client')),
+    'RSC server entries pulled react-dom/client into the server bundle',
+  );
+
+  // Exercise the published browser entry on its own, without any RSC imports.
+  fs.writeFileSync(
+    path.join(consumerDirectory, 'client.mjs'),
+    "import ReactOnRails from 'react-on-rails-pro/client'; ReactOnRails.register({ Greeting: () => null });",
+  );
+  await execWebpack(webpack, {
+    mode: 'production',
+    target: 'web',
+    context: consumerDirectory,
+    entry: './client.mjs',
+    output: { path: path.join(consumerDirectory, 'dist'), filename: 'client.js' },
+  });
+  const client = fs.readFileSync(path.join(consumerDirectory, 'dist/client.js'), 'utf8');
+  assert.ok(
+    !client.includes('data-react-on-rails-rsc-payload'),
+    'Plain Pro client includes RSC hydration code',
+  );
+  assert.ok(
+    !client.includes('REACT_ON_RAILS_RSC_ROUTE_SSR_FALSE_BAILOUT'),
+    'Plain Pro client includes RSC error handling',
   );
 
   const runtimeOutput = execFileSync(process.execPath, [path.join(consumerDirectory, 'dist/server.cjs')], {

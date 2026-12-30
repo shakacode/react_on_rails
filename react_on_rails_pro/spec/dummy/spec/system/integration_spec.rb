@@ -586,3 +586,125 @@ describe "Turbo Frame navigation", :js do
     expect(probe_events("outside-frame", "unmounted")).to eq(0)
   end
 end
+
+# Issue #5232: a Turbo 8 morph updates the page or frame in place. The Pro client must unmount the roots
+# whose containers it removes, mount the components it inserts, mount a component again when its props
+# change, and leave every other root mounted. A frame morph runs every inline script in the frame again,
+# so this also checks that the kept components are not mounted twice.
+describe "Turbo morph", :js do
+  def probe_events(test_id, event)
+    events = page.evaluate_script("window.__TURBO_FRAME_PROBE_EVENTS__ || []")
+    events.count { |entry| entry["testId"] == test_id && entry["event"] == event }
+  end
+
+  def expect_mounted(test_id, text = nil)
+    selector = "[data-testid='#{test_id}'][data-mounted='true']"
+    text ? expect(page).to(have_css(selector, text:)) : expect(page).to(have_css(selector))
+  end
+
+  it "keeps, updates, removes, and adds components on a morph page refresh" do
+    visit "/turbo_morph_refresh"
+    %w[morph-kept morph-updated morph-field morph-removed].each { |test_id| expect_mounted(test_id) }
+    %w[morph-kept morph-removed].each { |test_id| expect(page).to have_css("[data-testid='#{test_id}-dialog']") }
+    # Survives only if the refresh morphs the page instead of reloading it.
+    page.execute_script("window.__TURBO_MORPH_MARKER__ = true")
+
+    # Click from script so the link takes no focus, as in a broadcast refresh. Turbo stops looking for elements
+    # to reuse at the focused one, which would keep it from reaching the open dialogs.
+    find_link("Refresh with morph").execute_script("this.click()")
+
+    expect_mounted("morph-added")
+    expect_mounted("morph-updated", "Updated island v2")
+    expect(page).to have_no_css("[data-testid='morph-removed']")
+    # The kept island still shows what React rendered, though its server markup is empty.
+    expect_mounted("morph-kept")
+    expect(page.evaluate_script("window.__TURBO_MORPH_MARKER__")).to be(true)
+    expect(probe_events("morph-kept", "unmounted")).to eq(0)
+    expect(probe_events("morph-kept", "mounted")).to eq(1)
+    expect(probe_events("morph-updated", "unmounted")).to eq(1)
+    expect(probe_events("morph-updated", "mounted")).to eq(2)
+    expect_mounted("morph-field", "Field island v2")
+    expect(page).to have_css("#morph-field-input", count: 1)
+    expect(probe_events("morph-field", "unmounted")).to eq(1)
+    expect(probe_events("morph-field", "mounted")).to eq(2)
+    expect(probe_events("morph-removed", "unmounted")).to eq(1)
+    expect(probe_events("morph-added", "mounted")).to eq(1)
+    # React still owns the dialogs rendered into the body: the kept one closes, the removed one is gone.
+    expect(page).to have_no_css("[data-testid='morph-removed-dialog']")
+    click_on "Close Kept island"
+    expect(page).to have_no_css("[data-testid='morph-kept-dialog']")
+    expect_mounted("morph-added")
+    expect_mounted("morph-kept")
+  end
+
+  it "keeps, updates, removes, and adds components when a frame reloads with a morph" do
+    visit "/turbo_frame_morph"
+    %w[frame-morph-outside frame-morph-kept frame-morph-updated frame-morph-field frame-morph-removed].each do |test_id|
+      expect_mounted(test_id)
+    end
+    page.execute_script("window.__TURBO_MORPH_MARKER__ = true")
+    fill_in "frame-morph-kept-input", with: "typed"
+
+    page.execute_script(<<~JS)
+      document.cookie = "turbo_frame_morph_step=2; path=/";
+      document.getElementById("morph-frame").reload();
+    JS
+
+    expect_mounted("frame-morph-added")
+    expect_mounted("frame-morph-updated", "Updated frame island v2")
+    expect(page).to have_no_css("[data-testid='frame-morph-removed']")
+    expect_mounted("frame-morph-kept")
+    expect(page).to have_field("frame-morph-kept-input", with: "typed", count: 1)
+    expect(page.evaluate_script("window.__TURBO_MORPH_MARKER__")).to be(true)
+    expect(probe_events("frame-morph-outside", "unmounted")).to eq(0)
+    expect(probe_events("frame-morph-kept", "unmounted")).to eq(0)
+    expect(probe_events("frame-morph-kept", "mounted")).to eq(1)
+    expect(probe_events("frame-morph-updated", "unmounted")).to eq(1)
+    expect(probe_events("frame-morph-updated", "mounted")).to eq(2)
+    expect_mounted("frame-morph-field", "Frame field island v2")
+    expect(page).to have_css("#frame-morph-field-input", count: 1)
+    expect(probe_events("frame-morph-field", "unmounted")).to eq(1)
+    expect(probe_events("frame-morph-field", "mounted")).to eq(2)
+    expect(probe_events("frame-morph-removed", "unmounted")).to eq(1)
+    expect(probe_events("frame-morph-added", "mounted")).to eq(1)
+  end
+end
+
+# A server component's output can change while its props stay the same, so a refresh must load it again
+# instead of keeping the mounted one or reading the payload embedded in the first page.
+describe "Turbo and server components", :js do
+  # The value React rendered: the server's HTML shows data-mounted="false" until React takes over.
+  def mounted_value(test_id, not_in: [])
+    seen = not_in.map { |value| Regexp.escape(value) }.join("|")
+    find("[data-testid='#{test_id}'][data-mounted='true'] h2", text: /\A(?!(?:#{seen})\z)\S+\z/).text
+  end
+
+  it "shows new output after each morph page refresh" do
+    visit "/turbo_morph_server_component"
+    values = [mounted_value("morph-server")]
+    page.execute_script("window.__TURBO_MORPH_MARKER__ = true")
+
+    2.times do
+      click_on "Refresh with morph"
+      values << mounted_value("morph-server", not_in: values)
+    end
+
+    expect(page.evaluate_script("window.__TURBO_MORPH_MARKER__")).to be(true)
+  end
+
+  it "shows new output after a frame navigation and after a frame morph" do
+    visit "/turbo_frame_server_component"
+    values = [mounted_value("frame-server")]
+
+    # Without a src, setting one navigates the frame; reloading it then morphs.
+    page.execute_script(<<~JS)
+      document.getElementById("server-component-frame").src = "/turbo_frame_server_component_content";
+    JS
+    values << mounted_value("frame-server", not_in: values)
+
+    page.execute_script('document.getElementById("server-component-frame").reload()')
+    values << mounted_value("frame-server", not_in: values)
+
+    expect(values.uniq.size).to eq(3)
+  end
+end

@@ -55,6 +55,8 @@ const registerServerComponent = (...componentNames: string[]) => {
     componentsWrappedInRSCRoute[name] = wrapServerComponentRenderer(
       (props: unknown) => <RSCRoute componentName={name} componentProps={props} />,
       name,
+      // Its output can change while its props stay the same, so a morph refresh must load it again.
+      { remountOnMorph: true },
     );
   }
 

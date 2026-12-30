@@ -30,6 +30,24 @@ RSpec.describe ReactOnRailsPro::StreamDecorator do
     end
   end
 
+  describe "#raise_at_stream_end" do
+    it "yields the prefix and keeps error and console metadata without retaining discarded HTML" do
+      prefix = { "html" => "shell" }
+      failure = { "html" => "failed", "hasErrors" => true, "renderingError" => "first" }.freeze
+      tail = { "html" => "large part", "consoleReplayScript" => "later" }.freeze
+      allow(mock_component).to receive(:each_chunk).and_yield(prefix).and_yield(failure).and_yield(tail)
+      stream = stream_decorator.raise_at_stream_end(->(chunk) { chunk["hasErrors"] }) do |held_chunks|
+        expect(held_chunks).to eq([{ "hasErrors" => true, "renderingError" => "first" },
+                                   { "consoleReplayScript" => "later" }])
+        raise "render failed"
+      end
+
+      output = []
+      expect { stream.each_chunk { |chunk| output << chunk } }.to raise_error("render failed")
+      expect(output).to eq([prefix])
+    end
+  end
+
   describe "#http_status" do
     it "uses http_status as the status accessor" do
       allow(mock_component).to receive(:http_status).and_return(204)

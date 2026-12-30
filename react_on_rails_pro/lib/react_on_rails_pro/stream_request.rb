@@ -70,7 +70,7 @@ module ReactOnRailsPro
 
     # Returns a new stream that reads this stream to its end before it raises. It passes on the chunks before the
     # first chunk for which `error_chunk_test` returns true. It holds back that chunk and every chunk after it, and
-    # at the end of the stream it calls the block with them.
+    # at the end of the stream it calls the block with their metadata. Discard the HTML as each chunk arrives.
     def raise_at_stream_end(error_chunk_test, &raise_error)
       StreamDecorator.new(StreamWithHeldError.new(self, error_chunk_test, raise_error))
     end
@@ -131,7 +131,7 @@ module ReactOnRailsPro
     def each_chunk
       held_chunks = []
       @stream.each_chunk do |chunk|
-        held_chunks << chunk if held_chunks.any? || @error_chunk_test.call(chunk)
+        held_chunks << chunk.except("html") if held_chunks.any? || @error_chunk_test.call(chunk)
         yield chunk if held_chunks.empty?
       end
       @raise_error.call(held_chunks) if held_chunks.any?
