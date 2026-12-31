@@ -21,8 +21,12 @@ example. Choosing when to abort a real request is a separate decision.
 2. Store the returned HTML and opaque state together on the server. Send only the HTML to the page. The
    prelude must drain before saving the state because React may allocate more IDs while flushing it.
 3. Call `resumeShell` with a matching tree for each request and the same stored result. Append the returned
-   readable stream after the shell. A fully static result returns `null`. Each call parses a fresh copy of the
+   web `ReadableStream` after the shell. A fully static result returns `null`. Each call parses a fresh copy of the
    state because React mutates it.
+
+Resume forwards its third argument to React. Supply `onError` to observe a failed boundary even when React
+can recover by rendering it on the client. Supply a `signal` to cancel unresolved work. A pending read can
+otherwise keep the stream open indefinitely.
 
 Only reuse a trusted result with its original build and public inputs. The caller must keep private values
 out of the initial tree and must supply a separate prefix for every root. Replaying identical shell bytes twice

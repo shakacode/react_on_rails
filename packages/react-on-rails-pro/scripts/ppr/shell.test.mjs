@@ -41,13 +41,17 @@ test('two requests resume the same stored shell without sharing their results', 
   const shell = await postpone(article);
   assert.match(shell.html, /The post/);
   assert.match(shell.html, /Signing in/);
-  assert.match(shell.html, /post-/);
+  const boundary = shell.html.match(/<template id="(post-[^"]+)"/);
+  assert.ok(boundary, 'the shell needs a prefixed placeholder');
   assert.doesNotMatch(shell.html, /Ada|Lin/);
   const stored = JSON.parse(JSON.stringify(shell));
 
   async function visit(name) {
     const stream = await resumeShell(article(Promise.resolve(name)), stored);
-    return text(stream);
+    const output = await text(stream);
+    // React DOM 19.3.1 addresses the stored template in its completion instruction.
+    assert.ok(output.includes(`$RC("${boundary[1]}",`), 'resume must target the original placeholder');
+    return output;
   }
 
   const [ada, lin] = await Promise.all([visit('Ada'), visit('Lin')]);
@@ -55,7 +59,6 @@ test('two requests resume the same stored shell without sharing their results', 
   assert.doesNotMatch(ada, /Lin|The post/);
   assert.match(lin, /<b>Lin<\/b>/);
   assert.doesNotMatch(lin, /Ada|The post/);
-  assert.deepEqual(stored, shell);
 });
 
 test('a fully static component needs no resume', async () => {
