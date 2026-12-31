@@ -26,9 +26,19 @@ React uses identifiers for more than form fields. The inline instructions comple
 find their targets by ID in the document. Two roots can therefore interfere even when their Rails containers
 have different IDs.
 
-Give each root its own `identifierPrefix` at prerender time and carry it into the corresponding `hydrateRoot`
-call. Evaluate a `data-ssr-identifier-prefix` attribute on the container for this purpose. The prefix has
-already affected the stored markup and postponed state. Choosing a new one at resume time is too late.
+The [Rails helper](../../../react_on_rails/lib/react_on_rails/pro_helper.rb) already puts the streaming
+root's DOM ID in `data-ssr-identifier-prefix` on the **component specification script**.
+The [HTML renderer](../../../packages/react-on-rails-pro/src/streamServerRenderedReactComponent.ts)
+uses `domNodeId` as React's `identifierPrefix`. The
+[wrapped RSC client](../../../packages/react-on-rails-pro/src/wrapServerComponentRenderer/client.tsx)
+passes `domNodeId` directly to `hydrateRoot`. Changing the attribute alone would leave that path using
+the new container ID even when the stored bytes carry the old prefix.
+
+Keep the prefix chosen at prerender time through resume and hydration. Either give the root a stable,
+page-unique DOM ID across visits or pass the stored prefix explicitly through the wrapped client while
+using the current DOM ID to find its container. Try a warm hit with a changed container ID. Require matching
+server and client IDs, correct label associations and no hydration recovery. Reject reuse if those guarantees
+cannot be met.
 
 The [related cards](reference-page.md) test multiple instances of a component. A harder case is two copies of
 the **same stored result**. The copies necessarily start with the same IDs. Two options remain open.
@@ -90,6 +100,21 @@ rules. A page context tag for other roots does not grant a PPR component an ambi
 Start with the script after the intact shell. Splitting the shell to move the script earlier adds a new
 failure mode while the browser still has to wait for fresh Flight data. Leave `progressiveChunkSize` at
 React's default. Verify whether the HTML and Flight streams actually overlap on the reference page.
+
+### Stylesheets and initialization across two renders
+
+Decision D6 in the [plan of record](../ppr-plan.md) remains a release blocker. Preparation and resume
+can run in separate processes. Each [payload injector](../../../packages/react-on-rails-pro/src/injectRSCPayload.ts)
+can start with no knowledge of the stylesheets and initialization scripts the other has emitted.
+Repeating initialization can attach a second handler. Removing a link blindly can leave a newly revealed
+section unstyled.
+
+Try saving a manifest of the assets already declared in the shell. Restore that knowledge for the resume,
+allow new dependencies and keep stylesheet discovery ahead of the HTML that uses those styles. Test a
+shared stylesheet and a second one used only by the account boundary. Delay the second stylesheet and
+inspect computed styles at the first visible frame of each section. Require no flash of unstyled content,
+no duplicate initialization and correct behavior after a deploy. Earlier link placement alone does not
+prove that the browser has applied the styles in time.
 
 Check the markup under a strict Content Security Policy. React itself may emit inline scripts in the prelude.
 Never replay another response's nonce. Until a safe delivery mechanism is established, decline reuse on a

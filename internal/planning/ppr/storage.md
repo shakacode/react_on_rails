@@ -7,9 +7,8 @@ can produce a result that never existed.
 ## 07 Which inputs cross a request boundary?
 
 The application declares whether an async prop is public and versioned or belongs to a single request.
-A PPR root receives no ambient `railsContext` argument. This supersedes the earlier option of exposing a
-filtered context during prerendering. Pass a public path or locale as an explicit prop and vary the result
-accordingly. A server component can access authorized request values later through a dedicated asynchronous read.
+The proposal gives a PPR root no ambient `railsContext` argument, even during resume. Pass a public path
+or locale as an explicit prop and vary the result accordingly. A server component can access authorized request values later through a dedicated asynchronous read.
 
 | Input                                     | While building the result                                                 | When resuming                                                                     |
 | ----------------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
@@ -40,8 +39,9 @@ that safe. Look up saved entries first. Do not insert the request's new values b
 
 ## 09 Which visit creates the result?
 
-Start on demand. An application can warm a page with an authorized request. No deploy hook, background worker
-or new build task is required for the first version.
+Start on demand. An authorized request can warm a page. This is sufficient for the experiment. For delivery,
+keep the documented warm-up job or Rake task from decision D5 in the [plan of record](../ppr-plan.md).
+It can visit configured routes through this same path. Build-time generation remains separate.
 
 | What Rails finds                              | What Rails does                                                                                                                |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -96,6 +96,15 @@ and revocation still apply to the reader holding A. Knowing a result identifier 
 The application-key choice is open. Independently of that choice, partition results by the component,
 public variants and compatible deployment. Bind an immutable result to the root's ID policy. Never put a
 reader identifier into the public key as a substitute for isolating private data.
+
+Use the compatibility checks in decisions D4 and D8 of the [plan of record](../ppr-plan.md) as a starting
+point. Version the result by React version, bundle digest and PPR schema. Evict corrupt or incompatible
+state. Before the first write, fall back to ordinary streaming. After that write, end the broken stream
+without appending a second document.
+
+Keep the first experiment's entries within the result so that invalidating the Rails record also invalidates
+its replay data. If any entries instead come from a shared JavaScript cache, define how a Rails tag
+invalidation reaches them before permitting reuse. The stores do not acquire that behavior automatically.
 
 Before choosing a store, specify who reads each part, the size limit, retention of old versions, handling of
 cache tags and invalidation on deploy. Exercise eviction between reads and a revoked result. When the shell

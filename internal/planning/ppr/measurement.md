@@ -4,9 +4,12 @@
 
 A reader wants to see and use the post quickly. The server pays to create a reusable shell and still
 renders Flight on every visit. A faster first byte alone can hide a later interactive page or a more
-expensive request. Keep time to first byte and largest contentful paint as the primary measures in the
-[plan of record](../ppr-plan.md). Add interaction and server cost as safeguards. Choose the improvement
-threshold and acceptable cold-request cost **before** running the comparison. These thresholds remain open.
+expensive request. The [plan of record](../ppr-plan.md) gives the warm-hit target on the
+same route in the M1 comparison. Time to first byte must be at most 10% of streaming SSR's time, and
+largest contentful paint must be no worse than streaming SSR's. Retain both targets for this comparison.
+
+Decide how much extra cold-request cost is acceptable and what interaction latency or server load would
+rule out adoption. Choose these additional limits before measuring the proposed two-pass design.
 
 ## Compare the same article
 

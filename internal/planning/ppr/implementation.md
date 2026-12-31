@@ -5,6 +5,10 @@ fresh Flight render per request. It leaves compiler support for `"use cache"` to
 keeps the component boundary and the fresh Flight render. It explores a **different cutoff** for wrapped RSC
 roots, using two passes and the existing `unstable_cache` concept without a compiler transform.
 
+This brings a question from the plan's later phase into the experiment. Compare tracking eligible reads in
+`unstable_cache` with the proposed `cacheRead()` and `connection()` design in the plan of record. Neither
+approach requires exposing a new API just to test when work settles.
+
 That choice adds work on the first visit. It could also make public content more predictable than a timeout
 alone. Test both policies on the same page before changing the plan of record. The steps below are proposed
 experiments and review boundaries. They set no release date or package requirement.
@@ -61,6 +65,9 @@ browser holding a previous shell. Assert that no reader gets a mixed version. Te
 the first bytes leave Rails. A response already in progress cannot switch to a second complete page.
 
 ## 6. Evaluate an opt-in integration
+
+Treat the [stylesheet and initialization checks](hydration.md) as a release requirement. Verify them
+on cold and warm visits, including when preparation and resume use different renderer workers.
 
 Keep PPR disabled by default. Require the necessary React DOM, Flight and renderer capabilities only when
 the application requests it. Exercise the oldest supported ordinary rendering stack with PPR unused.

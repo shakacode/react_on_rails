@@ -11,7 +11,7 @@ identifies questions across topics and is independent of the [implementation ord
 | [02 Can Flight resume like HTML?](rendering.md#02-what-flight-can-save)                                 | Observed | Render a complete request payload. A truncated public model needs special handling. |
 | [03 What carries over from Next.js?](rendering.md#03-lessons-from-nextjs)                               | Observed | Separate filling caches from choosing what appears in the shell.                    |
 | [04 Which page should guide the design?](reference-page.md#04-reference-page)                           | Proposed | One article, two readers, five roots and three boundaries.                          |
-| [05 What benefit justifies PPR?](measurement.md#05-what-should-get-faster)                              | Open     | Choose thresholds against ordinary streaming and safe public caching.               |
+| [05 What benefit justifies PPR?](measurement.md#05-what-should-get-faster)                              | Open     | Keep the warm target and set limits for cold visits and interaction.                |
 | [06 What ends the partial prerender?](rendering.md#06-when-to-end-the-partial-prerender)                | Proposed | Bound cache preparation, then interrupt a second render outside React's stack.      |
 | [07 Which inputs can be reused?](storage.md#07-which-inputs-cross-a-request-boundary)                   | Proposed | Keep public versions together and reserve private reads for the request.            |
 | [08 Which roots qualify?](integration.md#08-which-renders-qualify)                                      | Proposed | Require explicit opt-in and a wrapped, streamed RSC root.                           |
