@@ -97,13 +97,12 @@ The application-key choice is open. Independently of that choice, partition resu
 public variants and compatible deployment. Bind an immutable result to the root's ID policy. Never put a
 reader identifier into the public key as a substitute for isolating private data.
 
-Use the compatibility checks in decisions D4 and D8 of the [plan of record](../ppr-plan.md) as a starting
-point. Version the result by React version, bundle digest and PPR schema. Evict corrupt or incompatible
+Use the compatibility checks in decision D4 of the [plan of record](../ppr-plan.md). Version the result by React version, bundle digest and PPR schema. Evict corrupt or incompatible
 state. Before the first write, fall back to ordinary streaming. After that write, end the broken stream
 without appending a second document.
 
-Keep the first experiment's entries within the result so that invalidating the Rails record also invalidates
-its replay data. If any entries instead come from a shared JavaScript cache, define how a Rails tag
+Follow decision D8 on tag invalidation. Keep the first experiment's entries within the result so that
+invalidating the Rails record also invalidates its replay data. If any entries instead come from a shared JavaScript cache, define how a Rails tag
 invalidation reaches them before permitting reuse. The stores do not acquire that behavior automatically.
 
 Before choosing a store, specify who reads each part, the size limit, retention of old versions, handling of

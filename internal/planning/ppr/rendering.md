@@ -33,6 +33,16 @@ remained pending at the next cutoff. The proposal uses independent renders follo
 
 ## 02 What Flight can save
 
+The [plan of record](../ppr-plan.md) feeds HTML rendering from a live Flight `renderToPipeableStream`.
+The [earlier spike](../../analysis/ppr-spike-findings.md) explains the choice in section 5.5. Waiting for
+a **complete** Flight prerender would delay the HTML pass until even the slowest component finished.
+
+This draft proposes a comparison with an **interrupted** Flight prerender during preparation. Abort the
+Flight work first, decode the resulting partial model with missing references left pending, then interrupt
+the HTML render separately. This avoids waiting for every component to finish. It adds a dependency on
+decoder behavior and can delay the start of HTML rendering relative to a live stream. Keep the live
+stream as the control. Compare both with delayed data and real client manifests before choosing one.
+
 The tested `react-server-dom-webpack/static.node` APIs produced Flight bytes without an equivalent HTML
 postponed state. An interrupted render could end with references whose rows were never written. The decoder's
 behavior at end of stream determined whether HTML rendering could postpone the corresponding boundary.

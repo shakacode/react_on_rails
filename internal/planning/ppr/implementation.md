@@ -9,7 +9,11 @@ This brings a question from the plan's later phase into the experiment. Compare 
 `unstable_cache` with the proposed `cacheRead()` and `connection()` design in the plan of record. Neither
 approach requires exposing a new API just to test when work settles.
 
-That choice adds work on the first visit. It could also make public content more predictable than a timeout
+A second proposed change concerns the input to HTML preparation. Compare the live Flight stream in the
+plan of record with [an interrupted Flight prerender](rendering.md). Keep that comparison independent
+of the cache cutoff so that a change in decoder behavior is visible.
+
+The second pass adds work on the first visit. It could also make public content more predictable than a timeout
 alone. Test both policies on the same page before changing the plan of record. The steps below are proposed
 experiments and review boundaries. They set no release date or package requirement.
 

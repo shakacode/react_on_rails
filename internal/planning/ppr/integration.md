@@ -23,9 +23,14 @@ The wrapper surveyed was version 19.3.2, with React 19.3.1. These are proposed c
 [companion package](https://github.com/shakacode/react_on_rails_rsc). Verify the installed version and its
 bundled and unbundled exports before changing either repository.
 
+The [earlier spike](../../analysis/ppr-spike-findings.md) describes a `./static.node` entry in the
+companion package. The installed `react-on-rails-rsc` 19.3.2 export map has no such entry. The upstream
+React package used in the [Flight experiment](rendering.md) and the adapter installed by the application
+have different exports. The live-stream control does not require a static Flight entry.
+
 | Consumer                                    | Capability to verify or add                                                                                       | Reason                                                   |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| Flight producer in Node                     | Export `prerender` and `prerenderToNodeStream` from the static entry                                              | Produce an interruptible public model                    |
+| Flight producer in Node                     | Expose upstream `static.node` functions `prerender` and `prerenderToNodeStream` through the adapter               | Produce an interruptible public model                    |
 | Flight decoder in Node                      | Forward `unstable_allowPartialStream` through the client adapter                                                  | Preserve unresolved references during the HTML pass      |
 | Cache replay on the client side of Flight   | Support `encodeReply`, `createTemporaryReferenceSet` and `createFromReadableStream` with temporary references     | Reconnect cached wrappers to the current children        |
 | Cache producer on the server side of Flight | Support reference sets, `decodeReply`, `decodeReplyFromAsyncIterable` and render options for temporary references | Pair each placeholder with the live argument             |
