@@ -172,9 +172,10 @@ module ReactOnRailsPro
         return enum_for(:each_chunk) unless block
 
         buffered_chunks = []
-        stream_has_errors = false
         @upstream_stream.each_chunk do |chunk|
-          stream_has_errors ||= chunk_has_errors?(chunk)
+          # A failed render can still be drained for console output. Release the prefix
+          # immediately and do not snapshot discarded HTML from this point on.
+          buffered_chunks = nil if buffered_chunks && chunk_has_errors?(chunk)
           # Snapshot the chunk before handing it downstream. A downstream consumer
           # receives the same object we buffer here, and this buffered array is
           # persisted to Rails.cache after the stream completes. If a consumer
@@ -182,7 +183,7 @@ module ReactOnRailsPro
           # buffer would persist that mutation and serve a corrupted cache entry.
           # A shallow dup keeps the cached copy intact regardless of the consumer.
           # See https://github.com/shakacode/react_on_rails/issues/4550.
-          buffered_chunks << chunk.dup
+          buffered_chunks&.push(chunk.dup)
           yield(chunk)
         end
         # Never persist a render that emitted an error chunk. With production
@@ -191,7 +192,7 @@ module ReactOnRailsPro
         # "normally", so without this guard the broken fragment would be cached
         # and served to every subsequent visitor on this key until it expires.
         # See https://github.com/shakacode/react_on_rails/issues/4581.
-        return if stream_has_errors
+        return unless buffered_chunks
 
         Rails.cache.write(
           @cache_key,

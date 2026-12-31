@@ -1710,6 +1710,37 @@ describe ReactOnRailsProHelper do
       end
     end
 
+    def wrapped_failing_stream(*frames)
+      stub_pro_bundle_hashes
+      response = ReactOnRailsPro::RendererHttpClient::Response.new do |yielder, status|
+        status.call(200)
+        frames.each { |frame| yielder.call(frame) }
+      end
+      stream = ReactOnRailsPro::StreamRequest.create { response }
+      allow(ReactOnRails::ServerRenderingPool).to receive_messages(
+        reset_pool_if_server_bundle_was_modified: nil,
+        server_render_js_with_console_logging: stream
+      )
+      render_options = ReactOnRails::ReactComponent::RenderOptions.new(
+        react_component_name: component_name,
+        options: component_options.merge(props:, render_mode: :html_streaming, raise_on_prerender_error: true)
+      )
+      send(:server_rendered_react_component, render_options)
+    end
+
+    it "delivers the first render error with console messages from the failing frame onward" do
+      stream = wrapped_failing_stream(
+        to_length_prefixed(html: "prefix", consoleReplayScript: "before"),
+        to_length_prefixed(hasErrors: true, renderingError: { message: "first" }, consoleReplayScript: "during"),
+        to_length_prefixed(hasErrors: true, renderingError: { message: "second" }, consoleReplayScript: "after")
+      )
+
+      expect { stream.each_chunk.to_a }.to raise_error(ReactOnRails::PrerenderError) do |error|
+        expect(error.console_messages).to eq("during\nafter")
+        expect(error.err.message).to eq("first")
+      end
+    end
+
     it "redacts parser failures from the StreamRequest helper wrapper" do
       stub_pro_bundle_hashes
       malformed_payloads = [

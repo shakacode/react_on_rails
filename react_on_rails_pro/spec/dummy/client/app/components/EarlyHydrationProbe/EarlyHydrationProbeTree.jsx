@@ -31,12 +31,23 @@ LargePart.propTypes = {
   rows: PropTypes.number.isRequired,
 };
 
+// Logs and then throws, so the first write cycle has a console message and an error inside a Suspense boundary.
+const FailingPart = () => {
+  console.log('EarlyHydrationProbe logged this before its error');
+  throw new Error('EarlyHydrationProbe failed inside a Suspense boundary');
+};
+
 // A small part and a large part that React has finished in the first write cycle. This file has no
 // 'use client' directive, so it renders as a client component under EarlyHydrationProbe and as a server
 // component under EarlyHydrationProbeRSC.
-const EarlyHydrationProbeTree = ({ rows }) => (
+const EarlyHydrationProbeTree = ({ rows, withError = false }) => (
   <div>
     <EarlyHydrationSmallPart />
+    {withError && (
+      <Suspense fallback={<p>Loading the failing part...</p>}>
+        <FailingPart />
+      </Suspense>
+    )}
     <Suspense fallback={<p>Loading the large part...</p>}>
       <LargePart rows={rows} />
     </Suspense>
@@ -45,6 +56,7 @@ const EarlyHydrationProbeTree = ({ rows }) => (
 
 EarlyHydrationProbeTree.propTypes = {
   rows: PropTypes.number.isRequired,
+  withError: PropTypes.bool,
 };
 
 export default EarlyHydrationProbeTree;
