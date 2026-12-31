@@ -15,6 +15,7 @@
 
 require_relative "spec_helper"
 require "async"
+require "async/queue"
 require "react_on_rails_pro/concerns/stream"
 require "react_on_rails_pro/stream_request"
 require "react_on_rails_pro/renderer_http_client"
@@ -400,6 +401,53 @@ RSpec.describe ReactOnRailsPro::StreamRequest do
       end.to raise_error(RuntimeError, "client disconnected")
 
       expect(task_stopped).to be true
+    end
+
+    it "closes the async producer before the renderer needs EOF to send its remaining frames" do
+      producer_closed = Async::Queue.new
+      stream = described_class.create do |_send_bundle, tasks|
+        tasks.push(Async::Task.current.async do
+          sleep
+        ensure
+          producer_closed.enqueue(true)
+        end)
+        ReactOnRailsPro::RendererHttpClient::Response.new do |yielder, status|
+          status.call(200)
+          yielder.call(to_length_prefixed("root", "hasErrors" => true, "consoleReplayScript" => "first"))
+          producer_closed.dequeue
+          yielder.call(to_length_prefixed("large part", "consoleReplayScript" => "later"))
+        end
+      end
+      render_error_class = Class.new(StandardError)
+      stream_with_held_error = stream.raise_at_stream_end(->(chunk) { chunk["hasErrors"] }) do |held_chunks|
+        raise render_error_class, held_chunks.map { |chunk| chunk["consoleReplayScript"] }.join("|")
+      end
+
+      expect do
+        Sync do
+          Async::Task.current.with_timeout(2) { stream_with_held_error.each_chunk { nil } }
+        end
+      end.to raise_error(render_error_class, "first|later")
+    end
+
+    it "waits for a pending task on a successful second enumeration after a render error" do
+      responses = [mock_ok_response(to_length_prefixed("bad", "hasErrors" => true)),
+                   mock_ok_response(to_length_prefixed("good"))]
+      finished = []
+      stream = described_class.create do |_send_bundle, tasks|
+        response = responses.shift
+        tasks.push(Async::Task.current.async do |task|
+          task.yield
+          finished << response
+        end)
+        response
+      end
+      checked = stream.raise_at_stream_end(->(chunk) { chunk["hasErrors"] }) { raise "render failed" }
+
+      expect { checked.each_chunk(&:itself) }.to raise_error("render failed")
+      second = responses.first
+      checked.each_chunk(&:itself)
+      expect(finished).to include(second)
     end
 
     it "closes pull request queues when unexpected chunk parsing errors abort the stream" do

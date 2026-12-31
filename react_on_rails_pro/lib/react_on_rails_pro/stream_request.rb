@@ -41,6 +41,10 @@ module ReactOnRailsPro
       false
     end
 
+    def stop_async_props_tasks
+      @component.stop_async_props_tasks if @component.respond_to?(:stop_async_props_tasks)
+    end
+
     # Add a prepend action
     def prepend
       @actions << ->(chunk, position) { position == :first ? "#{yield}#{chunk}" : chunk }
@@ -132,6 +136,8 @@ module ReactOnRailsPro
       held_chunks = []
       @stream.each_chunk do |chunk|
         held_chunks << chunk.except("html") if held_chunks.any? || @error_chunk_test.call(chunk)
+        # Stopping the producer closes the request body so the renderer can finish pending boundaries.
+        @stream.stop_async_props_tasks if held_chunks.one?
         yield chunk if held_chunks.empty?
       end
       @raise_error.call(held_chunks) if held_chunks.any?
@@ -151,6 +157,13 @@ module ReactOnRailsPro
     def http_status = @status
 
     def http_status_recorded? = @status_recorded
+
+    def stop_async_props_tasks
+      return unless @active_tasks
+
+      @active_tasks.each(&:stop)
+      @active_tasks.clear
+    end
 
     def initialize(first_chunk_warn_callback: nil, pull_enabled: false, &request_block)
       @request_executor = request_block
@@ -196,8 +209,10 @@ module ReactOnRailsPro
           stream_response, @emitter = normalize_executor_result(@request_executor.call(send_bundle, tasks))
 
           begin
+            @active_tasks = tasks
             process_response_chunks(stream_response, &block)
           ensure
+            @active_tasks = nil
             # renderComplete control messages normally close this queue earlier.
             # This safety net covers parser errors, stream aborts, and timeouts
             # before renderComplete arrives. The user's pull_requests.dequeue loop
