@@ -37,9 +37,12 @@ the private-data isolation assertions for each variant before comparing its timi
    build it as Ada and visit as Lin. Check the cache decision and the number of actual queries.
 3. Collect server spans for cache lookup, both preparation passes, storage, Flight, HTML resume and the first
    write of article bytes. Record CPU, memory, bytes between Rails and Node, response bytes and stored size.
-4. In a browser, measure navigation to the article heading, first successful public interaction and correct
-   account content. Capture largest contentful paint, layout shifts, errors and the last response byte.
-   Use a real click with a verifiable DOM change. A hydration callback alone misses a blocked main thread.
+4. Use two otherwise identical browser visits per case. Reset the result store and browser cache to the
+   chosen starting state before each visit. On the passive visit, avoid input and scrolling. Measure time
+   to the heading, largest contentful paint (LCP), layout shifts, account content and the last response byte.
+   [User input ends LCP reporting](https://web.dev/articles/lcp). Verify the passive run observes a deliberately
+   delayed larger element in the viewport. On the other visit, measure the first real click that produces
+   the expected DOM change. Exclude that visit from LCP comparisons. Record errors on both visits.
 5. Repeat at increasing concurrency. Include simultaneous cold visits to one post, a stream of unrelated
    articles, a public edit during a fill and a reader who disconnects. Track queues, timeouts and failures.
 6. Compare distributions, including the median and tail, for each case. Keep cold and warm visits separate.

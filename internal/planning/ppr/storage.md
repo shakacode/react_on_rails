@@ -46,7 +46,7 @@ It can visit configured routes through this same path. Build-time generation rem
 | What Rails finds                              | What Rails does                                                                                                                |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | Matching current result                       | Send the shell and resume it                                                                                                   |
-| Missing result or changed public input        | Run both passes, publish a complete result, then resume the in-memory copy                                                     |
+| Missing result or changed public input        | Run both passes, publish a complete result, then resume from freshly parsed state                                              |
 | Incomplete cache fill within its retry window | Reuse the marked result and resolve the missing work on the request                                                            |
 | Marked result past its retry window           | Try both passes again                                                                                                          |
 | Failed store write                            | Report the failure and finish the current visit from memory                                                                    |
