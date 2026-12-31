@@ -48,8 +48,10 @@ router and pass its public location explicitly. Keep session values out of that 
 | Different bundle hashes or manifests    | Refuse incompatible state before sending a shell                                           |
 
 For the browser-only case, preserve the [existing route behavior](../../../docs/pro/react-server-components/inside-client-components.md).
-Watch for duplicate route requests, missing assets, client rendering after recovery, duplicate IDs and
-incorrect event handlers. Check the initial visit and a client navigation back to the article.
+On a warm hit, preload the client bundle, change the container ID and hold the first Flight chunks until
+after startup. Require zero extra browser payload requests for server-rendered routes. Verify that the
+existing arrays receive the right chunks and that hydration succeeds without recovery. Count the expected
+browser-only fetch separately. Watch for missing assets, duplicate IDs and incorrect event handlers. Check the initial visit and a client navigation back to the article.
 
 ## Decision
 

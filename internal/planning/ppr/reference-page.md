@@ -28,12 +28,14 @@ Keep their IDs distinct even when the same component appears more than once.
    There is no matching result.
 2. React renders the public content. The account and personal comment reads stay pending even if the session
    is already loaded. A successful shell contains the article and the two fallbacks.
-3. Rails stores the result, then sends the shell and writes the request's own initialization tags.
+3. Rails stores the result. It initializes Ada's embedded Flight arrays, sends the shell and then writes
+   the props, context and hydration tags.
 4. Ada's request completes the two boundaries. The menu and related cards render through the existing helpers.
 
 ### Warm visit
 
-Lin requests post 42 with identical public inputs. Rails can send the same shell. React must render Lin's
+Lin requests post 42 with identical public inputs. After initializing Lin's own Flight arrays,
+Rails can send the same shell. React must render Lin's
 request-dependent sections and produce Lin's own Flight payload. Lin must be able to interact with the public
 post without ever seeing Ada's menu, account data or personal comments.
 

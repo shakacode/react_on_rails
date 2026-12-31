@@ -35,11 +35,12 @@ PPR would be an explicit choice for a Pro root that streams with RSC. Existing r
 current semantics. Start with an RSC post inside a Rails layout. A router using the same wrapper is a candidate
 once the real renderer demonstrates that its routes work together.
 
-| What Rails would send                                              | When it becomes available                       | Who may reuse it                                            |
-| ------------------------------------------------------------------ | ----------------------------------------------- | ----------------------------------------------------------- |
-| Public HTML with Suspense fallbacks                                | Once the shell has been built and fully drained | Requests with matching public inputs and a compatible build |
-| Props tag, Rails context tag and hydration script                  | When Rails writes this response                 | This response only                                          |
-| HTML that completes the boundaries and the complete Flight payload | While the request renders                       | This request only                                           |
+| What Rails would send                                              | When it becomes available                             | Who may reuse it                                            |
+| ------------------------------------------------------------------ | ----------------------------------------------------- | ----------------------------------------------------------- |
+| Public HTML with Suspense fallbacks                                | Once the shell has been built and fully drained       | Requests with matching public inputs and a compatible build |
+| Embedded Flight array initialization                               | Before component HTML, using the current container ID | This response only                                          |
+| Props tag, Rails context tag and hydration script                  | When Rails writes this response                       | This response only                                          |
+| HTML that completes the boundaries and the complete Flight payload | While the request renders                             | This request only                                           |
 
 The stored React state stays on the server. A shell hit saves HTML work but still needs the request's Flight
 render. Whether it improves time to interaction enough to justify the extra machinery is an open question.

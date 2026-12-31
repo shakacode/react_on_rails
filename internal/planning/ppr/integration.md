@@ -72,14 +72,18 @@ renderer output. The [async prop emitter](../../../react_on_rails_pro/lib/react_
 can send data while rendering is in progress. The design needs separate lifetimes for the public result and
 the response to one visitor.
 
-| Step              | Rails                                                     | Node renderer                                                          |
-| ----------------- | --------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Select            | Authorize the request, check variants and compatibility   | Advertise supported operations before accepting new commands           |
-| Prepare on a miss | Supply public props and service eligible reads            | Fill the local cache, render the shell, drain it, then serialize state |
-| Publish           | Commit a complete result or keep it for this request only | Report any real error and whether the fill budget expired              |
-| Start response    | Write the wrapper, shell and request-specific tags        | Restore a fresh copy of the saved state for this request               |
-| Resume            | Supply authorized private reads and forward output        | Render complete Flight data and append the HTML completion stream      |
-| Finish            | Close writers and release request-local tasks             | Release request references on success, error or cancellation           |
+| Step              | Rails                                                             | Node renderer                                                          |
+| ----------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Select            | Authorize the request, check variants and compatibility           | Advertise supported operations before accepting new commands           |
+| Prepare on a miss | Supply public props and service eligible reads                    | Fill the local cache, render the shell, drain it, then serialize state |
+| Publish           | Commit a complete result or keep it for this request only         | Report any real error and whether the fill budget expired              |
+| Initialize Flight | Emit per-request payload initialization before the component HTML | Restore fresh state and establish embedded keys for this root          |
+| Start response    | Write the wrapper, intact shell and request-specific tags         | Preserve the initialized arrays as streaming begins                    |
+| Resume            | Supply authorized private reads and forward output                | Render complete Flight data and append the HTML completion stream      |
+| Finish            | Close writers and release request-local tasks                     | Release request references on success, error or cancellation           |
+
+Follow the [startup order](hydration.md) on both hits and misses. Establishing the embedded keys may
+require starting the request's Flight render early. It must not require a second independent render.
 
 This table describes responsibilities, not a frame format. Compare two requests to the renderer with a
 single duplex exchange. Two requests simplify retry boundaries but require portable state. One exchange

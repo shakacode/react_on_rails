@@ -93,6 +93,19 @@ global commit order or matching only the development wording of an error.
 
 ## 18 Where PPR would start hydration
 
+Initialize the embedded Flight payload arrays for this request **before the component HTML**, following
+the order in the [payload injector](../../../packages/react-on-rails-pro/src/injectRSCPayload.ts).
+The [browser lookup](../../../packages/react-on-rails-pro/src/getReactServerComponent.client.ts) checks
+for the array synchronously. If it is absent the client can start a second fetch or fail when the application
+has no payload endpoint. Creating just the top-level store is insufficient.
+
+For each server-rendered route, derive the embedded key from its component name, matching props and the
+current container ID. The ID used for this lookup can differ from the stored React identifier prefix.
+Create the array once, then deliver this request's chunks into the same array. Never store these arrays
+or their initialization scripts in the reusable shell. Keep browser-only routes on their normal fetch path.
+If the required keys cannot be established safely before the first write, use ordinary streaming for that
+root. Measure the cost of discovering the keys on a warm hit.
+
 Write the complete stored shell inside its container. Generate the props tag, page context tag and hydration
 script for the current response, outside the stored value. Keep existing page-level deduplication and escape
 rules. A page context tag for other roots does not grant a PPR component an ambient context argument.
