@@ -21,6 +21,10 @@ If you are using [jquery-ujs](https://github.com/rails/jquery-ujs) for AJAX call
 
 The best source of docs is the `interface ReactOnRails` in [types/index.ts](https://github.com/shakacode/react_on_rails/blob/main/packages/react-on-rails/src/types/index.ts). Here's a quick summary, last updated for React on Rails 17.0.
 
+The standalone browser entries `react-on-rails/client` and `react-on-rails-pro/client` return an empty string
+from `buildConsoleReplay()` and `getConsoleReplayScript()`. Server entries install the replay methods on the
+shared instance, even if the client entry loaded first.
+
 ```js
 /**
  * Main entry point to using the react-on-rails NPM package. This is how Rails will be able to

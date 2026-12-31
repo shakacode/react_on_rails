@@ -81,3 +81,8 @@ test('a ref for the wrong instance type is rejected by the shipped types', () =>
     'the failure must be the ref-assignability error, not an unrelated one',
   );
 });
+
+test('client, server and global declarations retain the v17 API', () => {
+  const result = compile('client-entries.ts');
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});

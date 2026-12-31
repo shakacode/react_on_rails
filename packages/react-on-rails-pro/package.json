@@ -123,6 +123,7 @@
     "tanstack-router-guard-1.170.18": "npm:@tanstack/react-router@1.170.18",
     "tanstack-router-guard-1.170.19": "npm:@tanstack/react-router@1.170.19",
     "@types/mock-fs": "^4.13.4",
+    "esbuild": "0.28.1",
     "mock-fs": "^5.5.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",

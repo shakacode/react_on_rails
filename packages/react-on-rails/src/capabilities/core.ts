@@ -9,7 +9,6 @@ import type {
   ReactOnRailsOptions,
 } from '../types/index.ts';
 import * as Authenticity from '../Authenticity.ts';
-import buildConsoleReplay, { consoleReplay } from '../buildConsoleReplay.ts';
 import reactHydrateOrRender from '../reactHydrateOrRender.ts';
 import createReactOutput from '../createReactOutput.ts';
 import componentRegistrationMetric from '../componentRegistrationMetric.ts';
@@ -127,12 +126,14 @@ export function createCoreCapability(registries: Registries) {
       return this.options[key];
     },
 
+    // Clients do not capture a server console. Server entries install the
+    // real replay methods even when a client created the singleton first.
     buildConsoleReplay(): string {
-      return buildConsoleReplay();
+      return '';
     },
 
     getConsoleReplayScript(): string {
-      return consoleReplay();
+      return '';
     },
 
     resetOptions(): void {

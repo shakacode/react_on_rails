@@ -26,6 +26,11 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 #### Improved
 
+- The `react-on-rails/client` and `react-on-rails-pro/client` browser bundles skip server console replay code.
+  The two replay helpers return an empty string in standalone clients. Server rendering continues to replay
+  console messages. Existing method signatures and errors for unsupported calls are unchanged.
+  [PR 5397](https://github.com/shakacode/react_on_rails/pull/5397) by [AbanoubGhadban](https://github.com/AbanoubGhadban).
+
 - **[Pro]** **Node Renderer Sentry integration supports `@sentry/node` 11**: The optional peer range now allows
   Sentry SDK 11, so installing it no longer produces peer dependency conflicts. Messages, errors, and tracing spans
   are reported as before. Sentry SDK 11 reports Fastify route errors through its default `fastifyIntegration`, so

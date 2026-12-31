@@ -13,11 +13,11 @@
  * https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE.md
  */
 
-import { createSSRCapability } from 'react-on-rails/@internal/capabilities/ssr';
+import { createSSRCapability, withServerDefaults } from 'react-on-rails/@internal/capabilities/ssr';
 import createReactOnRailsPro from './createReactOnRailsPro.ts';
 
 const currentGlobal = globalThis.ReactOnRails || null;
 const ReactOnRails = createReactOnRailsPro([createSSRCapability()], currentGlobal);
 
 export * from 'react-on-rails/types';
-export default ReactOnRails;
+export default withServerDefaults(ReactOnRails);

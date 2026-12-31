@@ -13,7 +13,7 @@
  * https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE.md
  */
 
-import { createSSRCapability } from 'react-on-rails/@internal/capabilities/ssr';
+import { createSSRCapability, withServerDefaults } from 'react-on-rails/@internal/capabilities/ssr';
 import { createProStreamingCapability } from './capabilities/proStreaming.ts';
 import createReactOnRailsPro from './createReactOnRailsPro.ts';
 
@@ -24,4 +24,4 @@ const ReactOnRails = createReactOnRailsPro(
 );
 
 export * from 'react-on-rails/types';
-export default ReactOnRails;
+export default withServerDefaults(ReactOnRails);
