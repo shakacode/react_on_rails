@@ -529,6 +529,22 @@ describe ReactOnRailsHelper do
       SCRIPT
     end
 
+    it "distinguishes omitted, inferred, empty and named store dependencies in the hydration markup" do
+      dependencies = lambda do |**options|
+        html = react_component("App", prerender: false, **options)
+        Nokogiri::HTML.fragment(html).at_css("script.js-react-on-rails-component")["data-store-dependencies"]
+      end
+
+      # In v17 the missing attribute triggers Core's manual fallback, which #5443 removes.
+      expect(dependencies.call).to be_nil
+      redux_store("Cart")
+      expect(dependencies.call).to eq('["Cart"]')
+      redux_store("Account", defer: true)
+      expect(dependencies.call).to eq('["Cart","Account"]')
+      expect(dependencies.call(store_dependencies: [])).to eq("[]")
+      expect(dependencies.call(store_dependencies: ["Account"])).to eq('["Account"]')
+    end
+
     context "with json string props" do
       subject { react_component("App", props: json_props) }
 

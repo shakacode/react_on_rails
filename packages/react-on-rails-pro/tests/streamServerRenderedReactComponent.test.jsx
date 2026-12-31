@@ -18,6 +18,7 @@
  */
 
 import * as React from 'react';
+import { Script } from 'node:vm';
 import * as PropTypes from 'prop-types';
 import { renderToPipeableStream } from 'react-on-rails/ReactDOMServer';
 import streamServerRenderedReactComponent from '../src/streamServerRenderedReactComponent.ts';
@@ -1041,6 +1042,48 @@ describe('streamServerRenderedReactComponent', () => {
     expect(chunks[1].consoleReplayScript).toBe('');
     expect(chunks[1].hasErrors).toBe(false);
     expect(chunks[1].isShellReady).toBe(true);
+  });
+
+  it('isolates errors and console replay across concurrent streams of an ordinary component', async () => {
+    ReactOnRails.register({ TestComponentForStreaming });
+    const render = (request, throwSyncError) => {
+      // The Node renderer gives each request its own console history.
+      console.history = [{ level: 'log', arguments: [request] }];
+      return collectStreamResult(
+        ReactOnRails.streamServerRenderedReactComponent({
+          name: 'TestComponentForStreaming',
+          domNodeId: 'root',
+          props: { throwSyncError },
+          throwJsErrors: false,
+          railsContext: {
+            componentSpecificMetadata: { renderRequestId: request },
+            reactClientManifestFileName: '',
+            reactServerClientManifestFileName: '',
+          },
+        }),
+      );
+    };
+
+    const replay = ({ chunks }) => {
+      const log = jest.fn();
+      chunks.forEach(({ consoleReplayScript }) => {
+        new Script(consoleReplayScript).runInNewContext({ console: { log } });
+      });
+      return log.mock.calls;
+    };
+    const previousHistory = console.history;
+    try {
+      const [success, failure] = await Promise.all([render('first', false), render('second', true)]);
+      expect(success.errors).toEqual([]);
+      expect(failure.errors).toEqual([]);
+      expect(success.chunks.map((chunk) => chunk.html).join('')).toContain('Async Content');
+      expect(success.chunks.every((chunk) => !chunk.hasErrors)).toBe(true);
+      expect(failure.chunks[0]).toMatchObject({ hasErrors: true, renderingError: { message: 'Sync Error' } });
+      expect(replay(success)).toEqual([['first']]);
+      expect(replay(failure)).toEqual([['second']]);
+    } finally {
+      console.history = previousHistory;
+    }
   });
 
   it('keeps HTML stream consumer logs on the caller console outside production', async () => {
