@@ -40,7 +40,11 @@ import { REACT_ON_RAILS_PERFORMANCE_MARKS_QUEUE } from './browserPerformanceMark
 import type { RSCPreloadedPayloadGlobals } from './rscPayloadGlobals.ts';
 import { isPageUnloadRegistryError } from './CallbackRegistry.ts';
 import prepareClientRoot from './clientRootPreparation.ts';
-import { clearRSCRootRefetches, resetEmbeddedPayloadSkipState } from './rscPreparation.ts';
+import {
+  clearRSCRootRefetches,
+  hasDetachedRSCRoot,
+  resetEmbeddedPayloadSkipState,
+} from './rscPreparation.ts';
 
 import * as StoreRegistry from './StoreRegistry.ts';
 import * as ComponentRegistry from './ComponentRegistry.ts';
@@ -187,6 +191,40 @@ function invokeRendererTeardown(
     });
   }
   return undefined;
+}
+
+async function runLateTeardownAndDetectRemoval(
+  teardown: RendererTeardown | undefined,
+  domNode: Element | undefined,
+  domNodeId: string,
+): Promise<boolean> {
+  if (!teardown) return false;
+  if (!domNode?.isConnected) {
+    await invokeRendererTeardown(teardown, domNodeId, true);
+    return false;
+  }
+  let removedChild = false;
+  const hasRemoval = (records: MutationRecord[]) => records.some((record) => record.removedNodes.length > 0);
+  const observer =
+    typeof MutationObserver !== 'undefined'
+      ? new MutationObserver((records) => {
+          if (hasRemoval(records)) removedChild = true;
+        })
+      : undefined;
+  const beforeChildren = observer ? undefined : Array.from(domNode.childNodes);
+  observer?.observe(domNode, { childList: true });
+  try {
+    const teardownPending = invokeRendererTeardown(teardown, domNodeId, true);
+    if (teardownPending) await teardownPending;
+    if (observer) {
+      if (hasRemoval(observer.takeRecords())) removedChild = true;
+    } else if (beforeChildren) {
+      removedChild = beforeChildren.some((node) => node.parentNode !== domNode);
+    }
+  } finally {
+    observer?.disconnect();
+  }
+  return removedChild;
 }
 
 // Result of attempting renderer delegation. Pro awaits the renderer inside delegateToRenderer, so it
@@ -367,6 +405,7 @@ class ComponentRenderer {
     return (
       this.rendersInto(container) &&
       this.hasRendered() &&
+      !hasDetachedRSCRoot(container) &&
       sameComponentSpec(componentSpecTextWithin(specRoot, this.domNodeId), this.spec)
     );
   }
@@ -418,15 +457,16 @@ class ComponentRenderer {
             // outer catch, which would rethrow it as a misleading "encountered an error while
             // rendering" rejection even though the component is already unmounted.
             // If a Turbo morph kept this exact DOM node and a replacement renderer now owns it
-            // (or mounts while our async teardown is settling), our late mount/teardown may have
-            // clobbered or cleared that shared container; settle our teardown and restore the
-            // replacement mount once it finishes.
-            const teardownPending = invokeRendererTeardown(delegation.teardown, domNodeId, true);
-            if (this.domNode?.isConnected) {
-              if (teardownPending) await teardownPending;
-              if (this.domNode.isConnected) {
-                this.onLateTeardown?.(this.domNode, false);
-              }
+            // (or mounts while our async teardown is settling), recover that replacement only when
+            // our late teardown actually removed nodes from the shared container; an abandoned
+            // renderer with no teardown or an inert teardown leaves an intact replacement untouched.
+            const removedChild = await runLateTeardownAndDetectRemoval(
+              delegation.teardown,
+              this.domNode,
+              domNodeId,
+            );
+            if (removedChild && this.domNode?.isConnected) {
+              this.onLateTeardown?.(this.domNode, false);
             }
           } else if (this.needsRemountAfterLateSibling && this.domNode?.isConnected) {
             const teardownPending = invokeRendererTeardown(delegation.teardown, domNodeId, true);

@@ -50,6 +50,7 @@ export const rscPreparation: {
 // Browser-only morph coordination state shared across non-RSC client startup
 // (proClientStartup / ClientSideRenderer) and the browser RSC mount entries
 // without introducing any runtime import of react-on-rails-rsc into non-RSC graphs.
+const registeredRSCRootNodes = new WeakSet<Element>();
 const rootRefetches = new WeakMap<Element, Set<RSCRootRefetchEntry>>();
 let pageMorphed = false;
 let framesSkippingEmbeddedPayloads = new WeakSet<Element>();
@@ -62,6 +63,7 @@ export function registerRSCRootRefetch(domNode: Element): RSCRootMorphRefetchHan
   };
 
   const add = () => {
+    registeredRSCRootNodes.add(domNode);
     let entries = rootRefetches.get(domNode);
     if (!entries) {
       entries = new Set();
@@ -97,12 +99,22 @@ export function registerRSCRootRefetch(domNode: Element): RSCRootMorphRefetchHan
       entry.refetchAll = undefined;
       entry.pendingRefetch = false;
       remove();
+      if (!rootRefetches.has(domNode)) {
+        registeredRSCRootNodes.delete(domNode);
+      }
     },
   };
 }
 
+export function hasDetachedRSCRoot(domNode: Element): boolean {
+  if (!registeredRSCRootNodes.has(domNode)) return false;
+  const entries = rootRefetches.get(domNode);
+  return !entries || entries.size === 0;
+}
+
 export function clearRSCRootRefetches(domNode: Element | null | undefined): void {
   if (!domNode) return;
+  registeredRSCRootNodes.delete(domNode);
   const entries = rootRefetches.get(domNode);
   if (!entries) return;
   for (const entry of entries) {

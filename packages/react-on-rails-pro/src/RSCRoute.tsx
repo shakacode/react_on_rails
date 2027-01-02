@@ -202,9 +202,16 @@ function RSCRouteContent({
   useLayoutEffect(() => {
     onRefetchErrorRef.current = onRefetchError;
   }, [onRefetchError]);
+  const reportMorphRefetchError = useCallback((error: unknown) => {
+    if (process.env.NODE_ENV !== 'production' || !isMountedRef.current) return;
+    const [n, p] = latestPropsRef.current;
+    const requestKey = createRSCPayloadKey(n, p);
+    latestRefetchRef.current = null;
+    setRefetchErrorState([requestKey, toServerComponentFetchError(error, n, p)]);
+  }, []);
   useLayoutEffect(
-    () => retainComponent(componentName, componentProps),
-    [componentName, componentProps, retainComponent],
+    () => retainComponent(componentName, componentProps, reportMorphRefetchError),
+    [componentName, componentProps, reportMorphRefetchError, retainComponent],
   );
   useLayoutEffect(() => {
     const previous = previousSuccessfulVersionRef.current;

@@ -843,4 +843,102 @@ describe('proClientStartup Turbo Frame listeners', () => {
     expect(newFrame.querySelector('#frame-added-streamedS\\:0')).not.toBeNull();
     frame.dispatchEvent(new Event('turbo:frame-render', { bubbles: true }));
   });
+
+  // Review F1: late abandoned async renderer without DOM-mutating teardown must not disturb an intact replacement.
+  it('preserves an intact replacement and its input state when a late abandoned renderer has no teardown or an inert teardown', async () => {
+    for (const lateResult of [undefined, { teardown: jest.fn() }]) {
+      let resolveAbandoned!: (result: unknown) => void;
+      let markAbandonedStarted!: () => void;
+      const abandonedStarted = new Promise<void>((resolve) => {
+        markAbandonedStarted = resolve;
+      });
+      const replacementTeardown = jest.fn();
+      let mountCount = 0;
+
+      const renderer = (props: Record<string, unknown>, _ctx: unknown, domNodeId: string) => {
+        if (props.version === 1) {
+          markAbandonedStarted();
+          return new Promise((resolve) => {
+            resolveAbandoned = resolve;
+          });
+        }
+        mountCount += 1;
+        const container = document.getElementById(domNodeId)!;
+        const input = document.createElement('input');
+        input.id = `${domNodeId}-input`;
+        input.value = 'v2-initial';
+        container.replaceChildren(input);
+        return { teardown: replacementTeardown };
+      };
+
+      const domId = lateResult ? 'late-inert-teardown' : 'late-no-teardown';
+      ComponentRegistry.register({ [`LateInert_${domId}`]: renderer as unknown as RendererFunction });
+      const spec = appendComponentDom(document.body, domId, '{"version":1}');
+      spec.setAttribute('data-component-name', `LateInert_${domId}`);
+
+      const firstRender = renderOrHydrateComponent(spec);
+      // eslint-disable-next-line no-await-in-loop
+      await abandonedStarted;
+
+      const newBody = document.createElement('body');
+      const nextSpec = appendComponentDom(newBody, domId, '{"version":2}');
+      nextSpec.setAttribute('data-component-name', `LateInert_${domId}`);
+      dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody });
+      spec.textContent = '{"version":2}';
+      dispatchPageEvent('turbo:morph');
+
+      // eslint-disable-next-line no-await-in-loop
+      await renderOrHydrateComponent(spec);
+      const liveInput = document.getElementById(`${domId}-input`) as HTMLInputElement;
+      liveInput.value = 'user-typed-state';
+      expect(mountCount).toBe(1);
+
+      resolveAbandoned(lateResult);
+      // eslint-disable-next-line no-await-in-loop
+      await firstRender;
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+
+      expect(mountCount).toBe(1);
+      expect(replacementTeardown).not.toHaveBeenCalled();
+      expect((document.getElementById(`${domId}-input`) as HTMLInputElement).value).toBe('user-typed-state');
+      if (lateResult) {
+        expect(lateResult.teardown).toHaveBeenCalledTimes(1);
+      }
+      unmountAll();
+    }
+  });
+
+  // Review F6: wrapped detail.render must return the custom renderer's return value (e.g. a Promise).
+  it('returns the result of an asynchronous custom detail.render on turbo:before-frame-render', async () => {
+    const rscWindow = window as unknown as Record<string, Record<string, unknown> | undefined>;
+    const frame = document.getElementById('frame') as Element;
+    const newFrame = document.createElement('turbo-frame');
+    let finishAsyncRender!: (value: string) => void;
+    const asyncRender = jest.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          finishAsyncRender = resolve;
+        }),
+    );
+    const detail: { newFrame: Element; render: (current: Element, next: Element) => unknown } = {
+      newFrame,
+      render: asyncRender,
+    };
+
+    frame.dispatchEvent(
+      new CustomEvent('turbo:before-frame-render', { bubbles: true, cancelable: true, detail }),
+    );
+    const key = createEmbeddedPayloadKey('Test', {}, 'async-render-frame');
+    appendComponentDom(frame, 'async-render-frame');
+    rscWindow.REACT_ON_RAILS_RSC_PAYLOADS = { [key]: ['stale'] };
+
+    const resultPromise = detail.render(frame, newFrame);
+    expect(rscWindow.REACT_ON_RAILS_RSC_PAYLOADS).toEqual({});
+    expect(asyncRender).toHaveBeenCalledWith(frame, newFrame);
+    finishAsyncRender('render-complete');
+    await expect(resultPromise).resolves.toBe('render-complete');
+  });
 });

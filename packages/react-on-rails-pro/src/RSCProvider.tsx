@@ -69,7 +69,11 @@ type RSCContextType = {
 
   getRenderRecovery: (promise: Promise<ReactNode>) => RSCRefetchRecovery | undefined;
 
-  retainComponent: (componentName: string, componentProps: unknown) => () => void;
+  retainComponent: (
+    componentName: string,
+    componentProps: unknown,
+    onMorphRefetchError?: (error: unknown) => void,
+  ) => () => void;
 
   /**
    * Per-key successful-payload tokens. Values come from one provider-wide
@@ -169,11 +173,18 @@ export const createRSCProvider = ({
 }) => {
   return ({ children }: { children: ReactNode }) => {
     // Active mounted RSCRoutes and still-pending loads under this provider,
-    // keyed by RSC payload key so a Turbo morph can refetch every shown route once.
+    // keyed by RSC payload key so a Turbo morph can refetch every shown route once
+    // and report production-mode morph refetch failures back to mounted routes.
     const trackedRoutesRef = useRef(
       new Map<
         string,
-        { componentName: string; componentProps: unknown; count: number; inFlight?: Promise<ReactNode> }
+        {
+          componentName: string;
+          componentProps: unknown;
+          count: number;
+          inFlight?: Promise<ReactNode>;
+          errorListeners: Set<(error: unknown) => void>;
+        }
       >(),
     );
     const setInFlightRoute = (
@@ -187,7 +198,13 @@ export const createRSCProvider = ({
         existing.componentProps = componentProps;
         existing.inFlight = promise;
       } else {
-        trackedRoutesRef.current.set(key, { componentName, componentProps, count: 0, inFlight: promise });
+        trackedRoutesRef.current.set(key, {
+          componentName,
+          componentProps,
+          count: 0,
+          inFlight: promise,
+          errorListeners: new Set(),
+        });
       }
     };
     const clearInFlightRoute = (key: string, promise: Promise<ReactNode>) => {
@@ -355,14 +372,17 @@ export const createRSCProvider = ({
     }, []);
 
     const retainComponent = useCallback(
-      (componentName: string, componentProps: unknown) => {
+      (componentName: string, componentProps: unknown, onMorphRefetchError?: (error: unknown) => void) => {
         const key = createRSCPayloadKey(componentName, componentProps);
         const existingRoute = trackedRoutesRef.current.get(key);
         if (existingRoute) {
           existingRoute.count += 1;
           existingRoute.componentProps = componentProps;
+          if (onMorphRefetchError) existingRoute.errorListeners.add(onMorphRefetchError);
         } else {
-          trackedRoutesRef.current.set(key, { componentName, componentProps, count: 1 });
+          const errorListeners = new Set<(error: unknown) => void>();
+          if (onMorphRefetchError) errorListeners.add(onMorphRefetchError);
+          trackedRoutesRef.current.set(key, { componentName, componentProps, count: 1, errorListeners });
         }
         const pinned = fetchRSCPromises.pin(key);
 
@@ -375,6 +395,7 @@ export const createRSCProvider = ({
           const activeRoute = trackedRoutesRef.current.get(key);
           if (activeRoute) {
             activeRoute.count -= 1;
+            if (onMorphRefetchError) activeRoute.errorListeners.delete(onMorphRefetchError);
             if (activeRoute.count <= 0 && !activeRoute.inFlight) {
               trackedRoutesRef.current.delete(key);
             }
@@ -737,10 +758,27 @@ export const createRSCProvider = ({
 
     const refetchAll = useCallback(() => {
       const recoverOnError = process.env.NODE_ENV === 'production';
-      Array.from(trackedRoutesRef.current.values()).forEach(({ componentName, componentProps }) => {
-        void refetchComponent(componentName, componentProps, recoverOnError).catch(() => undefined);
+      // Evict cached payloads for routes that are neither mounted nor currently in flight
+      // (such as hidden tabs or routes whose payload resolved while a sibling suspended their
+      // shared Suspense boundary), so later renders or Suspense retries fetch post-morph data.
+      fetchRSCPromises.evictMatching((key) => !trackedRoutesRef.current.has(key));
+      Array.from(trackedRoutesRef.current.entries()).forEach(([key, { componentName, componentProps }]) => {
+        let sharedRefetchVersion = 0;
+        let notified = false;
+        const notifyFailure = (error: unknown) => {
+          if (!recoverOnError || notified) return;
+          const entry = trackedRoutesRef.current.get(key);
+          if (!entry || refetchVersionsRef.current[key] !== sharedRefetchVersion) return;
+          notified = true;
+          entry.errorListeners.forEach((listener) => listener(error));
+        };
+        const refetchPromise = refetchComponent(componentName, componentProps, recoverOnError, notifyFailure);
+        sharedRefetchVersion = refetchVersionsRef.current[key] ?? 0;
+        void refetchPromise.then((payload) => {
+          if (payload instanceof Error) notifyFailure(payload);
+        }, notifyFailure);
       });
-    }, [refetchComponent]);
+    }, [fetchRSCPromises, refetchComponent]);
 
     useIsomorphicLayoutEffect(() => onRegisterRefetch?.(refetchAll), [refetchAll]);
 

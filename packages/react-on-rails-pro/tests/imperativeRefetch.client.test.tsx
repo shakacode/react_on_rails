@@ -22,6 +22,7 @@ import '@testing-library/jest-dom';
 
 import { createRSCProvider, useRSC } from '../src/RSCProvider.tsx';
 import RSCRoute, { type RSCRouteHandle, useCurrentRSCRoute } from '../src/RSCRoute.tsx';
+import { ServerComponentFetchError } from '../src/ServerComponentFetchError.ts';
 import { flushMacrotasks, getNodeVersion } from './testUtils';
 
 type GetServerComponentArgs = {
@@ -2053,5 +2054,196 @@ class CapturingErrorBoundary extends React.Component<
     });
     await waitFor(() => expect(screen.getByTestId('slow-content')).toHaveTextContent('Fresh post-morph'));
     result.unmount();
+  });
+
+  it('11. onRegisterRefetch invalidates a resolved route waiting behind a suspended sibling in the same Suspense boundary', async () => {
+    const pendingByName: Record<string, Deferred<React.ReactNode>[]> = { RouteA: [], RouteB: [] };
+    getServerComponent = jest.fn((args: GetServerComponentArgs) => {
+      const d = createDeferred<React.ReactNode>();
+      pendingByName[args.componentName].push(d);
+      return d.promise;
+    });
+    let triggerRefetchAll: (() => void) | undefined;
+    RSCProvider = createRSCProvider({
+      getServerComponent,
+      onRegisterRefetch: (refetchAll) => {
+        triggerRefetchAll = refetchAll;
+        return () => {
+          triggerRefetchAll = undefined;
+        };
+      },
+    });
+
+    const result = await renderInAct(
+      <RSCProvider>
+        <Suspense fallback={<div data-testid="fallback">loading…</div>}>
+          <RSCRoute componentName="RouteA" componentProps={{ id: 1 }} />
+          <RSCRoute componentName="RouteB" componentProps={{ id: 2 }} />
+        </Suspense>
+      </RSCProvider>,
+    );
+    expect(screen.getByTestId('fallback')).toBeInTheDocument();
+    expect(pendingByName.RouteA).toHaveLength(1);
+    expect(pendingByName.RouteB).toHaveLength(1);
+
+    // RouteA resolves while RouteB still keeps the shared Suspense boundary suspended, so RouteA
+    // has not yet run its retainComponent layout effect.
+    await act(async () => {
+      pendingByName.RouteA[0].resolve(<div data-testid="route-a">Stale A</div>);
+    });
+    expect(screen.getByTestId('fallback')).toBeInTheDocument();
+
+    // Morph happens before the Suspense boundary commits: RouteA's cached promise must be evicted
+    // and RouteB must be refetched.
+    await act(async () => {
+      triggerRefetchAll!();
+    });
+    expect(pendingByName.RouteB).toHaveLength(2);
+
+    // Finish RouteB so React retries the Suspense boundary; RouteA must miss cache and fetch fresh.
+    await act(async () => {
+      pendingByName.RouteB[0].resolve(<div data-testid="route-b">Stale B</div>);
+      pendingByName.RouteB[1].resolve(<div data-testid="route-b">Fresh B</div>);
+    });
+    await waitFor(() => expect(pendingByName.RouteA).toHaveLength(2));
+
+    await act(async () => {
+      pendingByName.RouteA[1].resolve(<div data-testid="route-a">Fresh A</div>);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('route-a')).toHaveTextContent('Fresh A');
+      expect(screen.getByTestId('route-b')).toHaveTextContent('Fresh B');
+    });
+    result.unmount();
+  });
+
+  it('12. onRegisterRefetch evicts cached inactive routes so returning to them after a morph fetches fresh output', async () => {
+    const versions: Record<string, number> = { tabA: 0, tabB: 0 };
+    getServerComponent = jest.fn((args: GetServerComponentArgs) => {
+      const tab = (args.componentProps as { tab: string }).tab;
+      versions[tab] += 1;
+      return Promise.resolve(<div data-testid={`content-${tab}`}>{`${tab}-v${versions[tab]}`}</div>);
+    });
+    let triggerRefetchAll: (() => void) | undefined;
+    RSCProvider = createRSCProvider({
+      getServerComponent,
+      onRegisterRefetch: (refetchAll) => {
+        triggerRefetchAll = refetchAll;
+        return () => {
+          triggerRefetchAll = undefined;
+        };
+      },
+    });
+
+    function TabbedShell() {
+      const [tab, setTab] = React.useState<'tabA' | 'tabB'>('tabA');
+      return (
+        <div>
+          <button type="button" data-testid="show-a" onClick={() => setTab('tabA')}>
+            A
+          </button>
+          <button type="button" data-testid="show-b" onClick={() => setTab('tabB')}>
+            B
+          </button>
+          <Suspense fallback={null}>
+            <RSCRoute componentName="TabPanel" componentProps={{ tab }} />
+          </Suspense>
+        </div>
+      );
+    }
+
+    const result = await renderInAct(
+      <RSCProvider>
+        <TabbedShell />
+      </RSCProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('content-tabA')).toHaveTextContent('tabA-v1'));
+
+    // Switch to tab B (tab A unmounts, leaving tab A cached in the provider LRU).
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('show-b'));
+    });
+    await waitFor(() => expect(screen.getByTestId('content-tabB')).toHaveTextContent('tabB-v1'));
+
+    // Trigger morph refetch: tab B refetches to v2, and inactive tab A is evicted from cache.
+    await act(async () => {
+      triggerRefetchAll!();
+    });
+    await waitFor(() => expect(screen.getByTestId('content-tabB')).toHaveTextContent('tabB-v2'));
+
+    // Returning to tab A after the morph must issue a fresh request instead of serving stale tabA-v1.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('show-a'));
+    });
+    await waitFor(() => expect(screen.getByTestId('content-tabA')).toHaveTextContent('tabA-v2'));
+    result.unmount();
+  });
+
+  it('13. in production, a failed morph refetch keeps previous content and reports the error through onRefetchError and refetchError', async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      let attempt = 0;
+      getServerComponent = jest.fn((..._args: [GetServerComponentArgs]) => {
+        attempt += 1;
+        if (attempt === 1) {
+          return Promise.resolve(<div data-testid="prod-content">Server v1</div>);
+        }
+        if (attempt === 2) {
+          return Promise.reject(new Error('morph 500'));
+        }
+        return Promise.resolve(<div data-testid="prod-content">Server v2</div>);
+      });
+      let triggerRefetchAll: (() => void) | undefined;
+      RSCProvider = createRSCProvider({
+        getServerComponent,
+        onRegisterRefetch: (refetchAll) => {
+          triggerRefetchAll = refetchAll;
+          return () => {
+            triggerRefetchAll = undefined;
+          };
+        },
+      });
+
+      const onRefetchError = jest.fn();
+      const routeRef = React.createRef<RSCRouteHandle>();
+      const result = await renderInAct(
+        <RSCProvider>
+          <Suspense fallback={null}>
+            <RSCRoute
+              ref={routeRef}
+              componentName="ProdCard"
+              componentProps={{ id: 42 }}
+              onRefetchError={onRefetchError}
+            />
+          </Suspense>
+        </RSCProvider>,
+      );
+
+      await waitFor(() => expect(screen.getByTestId('prod-content')).toHaveTextContent('Server v1'));
+      expect(routeRef.current?.refetchError).toBeNull();
+
+      // Failed morph refetch keeps Server v1 visible and notifies RSCRoute's error surface.
+      await act(async () => {
+        triggerRefetchAll!();
+      });
+      await waitFor(() => {
+        expect(onRefetchError).toHaveBeenCalledTimes(1);
+        expect(routeRef.current?.refetchError).toBeInstanceOf(ServerComponentFetchError);
+      });
+      expect(screen.getByTestId('prod-content')).toHaveTextContent('Server v1');
+
+      // A subsequent successful morph clears refetchError and shows fresh Server v2.
+      await act(async () => {
+        triggerRefetchAll!();
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('prod-content')).toHaveTextContent('Server v2');
+        expect(routeRef.current?.refetchError).toBeNull();
+      });
+      result.unmount();
+    } finally {
+      process.env.NODE_ENV = previousNodeEnv;
+    }
   });
 });

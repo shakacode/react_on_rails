@@ -89,7 +89,7 @@ function turboFrameTarget(event: Event): Element | null {
   return event.target;
 }
 
-type FrameRenderElementFn = (currentElement: Element, newElement: Element) => void;
+type FrameRenderElementFn = (currentElement: Element, newElement: Element) => unknown;
 type TurboBeforeFrameRenderDetail = {
   render?: FrameRenderElementFn;
 };
@@ -131,7 +131,7 @@ function onTurboBeforeFrameRender(event: Event): void {
     const wrapRender = (renderFn: FrameRenderElementFn): FrameRenderElementFn =>
       function wrappedTurboFrameRender(this: unknown, currentElement: Element, newElement: Element) {
         prepareOnce();
-        renderFn.call(this, currentElement, newElement);
+        return renderFn.call(this, currentElement, newElement);
       };
     const descriptor = Object.getOwnPropertyDescriptor(detail, 'render');
     if (descriptor?.configurable !== false) {

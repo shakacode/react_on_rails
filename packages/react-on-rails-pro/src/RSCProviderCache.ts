@@ -185,6 +185,26 @@ export class BoundedLRU<V> {
     this.deleteWithoutEvict(key, true);
   }
 
+  /**
+   * Evict every cached key matching `shouldEvict`, preserving any outstanding
+   * pin counts (so in-flight unpin timers settle cleanly) and invoking `onEvict`
+   * so companion bookkeeping is cleaned in lockstep.
+   */
+  evictMatching(shouldEvict: (key: string) => boolean): void {
+    this.assertNotEvicting('evictMatching');
+    for (const key of Array.from(this.map.keys())) {
+      if (shouldEvict(key)) {
+        this.map.delete(key);
+        this.evicting = true;
+        try {
+          this.onEvict(key);
+        } finally {
+          this.evicting = false;
+        }
+      }
+    }
+  }
+
   unpin(key: string): void {
     this.releasePin(key, true);
   }

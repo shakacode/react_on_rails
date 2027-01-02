@@ -415,4 +415,124 @@ describe('registerDefaultRSCProvider/client hydration parity', () => {
       }
     },
   );
+
+  // Review F3: a crashed registerServerComponent root whose React tree unmounted must not be kept
+  // blank across later morphs — the next morph must remount it with fresh output.
+  (typeof React.use === 'function' ? it : it.skip)(
+    'remounts a crashed registerServerComponent root on the next morph instead of keeping a blank container',
+    async () => {
+      const IsolatedReact = require('react');
+      const rtl = require('@testing-library/react/pure');
+
+      let shouldFail = true;
+      jest.doMock('react-on-rails-rsc/client.browser', () => ({}));
+      jest.doMock('../src/getReactServerComponent.client.ts', () => ({
+        __esModule: true,
+        default: () => () => {
+          if (shouldFail) {
+            const error = new Error('Not found');
+            error.status = 404;
+            return Promise.reject(error);
+          }
+          return Promise.resolve(
+            IsolatedReact.createElement(
+              'div',
+              { 'data-testid': 'recovered-server' },
+              'Recovered after morph',
+            ),
+          );
+        },
+      }));
+
+      const ReactOnRails = require('../src/ReactOnRails.client.ts').default;
+      const registerServerComponent = require('../src/registerServerComponent/client.tsx').default;
+      const { renderOrHydrateComponent, unmountAll } = require('../src/ClientSideRenderer.ts');
+      const { proClientStartup } = require('../src/proClientStartup.ts');
+
+      const addedListeners = [];
+      const originalAddEventListener = document.addEventListener.bind(document);
+      const addEventListenerSpy = jest
+        .spyOn(document, 'addEventListener')
+        .mockImplementation((type, listener, options) => {
+          addedListeners.push([type, listener, options]);
+          return originalAddEventListener(type, listener, options);
+        });
+
+      const onUncaughtError = jest.fn();
+      ReactOnRails.setOptions({ turbo: true, rootErrorHandlers: { onUncaughtError } });
+      // eslint-disable-next-line no-underscore-dangle
+      globalThis.__REACT_ON_RAILS_EVENT_HANDLERS_RAN_ONCE__ = false;
+      proClientStartup();
+      addEventListenerSpy.mockRestore();
+      registerServerComponent('CrashingServer');
+
+      const appendSpec = (parent, domId) => {
+        const spec = document.createElement('script');
+        spec.type = 'application/json';
+        spec.className = 'js-react-on-rails-component';
+        spec.setAttribute('data-component-name', 'CrashingServer');
+        spec.setAttribute('data-dom-id', domId);
+        spec.textContent = JSON.stringify({ id: 1 });
+        parent.appendChild(spec);
+        const rootEl = document.createElement('div');
+        rootEl.id = domId;
+        parent.appendChild(rootEl);
+        return spec;
+      };
+
+      document.body.innerHTML =
+        '<script id="js-react-on-rails-context" type="application/json">{"serverSide":false,"rorPro":true,"rscPayloadGenerationUrlPath":"/rsc_payload"}</script>';
+      const spec = appendSpec(document.body, 'crashing-root');
+
+      try {
+        let caughtCrash;
+        try {
+          await rtl.act(async () => {
+            await renderOrHydrateComponent(spec);
+          });
+        } catch (err) {
+          caughtCrash = err;
+        }
+        expect(caughtCrash || onUncaughtError.mock.calls[0]?.[0]).toBeDefined();
+
+        // Now the server recovers and a page morph arrives with unchanged props.
+        shouldFail = false;
+        const newBody = document.createElement('body');
+        appendSpec(newBody, 'crashing-root');
+        const current = document.getElementById('crashing-root');
+        const next = newBody.querySelector('#crashing-root');
+
+        await rtl.act(async () => {
+          document.documentElement.dispatchEvent(
+            new CustomEvent('turbo:before-render', {
+              bubbles: true,
+              detail: { renderMethod: 'morph', newBody },
+            }),
+          );
+          const notCancelled = current.dispatchEvent(
+            new CustomEvent('turbo:before-morph-element', {
+              bubbles: true,
+              cancelable: true,
+              detail: { currentElement: current, newElement: next },
+            }),
+          );
+          // Must NOT keep the dead crashed root.
+          expect(notCancelled).toBe(true);
+          document.documentElement.dispatchEvent(new CustomEvent('turbo:morph', { bubbles: true }));
+          await renderOrHydrateComponent(spec);
+        });
+
+        await rtl.waitFor(() =>
+          expect(rtl.screen.getByTestId('recovered-server').textContent).toBe('Recovered after morph'),
+        );
+      } finally {
+        addedListeners.forEach(([type, listener, options]) => {
+          document.removeEventListener(type, listener, options);
+        });
+        await rtl.act(() => {
+          unmountAll();
+        });
+      }
+    },
+  );
 });
