@@ -368,7 +368,7 @@ describe('CallbackRegistry', () => {
       }
     });
 
-    it('warns about unused items registered during the page-load warning window even after initialization or earlier consumption', async () => {
+    it('warns about unused items registered during the page-load warning window at the original deadline', async () => {
       const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         const registry = new CallbackRegistry<string>('component');
@@ -379,23 +379,48 @@ describe('CallbackRegistry', () => {
         registry.set('UsedA', 'used-a');
         await expect(usedWait).resolves.toBe('used-a');
 
-        // An earlier unused item is consumed before the window closes, then another unused item registers.
+        // An earlier unused item is consumed midway through the window, then another unused item registers at t=3.
         registry.set('ConsumedBeforeTimeout', 'consumed');
         jest.advanceTimersByTime(2);
         expect(registry.get('ConsumedBeforeTimeout')).toBe('consumed');
 
+        jest.advanceTimersByTime(1); // t=3ms
         registry.set('UnusedInWindow', 'unused');
-        jest.advanceTimersByTime(5);
+        // Still silent before the original t=5ms deadline.
+        jest.advanceTimersByTime(1); // t=4ms
+        expect(warnSpy).not.toHaveBeenCalled();
+
+        // Fires at the exact original t=5ms deadline without extending the window.
+        jest.advanceTimersByTime(1); // t=5ms
         expect(warnSpy).toHaveBeenCalledTimes(1);
         expect(warnSpy).toHaveBeenCalledWith(
           expect.stringContaining("Warning: component 'UnusedInWindow' was registered but never used."),
         );
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
 
-        // After the page-load warning window closes, late registrations on a long-open page do not spawn warning timers.
-        registry.set('LazyBundleUnused', 'unused');
+    it('closes the warning window after page load even when no warning fired, preventing staggered late-bundle warnings', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const registry = new CallbackRegistry<string>('component');
+        const usedWait = registry.getOrWaitForItem('UsedA');
+        registry.set('UsedA', 'used-a');
+        await expect(usedWait).resolves.toBe('used-a');
+
+        // Page loads with zero unused items; advance well past the 5ms window.
+        runPageLoaded();
+        jest.advanceTimersByTime(100);
+        expect(warnSpy).not.toHaveBeenCalled();
+
+        // Staggered late registrations on a long-open page do not arm warning timers or warn prematurely.
+        registry.set('LazyBundleA', 'a');
+        jest.advanceTimersByTime(4);
+        registry.set('LazyBundleB', 'b');
         expect(jest.getTimerCount()).toBe(0);
         jest.advanceTimersByTime(10);
-        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy).not.toHaveBeenCalled();
       } finally {
         warnSpy.mockRestore();
       }

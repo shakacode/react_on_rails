@@ -52,11 +52,18 @@ export function cancelRegistryWait(promise: Promise<unknown> | undefined): void 
 const lifecycleHandlers = new Set<(event: LifecycleEvent) => void>();
 let lifecycleInitialized = false;
 let pageLoaded = false;
+let pageLoadedAt = 0;
 let pageMorphInProgress = false;
 
 function getRegistryTimeout(): number {
   const timeout = getRailsContext()?.componentRegistryTimeout;
   return timeout && timeout > 0 ? timeout : 0;
+}
+
+function remainingLoadWindow(): number {
+  const ms = getRegistryTimeout();
+  if (!ms) return 0;
+  return pageLoaded ? ms - (Date.now() - pageLoadedAt) : ms;
 }
 
 function notifyLifecycle(event: LifecycleEvent): void {
@@ -75,6 +82,7 @@ function ensurePageLifecycleInitialized(): void {
 
     pageMorphInProgress = false;
     pageLoaded = true;
+    pageLoadedAt = Date.now();
     notifyLifecycle(EVENT_LOAD);
   });
 
@@ -128,8 +136,6 @@ export default class CallbackRegistry<T> {
 
   private bound = false;
 
-  private warned = false;
-
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
@@ -145,13 +151,12 @@ export default class CallbackRegistry<T> {
   }
 
   private warnUnused(): void {
-    if (this.warned || this.timer || this.unused.size === 0) return;
-    const ms = getRegistryTimeout();
-    if (!ms) return;
+    if (this.timer || this.unused.size === 0) return;
+    const ms = remainingLoadWindow();
+    if (ms <= 0) return;
 
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      this.warned = true;
       this.unused.forEach((itemName) => {
         console.warn(
           `Warning: ${this.type} '${itemName}' was registered but never used. This may indicate unused code that can be removed.`,
@@ -170,7 +175,7 @@ export default class CallbackRegistry<T> {
       this.waiting.delete(name);
       this.unused.delete(name);
       entries.forEach((entry) => entry.resolve(item));
-    } else if (!wasRegistered && !this.warned) {
+    } else if (!wasRegistered && (!pageLoaded || remainingLoadWindow() > 0)) {
       this.unused.add(name);
       if (this.lifecycle && this.bound && pageLoaded) {
         this.warnUnused();
@@ -198,7 +203,6 @@ export default class CallbackRegistry<T> {
     this.clearTimer();
     this.items.clear();
     this.unused.clear();
-    this.warned = false;
   }
 
   clearWithReject(error: Error): void {
@@ -226,7 +230,6 @@ export default class CallbackRegistry<T> {
           this.warnUnused();
         } else if (event === EVENT_UNLOAD) {
           this.clearTimer();
-          this.warned = false;
           drainWaitMap(this.waiting, (itemName, entry) =>
             entry.reject(
               Object.assign(createNotFoundError(this.type, this.items, itemName), {
