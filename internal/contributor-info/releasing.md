@@ -64,9 +64,10 @@ React on Rails RC. Follow the ordered dependency-promotion gate in the
    - Stamp the version header (e.g., `### [16.5.0] - 2026-03-08`)
    - For `release`: collapse prior `rc`/`beta` sections of the same base version into the new stable section and deduplicate entries (`rc`/`beta` modes leave prior prerelease sections in place so users on an earlier RC can see what changed between RCs)
    - **Automatically commit, push, and open a PR** with the changelog changes
-3. For minor and major releases, add a commit to the changelog PR updating `SECURITY.md`:
-   - "Current support window" table so supported version lines and cutoff dates match the release being shipped
-   - "Last reviewed" date and, when applicable, "Next review due"
+3. Keep the changelog PR `CHANGELOG.md`-only: do **not** update `SECURITY.md` here, because touching
+   `SECURITY.md` on `release/X.Y.Z` stops `script/release` from reusing the accepted RC's ShakaPerf
+   evidence and advertises a support window before the release ships (update `SECURITY.md` on `main`
+   after publication in [step 6](#6-after-release) below)
 4. Review the PR — including that any helper-signature or deploy-order/memory/startup-failure entries
    follow the conventions in `AGENTS.md` → "Changelog" (see "Helper signature changes" and
    "Action-required placement") — verify the computed version, and merge
@@ -756,7 +757,11 @@ The task automatically converts Ruby gem format to npm semver format:
 
 2. If the changelog was updated before release (recommended), verify the GitHub release was auto-created with the correct notes.
 
-3. For a prerelease or historical release that predates the stable changelog gate, if the changelog was NOT
+3. For minor and major releases, open a separate PR on `main` updating `SECURITY.md` with dates taken from the publish day (do not put this commit in the pre-release changelog PR, which breaks RC ShakaPerf evidence reuse on `release/X.Y.Z` and advertises a release before it ships, and keep it separate from the `CHANGELOG.md`-only close-out forward-port PR):
+   - "Current support window" table so supported version lines and cutoff dates match the published release
+   - "Last reviewed" date (publish day) and, when applicable, "Next review due"
+
+4. For a prerelease or historical release that predates the stable changelog gate, if the changelog was NOT
    updated before release, update it now. Current stable releases cannot reach this state because they abort
    before publication:
 
