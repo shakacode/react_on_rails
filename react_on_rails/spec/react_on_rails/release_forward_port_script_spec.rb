@@ -4558,7 +4558,7 @@ RSpec.describe "script/release-forward-port" do
       write_file(repo, "app.txt", "base\n")
       commit_all(repo, "Reset app before release fix")
       write_file(repo, "app.txt", "base\nshared fix\n")
-      commit_all(repo, "Fix release regression (#300)")
+      fix_sha = commit_all(repo, "Fix release regression (#300)")
       git(repo, "checkout", "main")
 
       git_dir = git(repo, "rev-parse", "--git-dir").strip
@@ -4566,7 +4566,7 @@ RSpec.describe "script/release-forward-port" do
       File.write(shallow_path, "#{[base_sha, release_root_sha].sort.join("\n")}\n")
 
       _stdout, stderr, status =
-        run_script(repo, "--source", "release/1.0.1", "--target", "main", "--dry-run")
+        run_script(repo, "--source", "release/1.0.1", "--target", "main", "--only", fix_sha, "--dry-run")
       expect(status).not_to be_success
       expect(stderr).to include("repository history is shallow")
       expect(stderr).to include("git fetch --unshallow")
@@ -4574,9 +4574,209 @@ RSpec.describe "script/release-forward-port" do
       # With complete (non-shallow) history, legitimate patch equivalence still skips.
       File.delete(shallow_path)
       full_out, full_err, full_status =
-        run_script(repo, "--source", "release/1.0.1", "--target", "main", "--dry-run")
+        run_script(repo, "--source", "release/1.0.1", "--target", "main", "--only", fix_sha, "--dry-run")
       expect(full_status).to be_success, full_err
+      expect(full_out).to include("SKIP #{fix_sha[0, 12]}")
       expect(full_out).to include("patch already exists on main according to target history")
+    end
+  end
+
+  it "preserves version-bump safeguards when commit subjects have leading whitespace" do
+    with_release_repo do |repo|
+      git(repo, "checkout", "-b", "release/1.0.1")
+
+      write_file(repo, "react_on_rails/lib/react_on_rails/version.rb", version_file("1.0.1.rc.1"))
+      git(repo, "add", "-A")
+      git(repo, "commit", "--no-gpg-sign", "--cleanup=verbatim", "-m", " Bump version to 1.0.1.rc.1\n")
+      rc_sha = git(repo, "rev-parse", "HEAD").strip
+
+      write_file(repo, "react_on_rails/lib/react_on_rails/version.rb", version_file("1.0.1"))
+      git(repo, "add", "-A")
+      git(repo, "commit", "--no-gpg-sign", "--cleanup=verbatim", "-m", " Bump version to 1.0.1\n")
+      stable_sha = git(repo, "rev-parse", "HEAD").strip
+      git(repo, "checkout", "main")
+
+      dry_out, dry_err, dry_status = run_script(repo, "--source", "release/1.0.1", "--target", "main", "--dry-run")
+      expect(dry_status).to be_success, dry_err
+      expect(dry_out).to include("SKIP #{rc_sha[0, 12]} Bump version to 1.0.1.rc.1")
+      expect(dry_out).to include("rc version bump commit")
+      expect(dry_out).to include("MANUAL #{stable_sha[0, 12]} Bump version to 1.0.1")
+
+      rc_only_out, rc_only_err, rc_only_status =
+        run_script(repo, "--source", "release/1.0.1", "--target", "main", "--only", rc_sha, "--dry-run")
+      expect(rc_only_status).to be_success, rc_only_err
+      expect(rc_only_out).to include("SKIP #{rc_sha[0, 12]} Bump version to 1.0.1.rc.1")
+
+      stable_only_out, stable_only_err, stable_only_status =
+        run_script(repo, "--source", "release/1.0.1", "--target", "main", "--only", stable_sha, "--dry-run")
+      expect(stable_only_status).to be_success, stable_only_err
+      expect(stable_only_out).to include("MANUAL #{stable_sha[0, 12]} Bump version to 1.0.1")
+    end
+  end
+
+  it "matches multi-file historical fixes across chained renames on the target branch" do
+    with_release_repo do |repo|
+      base_a = "a1\na2\na3\na4\na5\n"
+      base_b = "b1\nb2\nb3\nb4\nb5\n"
+      write_file(repo, "a.txt", base_a)
+      write_file(repo, "b.txt", base_b)
+      base_sha = commit_all(repo, "Seed multi-file fixtures")
+
+      git(repo, "checkout", "-b", "release/1.0.1", base_sha)
+      write_file(repo, "a.txt", "#{base_a}fix a\n")
+      write_file(repo, "b.txt", "#{base_b}fix b\n")
+      fix_sha = commit_all(repo, "Apply multi-file release fix")
+
+      git(repo, "checkout", "main")
+      git(repo, "mv", "a.txt", "a2.txt")
+      commit_all(repo, "First rename of a.txt")
+      write_file(repo, "a2.txt", "#{base_a}fix a\n")
+      write_file(repo, "b.txt", "#{base_b}fix b\n")
+      commit_all(repo, "Independently apply multi-file fix")
+      git(repo, "mv", "a2.txt", "a3.txt")
+      commit_all(repo, "Second rename of a.txt")
+
+      check_out, check_err, check_status = run_script(repo, "--source", "release/1.0.1", "--target", "main", "--check")
+      expect(check_status).to be_success, check_err
+      expect(check_out).to include("SKIP #{fix_sha[0, 12]} Apply multi-file release fix")
+      expect(check_out).to include("patch already exists on main according to target history")
+      expect(check_out).to include("CHECK PASSED")
+    end
+  end
+
+  it "matches historical fixes when a later rename reuses or replaces a coexisting path" do
+    with_release_repo do |repo|
+      base_content = "line1\nline2\nline3\nline4\nline5\n"
+      write_file(repo, "app.txt", base_content)
+      base_sha = commit_all(repo, "Seed app file")
+
+      git(repo, "checkout", "-b", "release/1.0.1", base_sha)
+      write_file(repo, "app.txt", "#{base_content}release fix\n")
+      fix_sha = commit_all(repo, "Apply fix to app file")
+
+      # Variant 1: fix + unrelated temporary.txt in one commit, then delete
+      # temporary.txt and rename app.txt -> temporary.txt.
+      git(repo, "checkout", "main")
+      write_file(repo, "app.txt", "#{base_content}release fix\n")
+      write_file(repo, "temporary.txt", "unrelated file content\n")
+      commit_all(repo, "Apply app fix alongside unrelated temporary file")
+      git(repo, "rm", "temporary.txt")
+      commit_all(repo, "Delete temporary file")
+      git(repo, "mv", "app.txt", "temporary.txt")
+      commit_all(repo, "Rename app file onto retired temporary name")
+
+      check_out, check_err, check_status = run_script(repo, "--source", "release/1.0.1", "--target", "main", "--check")
+      expect(check_status).to be_success, check_err
+      expect(check_out).to include("SKIP #{fix_sha[0, 12]} Apply fix to app file")
+      expect(check_out).to include("patch already exists on main according to target history")
+      expect(check_out).to include("CHECK PASSED")
+
+      # Variant 2: fix + similar final.txt in same commit, then remove app.txt so tip diff reports app.txt -> final.txt.
+      git(repo, "checkout", "-b", "coexisting-main", base_sha)
+      write_file(repo, "app.txt", "#{base_content}release fix\n")
+      write_file(repo, "final.txt", "#{base_content}extra copy\n")
+      commit_all(repo, "Apply app fix and seed similar final file")
+      git(repo, "rm", "app.txt")
+      commit_all(repo, "Drop old app path in favor of final file")
+
+      coexist_out, coexist_err, coexist_status =
+        run_script(repo, "--source", "release/1.0.1", "--target", "coexisting-main", "--check")
+      expect(coexist_status).to be_success, coexist_err
+      expect(coexist_out).to include("SKIP #{fix_sha[0, 12]} Apply fix to app file")
+      expect(coexist_out).to include("patch already exists on coexisting-main according to target history")
+      expect(coexist_out).to include("CHECK PASSED")
+    end
+  end
+
+  it "runs the rename fallback when a metadata file such as CHANGELOG.md is renamed on target" do
+    with_release_repo do |repo|
+      base_app = "line1\nline2\nline3\nline4\nline5\n"
+      write_file(repo, "app.txt", base_app)
+      write_file(repo, "CHANGELOG.md", "# Changelog\n\n### [Unreleased]\n\n- Entry 1\n- Entry 2\n- Entry 3\n")
+      base_sha = commit_all(repo, "Seed app and changelog")
+
+      git(repo, "checkout", "-b", "release/1.0.1", base_sha)
+      write_file(repo, "app.txt", "#{base_app}release fix\n")
+      write_file(
+        repo,
+        "CHANGELOG.md",
+        "# Changelog\n\n### [Unreleased]\n\n- Entry 1\n- Entry 2\n- Entry 3\n- Release note\n"
+      )
+      fix_sha = commit_all(repo, "Fix app and update changelog")
+
+      git(repo, "checkout", "main")
+      write_file(repo, "app.txt", "#{base_app}release fix\n")
+      commit_all(repo, "Independently apply app fix without changelog")
+      git(repo, "mv", "CHANGELOG.md", "HISTORY.md")
+      commit_all(repo, "Rename changelog on target")
+
+      check_out, check_err, check_status = run_script(repo, "--source", "release/1.0.1", "--target", "main", "--check")
+      expect(check_status).to be_success, check_err
+      expect(check_out).to include("SKIP #{fix_sha[0, 12]} Fix app and update changelog")
+      expect(check_out).to include("patch already exists on main according to target history")
+      expect(check_out).to include("CHECK PASSED")
+    end
+  end
+
+  it "keeps rename diffs bounded when a short PR token matches many unrelated target commits" do
+    with_release_repo do |repo|
+      base_content = "header0\nline1\nline2\nline3\nline4\nline5\n"
+      write_file(repo, "app.txt", base_content)
+      base_sha = commit_all(repo, "Seed app file")
+
+      git(repo, "checkout", "-b", "release/1.0.1", base_sha)
+      write_file(repo, "app.txt", "#{base_content}release fix\n")
+      fix_sha = commit_all(repo, "Fix release regression (#40)")
+
+      git(repo, "checkout", "main")
+      git(repo, "mv", "app.txt", "renamed.txt")
+      commit_all(repo, "Rename app file on target")
+
+      latest_renamed_content = base_content
+      20.times do |index|
+        if index.even?
+          latest_renamed_content = "header#{index + 1}\nline1\nline2\nline3\nline4\nline5\n"
+          write_file(repo, "renamed.txt", latest_renamed_content)
+        else
+          write_file(repo, "other_#{index}.txt", "unrelated file #{index}\n")
+        end
+        commit_all(repo, "Unrelated target change (##{400 + index})")
+      end
+
+      unported_trace = run_helper_with_git_trace(repo, "--source", "release/1.0.1", "--target", "main", "--dry-run")
+      expect(unported_trace[:exit_code]).to eq(0), unported_trace[:stderr]
+      expect(unported_trace[:stdout]).to include("PICK #{fix_sha[0, 12]} Fix release regression (#40)")
+      unported_rename_diffs =
+        unported_trace[:git_calls].count { |args| args.first == "diff" && args.include?("--find-renames=20%") }
+      expect(unported_rename_diffs).to be <= 6
+      expect(unported_trace[:git_calls].length).to be <= 35
+
+      # Positive control: when one matching commit exists among the broad #40x matches, it still skips cleanly.
+      write_file(repo, "renamed.txt", "#{latest_renamed_content}release fix\n")
+      commit_all(repo, "Apply renamed fix (#4099)")
+
+      ported_trace = run_helper_with_git_trace(repo, "--source", "release/1.0.1", "--target", "main", "--dry-run")
+      expect(ported_trace[:exit_code]).to eq(0), ported_trace[:stderr]
+      expect(ported_trace[:stdout]).to include("SKIP #{fix_sha[0, 12]} Fix release regression (#40)")
+      expect(ported_trace[:stdout]).to include("patch already exists on main according to target history")
+      ported_rename_diffs =
+        ported_trace[:git_calls].count { |args| args.first == "diff" && args.include?("--find-renames=20%") }
+      expect(ported_rename_diffs).to be <= 6
+    end
+  end
+
+  it "fails fast with exit status 2 when --only names a commit outside target..source" do
+    with_release_repo do |repo|
+      _rc_bump_sha, _fix_sha = add_rc_bump_and_fix(repo)
+      main_sha = git(repo, "rev-parse", "main").strip
+
+      trace = run_helper_with_git_trace(
+        repo, "--source", "release/1.0.1", "--target", "main", "--only", main_sha, "--dry-run"
+      )
+
+      expect(trace[:exit_code]).to eq(2)
+      expect(trace[:stderr]).to include("is not in the current main..release/1.0.1 plan")
+      expect(trace[:git_calls].length).to be <= 6
     end
   end
 
