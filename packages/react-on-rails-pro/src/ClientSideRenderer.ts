@@ -164,33 +164,18 @@ function resolvePageUnloadRegistryCancellation(error: unknown): void {
  * MIRROR OF: packages/react-on-rails/src/ClientRenderer.ts (sibling helper). If you change
  * the error-handling logic or log format here, update that copy too.
  */
-function invokeRendererTeardown(
-  teardown: RendererTeardown | undefined,
-  domNodeId: string,
-  catchSync = false,
-): Promise<void> | void {
-  if (!teardown) return undefined;
-  let maybePromise: ReturnType<RendererTeardown>;
-  if (catchSync) {
-    try {
-      maybePromise = teardown();
-    } catch (error: unknown) {
-      console.error(`Error in renderer teardown for dom node "${domNodeId}":`, error);
-      return undefined;
-    }
-  } else {
-    maybePromise = teardown();
-  }
+function invokeRendererTeardown(teardown: RendererTeardown | undefined, domNodeId: string): void {
+  if (!teardown) return;
+  const maybePromise = teardown();
   if (isThenable(maybePromise)) {
     // Detect a thenable with `.then` (Promises/A+) but swallow the rejection via
     // `Promise.resolve(...).catch(...)`: a non-native thenable may lack `.catch`, so calling it
     // directly could itself throw or leave the rejection unhandled. This keeps a failing async
     // teardown from surfacing as an unhandled promise rejection.
-    return Promise.resolve(maybePromise).catch((error: unknown) => {
+    void Promise.resolve(maybePromise).catch((error: unknown) => {
       console.error(`Error in renderer teardown for dom node "${domNodeId}":`, error);
     });
   }
-  return undefined;
 }
 
 // Result of attempting renderer delegation. Pro awaits the renderer inside delegateToRenderer, so it
@@ -248,14 +233,10 @@ const findComponentSpecElement = (domId: string): Element | null =>
     (el) => el.getAttribute('data-dom-id') === domId,
   ) ?? null;
 
-type LateTeardownHandler = (domNode: Element, selfRemount: boolean) => (() => void) | undefined;
-
 class ComponentRenderer {
   private domNodeId: string;
 
   private domNode?: Element;
-
-  private onLateTeardown?: LateTeardownHandler;
 
   // The node holding this component's DOM id when the renderer was created. render() sets `domNode`
   // only after store dependencies resolve; until then this identifies which node the renderer
@@ -282,18 +263,11 @@ class ComponentRenderer {
   // Set when a renderer-owned mount returned a teardown wrapper; run on unmount.
   private rendererTeardown?: RendererTeardown;
 
-  // True while awaiting an async 3-arg renderer function. Used to coordinate recovery if an
-  // earlier renderer dropped by a Turbo morph resolves late on the same live container.
-  private delegating = false;
-
-  private needsRemountAfterLateSibling = false;
-
   private renderPromise?: Promise<void>;
 
-  constructor(domIdOrElement: string | Element, onLateTeardown?: LateTeardownHandler) {
+  constructor(domIdOrElement: string | Element) {
     const domId = getDomId(domIdOrElement);
     this.domNodeId = domId;
-    this.onLateTeardown = onLateTeardown;
     this.state = 'rendering';
     this.initialDomNode = document.getElementById(domId);
     const el = typeof domIdOrElement === 'string' ? findComponentSpecElement(domId) : domIdOrElement;
@@ -359,14 +333,6 @@ class ComponentRenderer {
     return this.state === 'rendered';
   }
 
-  isDelegating(): boolean {
-    return this.delegating;
-  }
-
-  markNeedsRemountAfterLateSibling(): void {
-    this.needsRemountAfterLateSibling = true;
-  }
-
   isKeptByMorph(container: Element, specRoot: Node): boolean {
     return (
       this.rendersInto(container) &&
@@ -376,8 +342,8 @@ class ComponentRenderer {
     );
   }
 
-  streamingIdentifierPrefix(): string {
-    return this.ssrIdentifierPrefix ?? this.domNodeId;
+  streamingIdentifierPrefix(): string | undefined {
+    return this.ssrIdentifierPrefix;
   }
 
   isDetached(): boolean {
@@ -407,13 +373,7 @@ class ComponentRenderer {
           return;
         }
 
-        let delegation: DelegationResult;
-        this.delegating = true;
-        try {
-          delegation = await delegateToRenderer(componentObj, props, railsContext, domNodeId, trace);
-        } finally {
-          this.delegating = false;
-        }
+        const delegation = await delegateToRenderer(componentObj, props, railsContext, domNodeId, trace);
         if (delegation.delegated) {
           // @ts-expect-error The state can change while awaiting delegateToRenderer
           if (this.state === 'unmounted') {
@@ -422,35 +382,11 @@ class ComponentRenderer {
             // so a synchronously-throwing teardown is logged here rather than escaping to render()'s
             // outer catch, which would rethrow it as a misleading "encountered an error while
             // rendering" rejection even though the component is already unmounted.
-            // If a Turbo morph kept this exact DOM node and a replacement renderer now owns it
-            // (or mounts while our teardown is settling), recover that replacement only when the
-            // synchronous teardown invocation itself empties a previously non-empty shared
-            // container (e.g. React's root.unmount()). Checking before any `await` prevents
-            // concurrent replacement updates (such as dismissing a banner while keeping a portal)
-            // from being misclassified; custom teardowns that mutate DOM asynchronously after
-            // awaiting must guard their own container ownership.
-            if (delegation.teardown) {
-              const hadChildrenBeforeTeardown = this.domNode.childNodes.length > 0;
-              const teardownPending = invokeRendererTeardown(delegation.teardown, domNodeId, true);
-              const clearedSynchronously =
-                hadChildrenBeforeTeardown && this.domNode.isConnected && this.domNode.childNodes.length === 0;
-              // Capture the currently-owned replacement before awaiting any async cleanup tail, so
-              // recovery only applies if that exact replacement still owns the emptied container.
-              const recoverDamagedRoot = clearedSynchronously
-                ? this.onLateTeardown?.(this.domNode, false)
-                : undefined;
-              if (teardownPending) await teardownPending;
-              recoverDamagedRoot?.();
+            try {
+              invokeRendererTeardown(delegation.teardown, domNodeId);
+            } catch (teardownError: unknown) {
+              console.error(`Error in renderer teardown for dom node "${domNodeId}":`, teardownError);
             }
-          } else if (
-            this.needsRemountAfterLateSibling &&
-            this.domNode?.isConnected &&
-            this.domNode.childNodes.length === 0
-          ) {
-            const teardownPending = invokeRendererTeardown(delegation.teardown, domNodeId, true);
-            if (teardownPending) await teardownPending;
-            this.state = 'unmounted';
-            this.onLateTeardown?.(this.domNode, true);
           } else {
             this.rendererOwnedMount = true;
             this.rendererTeardown = delegation.teardown;
@@ -506,7 +442,7 @@ class ComponentRenderer {
       this.rendererOwnedMount = false;
       this.rendererTeardown = undefined;
       try {
-        void invokeRendererTeardown(rendererTeardown, this.domNodeId);
+        invokeRendererTeardown(rendererTeardown, this.domNodeId);
       } catch (e: unknown) {
         console.error(`Error in renderer teardown for dom node "${this.domNodeId}":`, e);
       }
@@ -630,43 +566,7 @@ export function renderOrHydrateComponent(domIdOrElement: string | Element) {
     root = undefined;
   }
   if (!root) {
-    let createdRoot!: ComponentRenderer;
-    const onLateTeardown: LateTeardownHandler = (node, selfRemount) => {
-      const currentRoot = renderedRoots.get(domId);
-      if (selfRemount) {
-        if (currentRoot !== createdRoot) return undefined;
-        renderedRoots.delete(domId);
-        if (node.isConnected) void renderOrHydrateComponent(domId).catch(() => undefined);
-        return undefined;
-      }
-      if (
-        !node.isConnected ||
-        !currentRoot ||
-        currentRoot === createdRoot ||
-        !currentRoot.rendersInto(node)
-      ) {
-        return undefined;
-      }
-      const damagedRoot = currentRoot;
-      return () => {
-        if (
-          !node.isConnected ||
-          node.childNodes.length !== 0 ||
-          renderedRoots.get(domId) !== damagedRoot ||
-          !damagedRoot.rendersInto(node)
-        ) {
-          return;
-        }
-        if (damagedRoot.hasRendered()) {
-          damagedRoot.unmount();
-          renderedRoots.delete(domId);
-          void renderOrHydrateComponent(domId).catch(() => undefined);
-        } else if (damagedRoot.isDelegating()) {
-          damagedRoot.markNeedsRemountAfterLateSibling();
-        }
-      };
-    };
-    createdRoot = new ComponentRenderer(domIdOrElement, onLateTeardown);
+    const createdRoot = new ComponentRenderer(domIdOrElement);
     if (!createdRoot.hasStartedRendering()) {
       return Promise.resolve();
     }
@@ -789,8 +689,9 @@ export function keepMountedComponentThroughMorph(container: Element, newContaine
 }
 
 /**
- * Removes React streaming SSR out-of-order Suspense templates (`<div hidden id="${prefix}S:...">`)
- * from incoming morph markup for components that the morph will keep mounted. Otherwise, Idiomorph
+ * Removes React streaming SSR out-of-order Suspense templates (div/table/svg/math segments paired
+ * with `<template id="${prefix}B:...">` or `$RC("${prefix}B:...","${prefix}S:...")`) from incoming
+ * morph markup for streaming components that the morph will keep mounted. Otherwise, Idiomorph
  * indexes `id` attributes inside those hidden templates and moves matching live DOM elements out of
  * the kept React root into the hidden template.
  */
@@ -799,32 +700,49 @@ export function stripStreamedSuspenseTemplatesForKeptComponents(newRoot: Element
   renderedRoots.forEach((root, domNodeId) => {
     const container = document.getElementById(domNodeId);
     if (container && root.isKeptByMorph(container, newRoot)) {
-      keptPrefixes.push(root.streamingIdentifierPrefix());
+      const prefix = root.streamingIdentifierPrefix();
+      if (prefix) keptPrefixes.push(prefix);
     }
   });
   if (keptPrefixes.length === 0) return;
 
-  newRoot.querySelectorAll('[hidden][id], [hidden] [id]').forEach((el) => {
-    const { id } = el;
-    if (
-      keptPrefixes.some(
-        (prefix) => id.startsWith(`${prefix}S:`) && /^[0-9a-f]+$/i.test(id.slice(prefix.length + 2)),
-      )
-    ) {
-      let wrapper = el.parentElement;
-      el.remove();
-      while (
-        wrapper &&
-        wrapper !== newRoot &&
-        wrapper.hasAttribute('hidden') &&
-        wrapper.childNodes.length === 0
-      ) {
-        const nextWrapper = wrapper.parentElement;
-        wrapper.remove();
-        wrapper = nextWrapper;
-      }
-    }
+  const boundaryIds = new Set<string>();
+  newRoot.querySelectorAll('template[id]').forEach((tpl) => {
+    if (tpl.id) boundaryIds.add(tpl.id);
   });
+
+  newRoot
+    .querySelectorAll(
+      'div[hidden][id], table[hidden][id], table[hidden] [id], svg[aria-hidden="true"][id], math[aria-hidden="true"][id]',
+    )
+    .forEach((el) => {
+      const { id } = el;
+      const matchedPrefix = keptPrefixes.find(
+        (prefix) => id.startsWith(`${prefix}S:`) && /^[0-9a-f]+$/i.test(id.slice(prefix.length + 2)),
+      );
+      if (!matchedPrefix) return;
+      const boundaryId = `${matchedPrefix}B:${id.slice(matchedPrefix.length + 2)}`;
+      const tableWrapper = el.closest('table[hidden]');
+      const outerWrapper =
+        tableWrapper && tableWrapper !== newRoot && newRoot.contains(tableWrapper) ? tableWrapper : el;
+      const nextSibling = outerWrapper.nextElementSibling;
+      const hasMatchingReactScript =
+        nextSibling?.tagName === 'SCRIPT' &&
+        (nextSibling.textContent ?? '').includes(`$RC("${boundaryId}","${id}")`);
+      if (!boundaryIds.has(boundaryId) && !hasMatchingReactScript) return;
+      if (outerWrapper === el) {
+        el.remove();
+      } else {
+        let current: Element | null = el;
+        while (current && current !== outerWrapper) {
+          const parent: Element | null = current.parentElement;
+          current.remove();
+          if (!parent || parent.childNodes.length > 0) break;
+          current = parent;
+        }
+        if (outerWrapper.childNodes.length === 0) outerWrapper.remove();
+      }
+    });
 }
 
 function unmountAllComponents(): void {

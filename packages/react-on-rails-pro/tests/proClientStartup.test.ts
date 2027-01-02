@@ -489,61 +489,87 @@ describe('proClientStartup Turbo Frame listeners', () => {
     expect(consumePrefetchedServerComponent(key, {})).toBeUndefined();
   });
 
-  // Issue #5452 item 5: a late async Pro renderer dropped by a morph must not clear its replacement's container.
-  it('recovers the replacement mount when a late async renderer finishes after a page morph replaced it', async () => {
-    let resolveFirst!: (value: { teardown: () => void }) => void;
+  // Issue #5452 item 5: when a morph drops an unfinished async Pro renderer, ClientSideRenderer
+  // invokes its teardown once it resolves (logging sync/async errors) without remounting the
+  // replacement; an ownership-guarded custom async renderer leaves its replacement's state intact.
+  it('invokes a late abandoned async renderer teardown without disturbing an ownership-guarded replacement', async () => {
+    let resolveFirst!: (value: { teardown: () => Promise<void> }) => void;
     let markFirstStarted!: () => void;
     const firstStarted = new Promise<void>((resolve) => {
       markFirstStarted = resolve;
     });
+    let activeToken = 0;
     let callCount = 0;
     const firstTeardown = jest.fn();
-    const secondTeardowns: jest.Mock[] = [];
-    const asyncRenderer: RendererFunction = (_props, _railsContext, domNodeId) => {
-      callCount += 1;
-      const node = domNodeId ? document.getElementById(domNodeId) : null;
-      if (callCount === 1) {
-        return new Promise<{ teardown: () => void }>((resolve) => {
-          resolveFirst = resolve;
-          markFirstStarted();
-        });
-      }
-      if (node) node.innerHTML = '<span>fresh v2</span>';
-      const td = jest.fn(() => {
-        if (node) node.replaceChildren();
+    const replacementTeardown = jest.fn();
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const asyncRenderer: RendererFunction = (_props, _railsContext, domNodeId) => {
+        callCount += 1;
+        activeToken += 1;
+        const myToken = activeToken;
+        const node = domNodeId ? document.getElementById(domNodeId) : null;
+        if (callCount === 1) {
+          return new Promise<{ teardown: () => Promise<void> }>((resolve) => {
+            resolveFirst = resolve;
+            markFirstStarted();
+          });
+        }
+        if (node) {
+          const input = document.createElement('input');
+          input.id = 'guarded-replacement-input';
+          input.value = 'v2-initial';
+          node.replaceChildren(input);
+        }
+        return {
+          teardown: () => {
+            replacementTeardown();
+            if (node && activeToken === myToken) node.replaceChildren();
+          },
+        };
+      };
+      ComponentRegistry.clear();
+      ComponentRegistry.register({ TestComponent: asyncRenderer });
+
+      const spec = appendComponentDom(document.body, 'late-renderer', '{"v":1}');
+      const firstRender = renderOrHydrateComponent(spec);
+      await firstStarted;
+
+      const newPage = document.createElement('body');
+      appendComponentDom(newPage, 'late-renderer', '{"v":2}');
+      dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
+      dispatchPageEvent('turbo:morph');
+
+      spec.textContent = '{"v":2}';
+      await renderOrHydrateComponent(spec);
+      const input = document.getElementById('guarded-replacement-input') as HTMLInputElement;
+      input.value = 'user-typed-state';
+
+      // Late renderer #1 resolves and its async teardown rejects after checking container ownership.
+      firstTeardown.mockImplementation(async () => {
+        if (activeToken === 1) document.getElementById('late-renderer')?.replaceChildren();
+        throw new Error('abandoned teardown warning');
       });
-      secondTeardowns.push(td);
-      return { teardown: td };
-    };
-    ComponentRegistry.clear();
-    ComponentRegistry.register({ TestComponent: asyncRenderer });
+      resolveFirst({ teardown: firstTeardown });
+      await firstRender;
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
 
-    const spec = appendComponentDom(document.body, 'late-renderer', '{"v":1}');
-    const firstRender = renderOrHydrateComponent(spec);
-    await firstStarted;
-
-    const newPage = document.createElement('body');
-    appendComponentDom(newPage, 'late-renderer', '{"v":2}');
-    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
-    dispatchPageEvent('turbo:morph');
-
-    // Replacement mounts into the exact same container kept by the morph.
-    spec.textContent = '{"v":2}';
-    await renderOrHydrateComponent(spec);
-    const container = document.getElementById('late-renderer') as Element;
-    expect(container.innerHTML).toBe('<span>fresh v2</span>');
-
-    // First renderer resolves late and its teardown clears the shared container.
-    firstTeardown.mockImplementation(() => container.replaceChildren());
-    resolveFirst({ teardown: firstTeardown });
-    await firstRender;
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    });
-
-    expect(firstTeardown).toHaveBeenCalledTimes(1);
-    expect(container.innerHTML).toBe('<span>fresh v2</span>');
-    expect(secondTeardowns.at(-1)).not.toHaveBeenCalled();
+      expect(callCount).toBe(2);
+      expect(firstTeardown).toHaveBeenCalledTimes(1);
+      expect(replacementTeardown).not.toHaveBeenCalled();
+      expect((document.getElementById('guarded-replacement-input') as HTMLInputElement).value).toBe(
+        'user-typed-state',
+      );
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        'Error in renderer teardown for dom node "late-renderer":',
+        expect.any(Error),
+      );
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
   });
 
   // Issue #5452 item 6: paused non-morph turbo:before-frame-render must clear payloads of components
@@ -624,87 +650,6 @@ describe('proClientStartup Turbo Frame listeners', () => {
         writable: true,
       });
     }
-  });
-
-  // Issue #5452 item 5 (frame morph + async teardown + concurrent delegating replacement).
-  it('recovers a frame-morph replacement even when the late renderer has an async teardown or the replacement is still delegating', async () => {
-    let resolveFirst!: (value: { teardown: () => Promise<void> }) => void;
-    let markFirstStarted!: () => void;
-    const firstStarted = new Promise<void>((resolve) => {
-      markFirstStarted = resolve;
-    });
-    let resolveSecond!: (value: { teardown: () => void }) => void;
-    let markSecondStarted!: () => void;
-    const secondStarted = new Promise<void>((resolve) => {
-      markSecondStarted = resolve;
-    });
-    let callCount = 0;
-    const firstTeardown = jest.fn();
-    const secondTeardown = jest.fn();
-    const thirdTeardown = jest.fn();
-
-    const asyncRenderer: RendererFunction = (_props, _railsContext, domNodeId) => {
-      callCount += 1;
-      const node = domNodeId ? document.getElementById(domNodeId) : null;
-      if (callCount === 1) {
-        return new Promise<{ teardown: () => Promise<void> }>((resolve) => {
-          resolveFirst = resolve;
-          markFirstStarted();
-        });
-      }
-      if (callCount === 2) {
-        if (node) node.innerHTML = '<span>v2 while delegating</span>';
-        return new Promise<{ teardown: () => void }>((resolve) => {
-          resolveSecond = resolve;
-          markSecondStarted();
-        });
-      }
-      if (node) node.innerHTML = '<span>recovered v2</span>';
-      return { teardown: thirdTeardown };
-    };
-    ComponentRegistry.clear();
-    ComponentRegistry.register({ TestComponent: asyncRenderer });
-
-    const frame = document.getElementById('frame') as Element;
-    const spec = appendComponentDom(frame, 'frame-late', '{"v":1}');
-    const firstRender = renderOrHydrateComponent(spec);
-    await firstStarted;
-
-    // Frame morph drops the unfinished renderer and starts replacement #2 on the same live container.
-    const newFrame = document.createElement('turbo-frame');
-    appendComponentDom(newFrame, 'frame-late', '{"v":2}');
-    frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
-    frame.dispatchEvent(new Event('turbo:before-frame-morph', { bubbles: true }));
-    const container = document.getElementById('frame-late') as Element;
-    expect(dispatchBeforeMorphElement(container, newFrame.querySelector('#frame-late') as Element)).toBe(
-      true,
-    );
-    spec.textContent = '{"v":2}';
-    const secondRender = renderOrHydrateComponent(spec);
-    await secondStarted;
-
-    // Late renderer #1 resolves with a teardown that synchronously empties the shared container
-    // (as React's root.unmount() does) while #2 is still delegating, then completes async cleanup.
-    firstTeardown.mockImplementation(async () => {
-      container.replaceChildren();
-      await Promise.resolve();
-    });
-    resolveFirst({ teardown: firstTeardown });
-    await firstRender;
-    expect(firstTeardown).toHaveBeenCalledTimes(1);
-    expect(container.innerHTML).toBe('');
-
-    // Replacement #2 now finishes delegating; because #1 clobbered the container while #2 was delegating,
-    // ClientSideRenderer tears down #2 and cleanly mounts #3 so the container is not left empty.
-    resolveSecond({ teardown: secondTeardown });
-    await secondRender;
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    });
-
-    expect(secondTeardown).toHaveBeenCalledTimes(1);
-    expect(container.innerHTML).toBe('<span>recovered v2</span>');
-    expect(thirdTeardown).not.toHaveBeenCalled();
   });
 
   // Issue #5452 item 6: app replaces detail.render after our listener ran.
@@ -796,12 +741,16 @@ describe('proClientStartup Turbo Frame listeners', () => {
       renderOrHydrateComponent(frameKeptSpec),
     ]);
 
-    const addHiddenTemplate = (parent: Element, id: string) => {
+    const addHiddenTemplate = (parent: Element, prefix: string, hex: string) => {
+      const id = `${prefix}S:${hex}`;
       const tpl = document.createElement('div');
       tpl.hidden = true;
       tpl.id = id;
       tpl.innerHTML = `<input id="${id}-input" />`;
       parent.appendChild(tpl);
+      const script = document.createElement('script');
+      script.textContent = `$RC("${prefix}B:${hex}","${id}")`;
+      parent.appendChild(script);
       return tpl;
     };
 
@@ -810,11 +759,11 @@ describe('proClientStartup Turbo Frame listeners', () => {
     appendComponentDom(newBody, 'kept-streamed', '{"v":1}');
     appendComponentDom(newBody, 'changed-streamed', '{"v":2}');
     appendComponentDom(newBody, 'added-streamed', '{"v":1}');
-    addHiddenTemplate(newBody, 'kept-prefixS:0');
-    addHiddenTemplate(newBody, 'kept-prefixS:1a');
-    addHiddenTemplate(newBody, 'kept-prefixS:nothex');
-    addHiddenTemplate(newBody, 'changed-prefixS:0');
-    addHiddenTemplate(newBody, 'added-streamedS:0');
+    addHiddenTemplate(newBody, 'kept-prefix', '0');
+    addHiddenTemplate(newBody, 'kept-prefix', '1a');
+    addHiddenTemplate(newBody, 'kept-prefix', 'nothex');
+    addHiddenTemplate(newBody, 'changed-prefix', '0');
+    addHiddenTemplate(newBody, 'added-streamed', '0');
 
     dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody });
 
@@ -829,8 +778,8 @@ describe('proClientStartup Turbo Frame listeners', () => {
     const newFrame = document.createElement('turbo-frame');
     appendComponentDom(newFrame, 'frame-kept-streamed', '{"v":1}');
     appendComponentDom(newFrame, 'frame-added-streamed', '{"v":1}');
-    addHiddenTemplate(newFrame, 'frame-prefixS:0');
-    addHiddenTemplate(newFrame, 'frame-added-streamedS:0');
+    addHiddenTemplate(newFrame, 'frame-prefix', '0');
+    addHiddenTemplate(newFrame, 'frame-added-streamed', '0');
 
     frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
     frame.dispatchEvent(
@@ -843,73 +792,6 @@ describe('proClientStartup Turbo Frame listeners', () => {
     expect(newFrame.querySelector('#frame-prefixS\\:0')).toBeNull();
     expect(newFrame.querySelector('#frame-added-streamedS\\:0')).not.toBeNull();
     frame.dispatchEvent(new Event('turbo:frame-render', { bubbles: true }));
-  });
-
-  // Review F1: late abandoned async renderer without DOM-mutating teardown must not disturb an intact replacement.
-  it('preserves an intact replacement and its input state when a late abandoned renderer has no teardown or an inert teardown', async () => {
-    for (const lateResult of [undefined, { teardown: jest.fn() }]) {
-      let resolveAbandoned!: (result: unknown) => void;
-      let markAbandonedStarted!: () => void;
-      const abandonedStarted = new Promise<void>((resolve) => {
-        markAbandonedStarted = resolve;
-      });
-      const replacementTeardown = jest.fn();
-      let mountCount = 0;
-
-      const renderer = (props: Record<string, unknown>, _ctx: unknown, domNodeId: string) => {
-        if (props.version === 1) {
-          markAbandonedStarted();
-          return new Promise((resolve) => {
-            resolveAbandoned = resolve;
-          });
-        }
-        mountCount += 1;
-        const container = document.getElementById(domNodeId)!;
-        const input = document.createElement('input');
-        input.id = `${domNodeId}-input`;
-        input.value = 'v2-initial';
-        container.replaceChildren(input);
-        return { teardown: replacementTeardown };
-      };
-
-      const domId = lateResult ? 'late-inert-teardown' : 'late-no-teardown';
-      ComponentRegistry.register({ [`LateInert_${domId}`]: renderer as unknown as RendererFunction });
-      const spec = appendComponentDom(document.body, domId, '{"version":1}');
-      spec.setAttribute('data-component-name', `LateInert_${domId}`);
-
-      const firstRender = renderOrHydrateComponent(spec);
-      // eslint-disable-next-line no-await-in-loop
-      await abandonedStarted;
-
-      const newBody = document.createElement('body');
-      const nextSpec = appendComponentDom(newBody, domId, '{"version":2}');
-      nextSpec.setAttribute('data-component-name', `LateInert_${domId}`);
-      dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody });
-      spec.textContent = '{"version":2}';
-      dispatchPageEvent('turbo:morph');
-
-      // eslint-disable-next-line no-await-in-loop
-      await renderOrHydrateComponent(spec);
-      const liveInput = document.getElementById(`${domId}-input`) as HTMLInputElement;
-      liveInput.value = 'user-typed-state';
-      expect(mountCount).toBe(1);
-
-      resolveAbandoned(lateResult);
-      // eslint-disable-next-line no-await-in-loop
-      await firstRender;
-      // eslint-disable-next-line no-await-in-loop
-      await new Promise((resolve) => {
-        setTimeout(resolve, 0);
-      });
-
-      expect(mountCount).toBe(1);
-      expect(replacementTeardown).not.toHaveBeenCalled();
-      expect((document.getElementById(`${domId}-input`) as HTMLInputElement).value).toBe('user-typed-state');
-      if (lateResult) {
-        expect(lateResult.teardown).toHaveBeenCalledTimes(1);
-      }
-      unmountAll();
-    }
   });
 
   // Review F6: wrapped detail.render must return the custom renderer's return value (e.g. a Promise).
@@ -941,82 +823,6 @@ describe('proClientStartup Turbo Frame listeners', () => {
     expect(asyncRender).toHaveBeenCalledWith(frame, newFrame);
     finishAsyncRender('render-complete');
     await expect(resultPromise).resolves.toBe('render-complete');
-  });
-
-  // Review F1 (round 2): an independent DOM update by the intact replacement during an inert async
-  // teardown must not trigger a recovery remount or destroy the replacement's state.
-  it('keeps an intact replacement mounted when it updates its own DOM while an abandoned inert async teardown waits', async () => {
-    let resolveAbandoned!: (result: unknown) => void;
-    let markAbandonedStarted!: () => void;
-    const abandonedStarted = new Promise<void>((resolve) => {
-      markAbandonedStarted = resolve;
-    });
-    let finishInertTeardown!: () => void;
-    const inertAsyncTeardown = jest.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          finishInertTeardown = resolve;
-        }),
-    );
-    const replacementTeardown = jest.fn();
-    let mountCount = 0;
-
-    const renderer = (props: Record<string, unknown>, _ctx: unknown, domNodeId: string) => {
-      if (props.version === 1) {
-        markAbandonedStarted();
-        return new Promise((resolve) => {
-          resolveAbandoned = resolve;
-        });
-      }
-      mountCount += 1;
-      const container = document.getElementById(domNodeId)!;
-      const spinner = document.createElement('span');
-      spinner.id = `${domNodeId}-spinner`;
-      const input = document.createElement('input');
-      input.id = `${domNodeId}-input`;
-      input.value = 'v2-initial';
-      container.replaceChildren(spinner, input);
-      return { teardown: replacementTeardown };
-    };
-
-    ComponentRegistry.register({ LateInertAsync: renderer as unknown as RendererFunction });
-    const spec = appendComponentDom(document.body, 'late-inert-async', '{"version":1}');
-    spec.setAttribute('data-component-name', 'LateInertAsync');
-
-    const firstRender = renderOrHydrateComponent(spec);
-    await abandonedStarted;
-
-    const newBody = document.createElement('body');
-    const nextSpec = appendComponentDom(newBody, 'late-inert-async', '{"version":2}');
-    nextSpec.setAttribute('data-component-name', 'LateInertAsync');
-    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody });
-    spec.textContent = '{"version":2}';
-    dispatchPageEvent('turbo:morph');
-
-    await renderOrHydrateComponent(spec);
-    const liveInput = document.getElementById('late-inert-async-input') as HTMLInputElement;
-    liveInput.value = 'preserved-state';
-
-    // Abandoned renderer finishes and starts its inert async teardown.
-    resolveAbandoned({ teardown: inertAsyncTeardown });
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(inertAsyncTeardown).toHaveBeenCalledTimes(1);
-
-    // While the inert teardown is still waiting, the replacement removes its own loading indicator.
-    document.getElementById('late-inert-async-spinner')!.remove();
-
-    finishInertTeardown();
-    await firstRender;
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    });
-
-    expect(mountCount).toBe(1);
-    expect(replacementTeardown).not.toHaveBeenCalled();
-    expect((document.getElementById('late-inert-async-input') as HTMLInputElement).value).toBe(
-      'preserved-state',
-    );
   });
 
   // Review F9: navigating a frame A -> B while the initial page is still streaming and later
@@ -1061,292 +867,34 @@ describe('proClientStartup Turbo Frame listeners', () => {
     }
   });
 
-  // Review F1 (round 3): a replacement that legitimately keeps its container empty (such as a
-  // portal-only or null-rendering component) must not be remounted when an abandoned inert
-  // asynchronous teardown resolves.
-  it('preserves a portal-only replacement with an empty container when an inert async teardown finishes', async () => {
-    let resolveAbandoned!: (result: unknown) => void;
-    let markAbandonedStarted!: () => void;
-    const abandonedStarted = new Promise<void>((resolve) => {
-      markAbandonedStarted = resolve;
-    });
-    let finishInertTeardown!: () => void;
-    const inertAsyncTeardown = jest.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          finishInertTeardown = resolve;
-        }),
-    );
-    const replacementTeardown = jest.fn();
-    let mountCount = 0;
-
-    const portalHost = document.createElement('div');
-    portalHost.id = 'portal-host';
-    document.body.appendChild(portalHost);
-
-    const renderer = (props: Record<string, unknown>, _ctx: unknown, domNodeId: string) => {
-      if (props.version === 1) {
-        markAbandonedStarted();
-        return new Promise((resolve) => {
-          resolveAbandoned = resolve;
-        });
-      }
-      mountCount += 1;
-      // Leave the component's own container empty and render state into a portal host instead.
-      document.getElementById(domNodeId)!.replaceChildren();
-      const input = document.createElement('input');
-      input.id = 'portal-only-input';
-      input.value = 'portal-initial';
-      portalHost.replaceChildren(input);
-      return {
-        teardown: () => {
-          replacementTeardown();
-          portalHost.replaceChildren();
-        },
-      };
-    };
-
-    ComponentRegistry.register({ LatePortalOnly: renderer as unknown as RendererFunction });
-    const spec = appendComponentDom(document.body, 'late-portal-only', '{"version":1}');
-    spec.setAttribute('data-component-name', 'LatePortalOnly');
-
-    const firstRender = renderOrHydrateComponent(spec);
-    await abandonedStarted;
-
-    const newBody = document.createElement('body');
-    const nextSpec = appendComponentDom(newBody, 'late-portal-only', '{"version":2}');
-    nextSpec.setAttribute('data-component-name', 'LatePortalOnly');
-    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody });
-    spec.textContent = '{"version":2}';
-    dispatchPageEvent('turbo:morph');
-
-    await renderOrHydrateComponent(spec);
-    expect(document.getElementById('late-portal-only')!.childNodes.length).toBe(0);
-    const portalInput = document.getElementById('portal-only-input') as HTMLInputElement;
-    portalInput.value = 'preserved-portal-state';
-
-    resolveAbandoned({ teardown: inertAsyncTeardown });
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(inertAsyncTeardown).toHaveBeenCalledTimes(1);
-
-    finishInertTeardown();
-    await firstRender;
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    });
-
-    expect(mountCount).toBe(1);
-    expect(replacementTeardown).not.toHaveBeenCalled();
-    expect((document.getElementById('portal-only-input') as HTMLInputElement).value).toBe(
-      'preserved-portal-state',
-    );
-  });
-
-  // Review F1 (round 4): a replacement that starts with container content (such as a dismissible
-  // banner) and empties its own container while keeping state in a portal during an inert async
-  // teardown must not be remounted when the inert teardown resolves.
-  it('preserves a replacement that empties its own container during an inert async teardown', async () => {
-    let resolveAbandoned!: (result: unknown) => void;
-    let markAbandonedStarted!: () => void;
-    const abandonedStarted = new Promise<void>((resolve) => {
-      markAbandonedStarted = resolve;
-    });
-    let finishInertTeardown!: () => void;
-    const inertAsyncTeardown = jest.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          finishInertTeardown = resolve;
-        }),
-    );
-    const replacementTeardown = jest.fn();
-    let mountCount = 0;
-
-    const portalHost = document.createElement('div');
-    portalHost.id = 'portal-dismiss-host';
-    document.body.appendChild(portalHost);
-
-    const renderer = (props: Record<string, unknown>, _ctx: unknown, domNodeId: string) => {
-      if (props.version === 1) {
-        markAbandonedStarted();
-        return new Promise((resolve) => {
-          resolveAbandoned = resolve;
-        });
-      }
-      mountCount += 1;
-      // Initially render a dismissible banner in the container and stateful input in a portal.
-      const banner = document.createElement('div');
-      banner.id = 'dismissible-banner';
-      banner.textContent = 'Notice';
-      document.getElementById(domNodeId)!.replaceChildren(banner);
-      const input = document.createElement('input');
-      input.id = 'portal-dismiss-input';
-      input.value = 'portal-initial';
-      portalHost.replaceChildren(input);
-      return {
-        teardown: () => {
-          replacementTeardown();
-          portalHost.replaceChildren();
-        },
-      };
-    };
-
-    ComponentRegistry.register({ LateDismissToEmpty: renderer as unknown as RendererFunction });
-    const spec = appendComponentDom(document.body, 'late-dismiss-empty', '{"version":1}');
-    spec.setAttribute('data-component-name', 'LateDismissToEmpty');
-
-    const firstRender = renderOrHydrateComponent(spec);
-    await abandonedStarted;
-
-    const newBody = document.createElement('body');
-    const nextSpec = appendComponentDom(newBody, 'late-dismiss-empty', '{"version":2}');
-    nextSpec.setAttribute('data-component-name', 'LateDismissToEmpty');
-    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody });
-    spec.textContent = '{"version":2}';
-    dispatchPageEvent('turbo:morph');
-
-    await renderOrHydrateComponent(spec);
-    const portalInput = document.getElementById('portal-dismiss-input') as HTMLInputElement;
-    portalInput.value = 'preserved-after-dismiss';
-
-    // Abandoned renderer resolves and begins its inert async teardown while the banner is present.
-    resolveAbandoned({ teardown: inertAsyncTeardown });
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(inertAsyncTeardown).toHaveBeenCalledTimes(1);
-
-    // While the inert async teardown is pending, the replacement dismisses its banner, leaving its
-    // container empty while its portal remains live.
-    document.getElementById('dismissible-banner')!.remove();
-    expect(document.getElementById('late-dismiss-empty')!.childNodes.length).toBe(0);
-
-    finishInertTeardown();
-    await firstRender;
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    });
-
-    expect(mountCount).toBe(1);
-    expect(replacementTeardown).not.toHaveBeenCalled();
-    expect((document.getElementById('portal-dismiss-input') as HTMLInputElement).value).toBe(
-      'preserved-after-dismiss',
-    );
-  });
-
-  // Review F19 (round 5): if a first abandoned renderer synchronously empties the container and
-  // awaits an async cleanup tail while a second morph replaces renderer #2 with a portal-only
-  // renderer #3, #1's cleanup resolving must not unmount or remount the unrelated renderer #3.
-  it('does not remount an unrelated later replacement when an earlier abandoned teardown finishes its async tail', async () => {
-    let resolveFirst!: (result: unknown) => void;
-    let markFirstStarted!: () => void;
-    const firstStarted = new Promise<void>((resolve) => {
-      markFirstStarted = resolve;
-    });
-    let finishFirstAsyncTail!: () => void;
-    const firstTeardown = jest.fn((domNodeId?: string) => {
-      if (domNodeId) document.getElementById(domNodeId)?.replaceChildren();
-      return new Promise<void>((resolve) => {
-        finishFirstAsyncTail = resolve;
-      });
-    });
-    const thirdTeardown = jest.fn();
-    let thirdMountCount = 0;
-
-    const portalHost = document.createElement('div');
-    portalHost.id = 'portal-third-host';
-    document.body.appendChild(portalHost);
-
-    const renderer = (props: Record<string, unknown>, _ctx: unknown, domNodeId: string) => {
-      if (props.version === 1) {
-        markFirstStarted();
-        return new Promise((resolve) => {
-          resolveFirst = resolve;
-        });
-      }
-      if (props.version === 2) {
-        const node = document.getElementById(domNodeId)!;
-        node.innerHTML = '<span>v2</span>';
-        return { teardown: jest.fn() };
-      }
-      thirdMountCount += 1;
-      // Portal-only third replacement leaves container empty and renders stateful input in portal.
-      document.getElementById(domNodeId)!.replaceChildren();
-      const input = document.createElement('input');
-      input.id = 'portal-third-input';
-      input.value = 'v3-initial';
-      portalHost.replaceChildren(input);
-      return {
-        teardown: () => {
-          thirdTeardown();
-          portalHost.replaceChildren();
-        },
-      };
-    };
-
-    ComponentRegistry.register({ LateThreeStage: renderer as unknown as RendererFunction });
-    const spec = appendComponentDom(document.body, 'late-three-stage', '{"version":1}');
-    spec.setAttribute('data-component-name', 'LateThreeStage');
-
-    const firstRender = renderOrHydrateComponent(spec);
-    await firstStarted;
-
-    // First morph replaces #1 with #2.
-    const body2 = document.createElement('body');
-    const spec2 = appendComponentDom(body2, 'late-three-stage', '{"version":2}');
-    spec2.setAttribute('data-component-name', 'LateThreeStage');
-    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: body2 });
-    spec.textContent = '{"version":2}';
-    dispatchPageEvent('turbo:morph');
-    await renderOrHydrateComponent(spec);
-
-    // #1 resolves, synchronously empties #2's container, and awaits its async cleanup tail.
-    resolveFirst({ teardown: () => firstTeardown('late-three-stage') });
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(firstTeardown).toHaveBeenCalledTimes(1);
-    expect(document.getElementById('late-three-stage')!.childNodes.length).toBe(0);
-
-    // While #1's async cleanup tail is still pending, a second morph replaces #2 with portal-only #3.
-    const body3 = document.createElement('body');
-    const spec3 = appendComponentDom(body3, 'late-three-stage', '{"version":3}');
-    spec3.setAttribute('data-component-name', 'LateThreeStage');
-    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: body3 });
-    dispatchBeforeMorphElement(
-      document.getElementById('late-three-stage')!,
-      body3.querySelector('#late-three-stage')!,
-    );
-    spec.textContent = '{"version":3}';
-    dispatchPageEvent('turbo:morph');
-    await renderOrHydrateComponent(spec);
-    expect(thirdMountCount).toBe(1);
-
-    const portalInput = document.getElementById('portal-third-input') as HTMLInputElement;
-    portalInput.value = 'v3-edited';
-
-    // #1's async tail finishes: #3 was never damaged and must stay mounted with its edited portal state.
-    finishFirstAsyncTail();
-    await firstRender;
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    });
-
-    expect(thirdMountCount).toBe(1);
-    expect(thirdTeardown).not.toHaveBeenCalled();
-    expect((document.getElementById('portal-third-input') as HTMLInputElement).value).toBe('v3-edited');
-  });
-
-  // Review F21 (round 5): a non-component element inside a navigating frame that happens to carry
-  // a `data-dom-id` matching an outside component must not delete or unlink that outside component's
-  // embedded RSC payload stream.
-  it('ignores non-component elements with data-dom-id when clearing embedded payloads for a frame', () => {
+  // Review F21 & F24: non-component elements carrying `data-dom-id` must neither unlink an outside
+  // component's embedded stream nor shadow a component spec during string-id lookup.
+  it('ignores non-component elements with data-dom-id during frame payload cleanup and string-id rendering', async () => {
     const rscWindow = window as unknown as Record<string, Record<string, string[]> | undefined>;
     const frame = document.getElementById('frame') as Element;
-    appendComponentDom(document.body, 'outside-sidebar');
+    const seenProps: Array<Record<string, unknown> | undefined> = [];
+    ComponentRegistry.clear();
+    ComponentRegistry.register({
+      TestComponent: ((props, _railsContext, _domNodeId) => {
+        seenProps.push(props);
+        return { teardown: jest.fn() };
+      }) as RendererFunction,
+    });
+
+    // Preceding unrelated element with matching data-dom-id and non-JSON text.
+    const leadingDecoy = document.createElement('div');
+    leadingDecoy.setAttribute('data-dom-id', 'outside-sidebar');
+    leadingDecoy.textContent = 'not-json-at-all';
+    document.body.prepend(leadingDecoy);
+
+    appendComponentDom(document.body, 'outside-sidebar', '{"ok":true}');
+    await renderOrHydrateComponent('outside-sidebar');
+    expect(seenProps).toEqual([{ ok: true }]);
 
     // Place an unrelated application element with data-dom-id="outside-sidebar" inside the frame.
-    const decoy = document.createElement('div');
-    decoy.setAttribute('data-dom-id', 'outside-sidebar');
-    frame.appendChild(decoy);
+    const frameDecoy = document.createElement('div');
+    frameDecoy.setAttribute('data-dom-id', 'outside-sidebar');
+    frame.appendChild(frameDecoy);
 
     const outsideKey = createEmbeddedPayloadKey('Sidebar', {}, 'outside-sidebar');
     const outsideStreamArray = ['chunk-1'];
@@ -1358,146 +906,6 @@ describe('proClientStartup Turbo Frame listeners', () => {
     expect(rscWindow.REACT_ON_RAILS_RSC_PAYLOADS?.[outsideKey]).toBe(outsideStreamArray);
     outsideStreamArray.push('chunk-2');
     expect(rscWindow.REACT_ON_RAILS_RSC_PAYLOADS?.[outsideKey]).toEqual(['chunk-1', 'chunk-2']);
-  });
-
-  // Review F23 (round 6): if a delegating replacement repopulates its own container after an
-  // abandoned renderer cleared it and before resolving, do not tear down or remount it.
-  it('keeps a delegating replacement that repopulated its container after a late teardown cleared it', async () => {
-    let resolveFirst!: (value: { teardown: () => void }) => void;
-    let markFirstStarted!: () => void;
-    const firstStarted = new Promise<void>((resolve) => {
-      markFirstStarted = resolve;
-    });
-    let resolveSecond!: (value: { teardown: () => void }) => void;
-    let markSecondStarted!: () => void;
-    const secondStarted = new Promise<void>((resolve) => {
-      markSecondStarted = resolve;
-    });
-    let callCount = 0;
-    const secondTeardown = jest.fn();
-
-    const asyncRenderer: RendererFunction = (_props, _railsContext, domNodeId) => {
-      callCount += 1;
-      const node = domNodeId ? document.getElementById(domNodeId) : null;
-      if (callCount === 1) {
-        return new Promise<{ teardown: () => void }>((resolve) => {
-          resolveFirst = resolve;
-          markFirstStarted();
-        });
-      }
-      if (callCount === 2) {
-        if (node) node.innerHTML = '<span>placeholder</span>';
-        return new Promise<{ teardown: () => void }>((resolve) => {
-          resolveSecond = resolve;
-          markSecondStarted();
-        });
-      }
-      throw new Error('Unexpected third mount');
-    };
-    ComponentRegistry.clear();
-    ComponentRegistry.register({ TestComponent: asyncRenderer });
-
-    const frame = document.getElementById('frame') as Element;
-    const spec = appendComponentDom(frame, 'frame-repopulate', '{"v":1}');
-    const firstRender = renderOrHydrateComponent(spec);
-    await firstStarted;
-
-    const newFrame = document.createElement('turbo-frame');
-    appendComponentDom(newFrame, 'frame-repopulate', '{"v":2}');
-    frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
-    frame.dispatchEvent(new Event('turbo:before-frame-morph', { bubbles: true }));
-    const container = document.getElementById('frame-repopulate') as Element;
-    expect(
-      dispatchBeforeMorphElement(container, newFrame.querySelector('#frame-repopulate') as Element),
-    ).toBe(true);
-    spec.textContent = '{"v":2}';
-    const secondRender = renderOrHydrateComponent(spec);
-    await secondStarted;
-
-    // Late renderer #1 clears the container while #2 is still delegating.
-    resolveFirst({
-      teardown: () => {
-        container.replaceChildren();
-      },
-    });
-    await firstRender;
-    expect(container.childNodes.length).toBe(0);
-
-    // Before resolving, #2 renders its final interactive DOM into the container.
-    const input = document.createElement('input');
-    input.id = 'repopulated-input';
-    input.value = 'v2-user-input';
-    container.replaceChildren(input);
-
-    resolveSecond({ teardown: secondTeardown });
-    await secondRender;
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    });
-
-    expect(callCount).toBe(2);
-    expect(secondTeardown).not.toHaveBeenCalled();
-    expect((document.getElementById('repopulated-input') as HTMLInputElement).value).toBe('v2-user-input');
-  });
-
-  // Review F24 (round 6): late-teardown recovery looks up the component spec by domId and must
-  // ignore non-component elements that happen to carry a matching data-dom-id.
-  it('ignores preceding non-component data-dom-id elements when recovering a late-teardown replacement', async () => {
-    let resolveFirst!: (value: { teardown: () => void }) => void;
-    let markFirstStarted!: () => void;
-    const firstStarted = new Promise<void>((resolve) => {
-      markFirstStarted = resolve;
-    });
-    let callCount = 0;
-    const seenProps: Array<Record<string, unknown> | undefined> = [];
-
-    const asyncRenderer: RendererFunction = (props, _railsContext, domNodeId) => {
-      callCount += 1;
-      seenProps.push(props);
-      const node = domNodeId ? document.getElementById(domNodeId) : null;
-      if (callCount === 1) {
-        return new Promise<{ teardown: () => void }>((resolve) => {
-          resolveFirst = resolve;
-          markFirstStarted();
-        });
-      }
-      if (node) node.innerHTML = `<span>v${String(props?.v)}</span>`;
-      return { teardown: jest.fn() };
-    };
-    ComponentRegistry.clear();
-    ComponentRegistry.register({ TestComponent: asyncRenderer });
-
-    // Preceding unrelated element with matching data-dom-id and non-JSON text.
-    const decoy = document.createElement('div');
-    decoy.setAttribute('data-dom-id', 'late-with-decoy');
-    decoy.textContent = 'not-json-at-all';
-    document.body.prepend(decoy);
-
-    const spec = appendComponentDom(document.body, 'late-with-decoy', '{"v":1}');
-    const firstRender = renderOrHydrateComponent(spec);
-    await firstStarted;
-
-    const newBody = document.createElement('body');
-    appendComponentDom(newBody, 'late-with-decoy', '{"v":2}');
-    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody });
-    spec.textContent = '{"v":2}';
-    dispatchPageEvent('turbo:morph');
-    await renderOrHydrateComponent(spec);
-
-    const container = document.getElementById('late-with-decoy') as Element;
-    resolveFirst({
-      teardown: () => {
-        container.replaceChildren();
-      },
-    });
-    await firstRender;
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    });
-
-    expect(callCount).toBe(3);
-    expect(seenProps[2]).toEqual({ v: 2 });
-    expect(container.innerHTML).toBe('<span>v2</span>');
   });
 
   // Review F25 (round 6): recreating a nested frame after streaming finishes must still skip late
@@ -1560,34 +968,48 @@ describe('proClientStartup Turbo Frame listeners', () => {
     }
   });
 
-  // Review F26 (round 6): stripStreamedSuspenseTemplatesForKeptComponents also removes hidden
-  // table/tbody and svg Suspense templates emitted by React streaming SSR.
-  it('strips hidden table and svg streamed Suspense templates for kept components on page morph', async () => {
-    const spec = appendComponentDom(document.body, 'kept-table', '{"v":1}');
-    spec.setAttribute('data-ssr-identifier-prefix', '_T_');
-    await renderOrHydrateComponent(spec);
+  // Review F26 & F28: stripStreamedSuspenseTemplatesForKeptComponents removes React 19's exact
+  // streamed Suspense segment shapes (div, table/tbody/tr, svg, math) while leaving unrelated
+  // application hidden elements untouched.
+  it('strips React 19 table, svg, and math streamed Suspense templates while preserving unrelated hidden markup', async () => {
+    const streamedSpec = appendComponentDom(document.body, 'kept-streamed-all', '{"v":1}');
+    streamedSpec.setAttribute('data-ssr-identifier-prefix', '_T_');
+    // Non-streaming component without data-ssr-identifier-prefix (F28 regression check).
+    const plainSpec = appendComponentDom(document.body, 'cart', '{"v":1}');
+    await Promise.all([renderOrHydrateComponent(streamedSpec), renderOrHydrateComponent(plainSpec)]);
 
     const newBody = document.createElement('body');
-    const nextSpec = appendComponentDom(newBody, 'kept-table', '{"v":1}');
-    nextSpec.setAttribute('data-ssr-identifier-prefix', '_T_');
+    const nextStreamed = appendComponentDom(newBody, 'kept-streamed-all', '{"v":1}');
+    nextStreamed.setAttribute('data-ssr-identifier-prefix', '_T_');
+    appendComponentDom(newBody, 'cart', '{"v":1}');
 
-    const tableTemplate = document.createElement('table');
-    tableTemplate.hidden = true;
-    const tbody = document.createElement('tbody');
-    tbody.id = '_T_S:0';
-    tbody.innerHTML = '<tr><td><input id="row-input" /></td></tr>';
-    tableTemplate.appendChild(tbody);
-    newBody.appendChild(tableTemplate);
-
-    const svgTemplate = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svgTemplate.setAttribute('hidden', '');
-    svgTemplate.id = '_T_S:1';
-    newBody.appendChild(svgTemplate);
+    // Exact segment shapes emitted by React 19 renderToPipeableStream:
+    newBody.insertAdjacentHTML(
+      'beforeend',
+      [
+        '<table hidden id="_T_S:0"><tbody><tr><td>a</td></tr></tbody></table><script>$RC("_T_B:0","_T_S:0")</script>',
+        '<table hidden><tbody id="_T_S:1"><tr><td><input id="row-input" /></td></tr></tbody></table><script>$RC("_T_B:1","_T_S:1")</script>',
+        '<table hidden><tr id="_T_S:2"><td>c</td></tr></table><script>$RC("_T_B:2","_T_S:2")</script>',
+        '<svg aria-hidden="true" style="display:none" id="_T_S:3"><g id="svg-child"></g></svg><script>$RC("_T_B:3","_T_S:3")</script>',
+        '<math aria-hidden="true" style="display:none" id="_T_S:4"><mi>x</mi></math><script>$RC("_T_B:4","_T_S:4")</script>',
+        // Unrelated application hidden elements that must NEVER be deleted:
+        '<section hidden id="cartS:a">App cart section</section>',
+        '<div hidden id="_T_S:f">App hidden div without boundary or $RC script</div>',
+      ].join(''),
+    );
 
     dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody });
 
     expect(newBody.querySelector('#_T_S\\:0')).toBeNull();
-    expect(newBody.querySelector('table[hidden]')).toBeNull();
     expect(newBody.querySelector('#_T_S\\:1')).toBeNull();
+    expect(newBody.querySelector('#_T_S\\:2')).toBeNull();
+    expect(newBody.querySelector('#_T_S\\:3')).toBeNull();
+    expect(newBody.querySelector('#_T_S\\:4')).toBeNull();
+    expect(newBody.querySelector('table[hidden]')).toBeNull();
+    // Unrelated application markup survives intact.
+    expect(newBody.querySelector('#cartS\\:a')?.textContent).toBe('App cart section');
+    expect(newBody.querySelector('#_T_S\\:f')?.textContent).toBe(
+      'App hidden div without boundary or $RC script',
+    );
   });
 });
