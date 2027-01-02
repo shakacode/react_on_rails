@@ -65,19 +65,25 @@ module ReactOnRails
           # Clean up stale files before starting
           FileManager.cleanup_stale_files
 
-          # Try process managers in order of preference
+          # Try process managers in order of preference.
+          # Once an available process manager runs, do not fall through to another
+          # manager on a non-zero exit (for example, Overmind propagates exit 130
+          # when a Procfile process such as the Pro node renderer exits 130 on
+          # SIGINT during `bin/dev kill`, which would otherwise relaunch the app
+          # under Foreman).
           # run_process_if_available returns:
-          #   - true/false (exit status) if process was found and executed
-          #   - nil if process was not found
-          overmind_result = run_process_if_available("overmind", ["start", "-f", procfile])
-          return if overmind_result == true # Overmind ran successfully
+          #   - true if process ran and exited with status 0
+          #   - false if process ran and exited non-zero (or was terminated by a signal)
+          #   - nil if process was not found/available
+          result = nil
+          %w[overmind foreman].each do |manager|
+            result = run_process_if_available(manager, ["start", "-f", procfile])
+            break unless result.nil?
+          end
 
-          foreman_result = run_process_if_available("foreman", ["start", "-f", procfile])
-          return if foreman_result == true # Foreman ran successfully
+          return if result == true
 
-          # If either process was found but exited with error, don't show "not found" message
-          # The process manager itself will have shown its own error message
-          exit 1 if overmind_result == false || foreman_result == false
+          exit 1 if result == false
 
           # Neither process manager was found
           show_process_manager_installation_help

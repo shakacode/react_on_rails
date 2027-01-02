@@ -79,33 +79,11 @@ RSpec.describe ReactOnRails::Dev::ProcessManager do
       described_class.run_with_process_manager("Procfile.dev")
     end
 
-    it "exits silently when overmind is installed but exits with error (foreman not found)" do
+    it "exits without falling back to foreman when overmind runs and exits with error" do
       expect(described_class).to receive(:run_process_if_available)
         .with("overmind", ["start", "-f", "Procfile.dev"]).and_return(false)
-      expect(described_class).to receive(:run_process_if_available)
-        .with("foreman", ["start", "-f", "Procfile.dev"]).and_return(nil)
-      expect(described_class).not_to receive(:show_process_manager_installation_help)
-      expect(described_class).to receive(:exit).with(1).and_raise(SystemExit)
-
-      expect { described_class.run_with_process_manager("Procfile.dev") }.to raise_error(SystemExit)
-    end
-
-    it "exits silently when overmind fails but foreman succeeds" do
-      expect(described_class).to receive(:run_process_if_available)
-        .with("overmind", ["start", "-f", "Procfile.dev"]).and_return(false)
-      expect(described_class).to receive(:run_process_if_available)
-        .with("foreman", ["start", "-f", "Procfile.dev"]).and_return(true)
-      expect(described_class).not_to receive(:show_process_manager_installation_help)
-      expect(described_class).not_to receive(:exit)
-
-      described_class.run_with_process_manager("Procfile.dev")
-    end
-
-    it "exits silently when overmind fails and foreman also fails" do
-      expect(described_class).to receive(:run_process_if_available)
-        .with("overmind", ["start", "-f", "Procfile.dev"]).and_return(false)
-      expect(described_class).to receive(:run_process_if_available)
-        .with("foreman", ["start", "-f", "Procfile.dev"]).and_return(false)
+      expect(described_class).not_to receive(:run_process_if_available)
+        .with("foreman", anything)
       expect(described_class).not_to receive(:show_process_manager_installation_help)
       expect(described_class).to receive(:exit).with(1).and_raise(SystemExit)
 

@@ -3038,6 +3038,180 @@ RSpec.describe ReactOnRails::Dev::ServerManager do
         expect(result).to be true
       end
 
+      # Regression for #5289: when Overmind stops on `bin/dev kill` and a child
+      # process (such as the Pro node renderer on SIGINT) exits 130, Overmind
+      # propagates exit status 130. `bin/dev` must exit cleanly without falling
+      # through to Foreman, leave the app ports free, release `dev-session.json`,
+      # and let a second `bin/dev kill` report nothing running cleanly.
+      it "stops cleanly without falling back to foreman when Overmind exits 130 on kill" do
+        root = app_root("overmind-exit-130")
+        fake_bin = File.join(root, "fake-bin")
+        ready_path = File.join(root, "overmind-ready")
+        foreman_started_path = File.join(root, "foreman-started")
+        FileUtils.mkdir_p(fake_bin)
+        File.write(File.join(root, "Procfile.dev"), "rails: sleep 30\nnode-renderer: sleep 30\n")
+
+        rails_port, renderer_port = TCPServer.open("127.0.0.1", 0) do |first|
+          TCPServer.open("127.0.0.1", 0) { |second| [first.addr[1], second.addr[1]] }
+        end
+
+        overmind_path = File.join(fake_bin, "overmind")
+        File.write(
+          overmind_path,
+          <<~RUBY
+            #!#{RbConfig.ruby}
+            require "socket"
+
+            case ARGV[0]
+            when "--version"
+              exit 0
+            when "quit"
+              UNIXSocket.open(ARGV[2]) { |client| client.puts("quit") }
+              exit 0
+            when "start"
+              servers = [
+                TCPServer.new("127.0.0.1", Integer(ENV.fetch("PORT"), 10)),
+                TCPServer.new("127.0.0.1", Integer(ENV.fetch("RENDERER_PORT"), 10))
+              ]
+              socket_path = File.expand_path(".overmind.sock")
+              unix_server = UNIXServer.new(socket_path)
+              File.write(ENV.fetch("FAKE_OVERMIND_READY_PATH"), Process.pid.to_s)
+
+              loop do
+                client = unix_server.accept
+                command = client.gets&.strip
+                client.close
+                break if command == "quit"
+              end
+
+              servers.each(&:close)
+              unix_server.close
+              File.delete(socket_path) if File.exist?(socket_path)
+              exit 130
+            else
+              exit 1
+            end
+          RUBY
+        )
+        File.chmod(0o755, overmind_path)
+
+        foreman_path = File.join(fake_bin, "foreman")
+        File.write(
+          foreman_path,
+          <<~RUBY
+            #!#{RbConfig.ruby}
+            require "socket"
+
+            case ARGV[0]
+            when "--version", "-v"
+              exit 0
+            when "start"
+              File.write(ENV.fetch("FAKE_FOREMAN_STARTED_PATH"), Process.pid.to_s)
+              servers = [
+                TCPServer.new("127.0.0.1", Integer(ENV.fetch("PORT"), 10)),
+                TCPServer.new("127.0.0.1", Integer(ENV.fetch("RENDERER_PORT"), 10))
+              ]
+              sleep 30
+              servers.each(&:close)
+              exit 0
+            else
+              exit 1
+            end
+          RUBY
+        )
+        File.chmod(0o755, foreman_path)
+
+        lib_dir = File.expand_path("../../../lib", __dir__)
+        dev_runner = <<~RUBY
+          require "react_on_rails/dev"
+
+          ReactOnRails::Dev::ServerManager.send(:with_dev_session) do
+            ReactOnRails::Dev::ProcessManager.run_with_process_manager("Procfile.dev")
+          end
+        RUBY
+
+        previous_path = ENV.fetch("PATH")
+        ENV["PATH"] = "#{fake_bin}:#{previous_path}"
+
+        # Spawn via `sh` as the process-group leader without `exec` so the Ruby
+        # `bin/dev` child does not lead its own process group (`pgid: nil` in
+        # dev-session.json), matching non-job-control background invocations.
+        wrapper_pid = Process.spawn(
+          {
+            "PATH" => ENV.fetch("PATH"),
+            "PORT" => rails_port.to_s,
+            "RENDERER_PORT" => renderer_port.to_s,
+            "FAKE_OVERMIND_READY_PATH" => ready_path,
+            "FAKE_FOREMAN_STARTED_PATH" => foreman_started_path
+          },
+          "/bin/sh", "-c", '"$@" ; exit $?', "sh",
+          RbConfig.ruby, "-I", lib_dir, "-e", dev_runner,
+          chdir: root, pgroup: true, out: File::NULL, err: File::NULL
+        )
+        wrapper_reaped = false
+
+        expect(wait_for do
+          File.exist?(ready_path) && File.socket?(File.join(root, ".overmind.sock")) &&
+            File.exist?(session_path(root))
+        end).to be true
+        recorded_session = JSON.parse(File.read(session_path(root)))
+        expect(recorded_session["pgid"]).to be_nil
+        expect(recorded_session["ports"]).to contain_exactly(rails_port, renderer_port)
+
+        first_status = nil
+        first_output = capture_stdout do
+          Dir.chdir(root) { first_status = described_class.kill_processes }
+        end
+
+        dev_exit_status = nil
+        wait_for do
+          waited_pid, status = Process.wait2(wrapper_pid, Process::WNOHANG)
+          if waited_pid
+            dev_exit_status = status
+            wrapper_reaped = true
+          end
+          wrapper_reaped
+        end
+
+        second_status = nil
+        second_output = capture_stdout do
+          Dir.chdir(root) { second_status = described_class.kill_processes }
+        end
+
+        ports_free = [rails_port, renderer_port].all? do |port|
+          TCPServer.open("127.0.0.1", port) { true }
+        rescue Errno::EADDRINUSE
+          false
+        end
+
+        aggregate_failures do
+          expect(File.exist?(foreman_started_path)).to be(false), "foreman was launched after Overmind exited 130"
+          expect(first_status).to eq(:verified)
+          expect(first_output).to include("verified gone")
+          expect(first_output).not_to include("overmind kill")
+          expect(dev_exit_status&.exitstatus).to eq(1)
+          expect(File.exist?(session_path(root))).to be false
+          expect(ports_free).to be(true), "ports #{rails_port}/#{renderer_port} stayed bound after bin/dev kill"
+          expect(second_status).to eq(:nothing_running)
+          expect(second_output).to include("No development processes owned by this app directory")
+          expect(second_output).not_to include("Refusing to signal anything")
+        end
+      ensure
+        ENV["PATH"] = previous_path if previous_path
+        if wrapper_pid && !wrapper_reaped
+          begin
+            Process.kill("KILL", -wrapper_pid)
+          rescue Errno::ESRCH, Errno::EPERM
+            nil
+          end
+          begin
+            Process.waitpid(wrapper_pid)
+          rescue Errno::ECHILD
+            nil
+          end
+        end
+      end
+
       it "boots the production Overmind launcher, preserves arguments, and reaps the child" do
         root = app_root("real-overmind-launcher")
         fake_bin = File.join(root, "fake-bin")
