@@ -683,10 +683,11 @@ describe('proClientStartup Turbo Frame listeners', () => {
     const secondRender = renderOrHydrateComponent(spec);
     await secondStarted;
 
-    // Late renderer #1 resolves with an async teardown that clears the shared container while #2 is delegating.
+    // Late renderer #1 resolves with a teardown that synchronously empties the shared container
+    // (as React's root.unmount() does) while #2 is still delegating, then completes async cleanup.
     firstTeardown.mockImplementation(async () => {
-      await Promise.resolve();
       container.replaceChildren();
+      await Promise.resolve();
     });
     resolveFirst({ teardown: firstTeardown });
     await firstRender;
@@ -1139,6 +1140,96 @@ describe('proClientStartup Turbo Frame listeners', () => {
     expect(replacementTeardown).not.toHaveBeenCalled();
     expect((document.getElementById('portal-only-input') as HTMLInputElement).value).toBe(
       'preserved-portal-state',
+    );
+  });
+
+  // Review F1 (round 4): a replacement that starts with container content (such as a dismissible
+  // banner) and empties its own container while keeping state in a portal during an inert async
+  // teardown must not be remounted when the inert teardown resolves.
+  it('preserves a replacement that empties its own container during an inert async teardown', async () => {
+    let resolveAbandoned!: (result: unknown) => void;
+    let markAbandonedStarted!: () => void;
+    const abandonedStarted = new Promise<void>((resolve) => {
+      markAbandonedStarted = resolve;
+    });
+    let finishInertTeardown!: () => void;
+    const inertAsyncTeardown = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishInertTeardown = resolve;
+        }),
+    );
+    const replacementTeardown = jest.fn();
+    let mountCount = 0;
+
+    const portalHost = document.createElement('div');
+    portalHost.id = 'portal-dismiss-host';
+    document.body.appendChild(portalHost);
+
+    const renderer = (props: Record<string, unknown>, _ctx: unknown, domNodeId: string) => {
+      if (props.version === 1) {
+        markAbandonedStarted();
+        return new Promise((resolve) => {
+          resolveAbandoned = resolve;
+        });
+      }
+      mountCount += 1;
+      // Initially render a dismissible banner in the container and stateful input in a portal.
+      const banner = document.createElement('div');
+      banner.id = 'dismissible-banner';
+      banner.textContent = 'Notice';
+      document.getElementById(domNodeId)!.replaceChildren(banner);
+      const input = document.createElement('input');
+      input.id = 'portal-dismiss-input';
+      input.value = 'portal-initial';
+      portalHost.replaceChildren(input);
+      return {
+        teardown: () => {
+          replacementTeardown();
+          portalHost.replaceChildren();
+        },
+      };
+    };
+
+    ComponentRegistry.register({ LateDismissToEmpty: renderer as unknown as RendererFunction });
+    const spec = appendComponentDom(document.body, 'late-dismiss-empty', '{"version":1}');
+    spec.setAttribute('data-component-name', 'LateDismissToEmpty');
+
+    const firstRender = renderOrHydrateComponent(spec);
+    await abandonedStarted;
+
+    const newBody = document.createElement('body');
+    const nextSpec = appendComponentDom(newBody, 'late-dismiss-empty', '{"version":2}');
+    nextSpec.setAttribute('data-component-name', 'LateDismissToEmpty');
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody });
+    spec.textContent = '{"version":2}';
+    dispatchPageEvent('turbo:morph');
+
+    await renderOrHydrateComponent(spec);
+    const portalInput = document.getElementById('portal-dismiss-input') as HTMLInputElement;
+    portalInput.value = 'preserved-after-dismiss';
+
+    // Abandoned renderer resolves and begins its inert async teardown while the banner is present.
+    resolveAbandoned({ teardown: inertAsyncTeardown });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(inertAsyncTeardown).toHaveBeenCalledTimes(1);
+
+    // While the inert async teardown is pending, the replacement dismisses its banner, leaving its
+    // container empty while its portal remains live.
+    document.getElementById('dismissible-banner')!.remove();
+    expect(document.getElementById('late-dismiss-empty')!.childNodes.length).toBe(0);
+
+    finishInertTeardown();
+    await firstRender;
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(mountCount).toBe(1);
+    expect(replacementTeardown).not.toHaveBeenCalled();
+    expect((document.getElementById('portal-dismiss-input') as HTMLInputElement).value).toBe(
+      'preserved-after-dismiss',
     );
   });
 });

@@ -172,9 +172,9 @@ export const createRSCProvider = ({
   onRegisterRefetch?: (refetchAll: () => void) => () => void;
 }) => {
   return ({ children }: { children: ReactNode }) => {
-    // Active mounted RSCRoutes and still-pending loads under this provider,
-    // keyed by RSC payload key so a Turbo morph can refetch every shown route once
-    // and report production-mode morph refetch failures back to mounted routes.
+    // Active mounted RSCRoutes under this provider, keyed by RSC payload key so a
+    // Turbo morph can refetch every shown route once and report production-mode
+    // morph refetch failures back to mounted routes.
     const trackedRoutesRef = useRef(
       new Map<
         string,
@@ -182,38 +182,10 @@ export const createRSCProvider = ({
           componentName: string;
           componentProps: unknown;
           count: number;
-          inFlight?: Promise<ReactNode>;
           errorListeners: Set<(error: unknown) => void>;
         }
       >(),
     );
-    const setInFlightRoute = (
-      key: string,
-      componentName: string,
-      componentProps: unknown,
-      promise: Promise<ReactNode>,
-    ) => {
-      const existing = trackedRoutesRef.current.get(key);
-      if (existing) {
-        existing.componentProps = componentProps;
-        existing.inFlight = promise;
-      } else {
-        trackedRoutesRef.current.set(key, {
-          componentName,
-          componentProps,
-          count: 0,
-          inFlight: promise,
-          errorListeners: new Set(),
-        });
-      }
-    };
-    const clearInFlightRoute = (key: string, promise: Promise<ReactNode>) => {
-      const existing = trackedRoutesRef.current.get(key);
-      if (existing?.inFlight === promise) {
-        existing.inFlight = undefined;
-        if (existing.count === 0) trackedRoutesRef.current.delete(key);
-      }
-    };
     // Companion bookkeeping keyed by the same RSC payload key as the promise
     // cache. These are dropped in lockstep when a key is evicted from the LRU so
     // eviction cannot orphan/leak a key's last-successful promise or refetch
@@ -226,6 +198,10 @@ export const createRSCProvider = ({
       [renderRecoveries],
     );
     const refetchVersionsRef = useRef<Record<string, number>>({});
+    // Provider-wide monotonic counter so refetch versions are never recycled across
+    // cache eviction and re-entry (preventing an obsolete rejection from matching a
+    // freshly mounted route's refetch version).
+    const nextRefetchVersionRef = useRef(0);
     // `versions` is a per-cache-key counter held in React state. Bumping it on
     // refetch (inside startTransition) is what makes <RSCRoute> consumers re-
     // render with the new promise from the cache while React keeps the old
@@ -397,7 +373,7 @@ export const createRSCProvider = ({
           if (activeRoute) {
             activeRoute.count -= 1;
             if (onMorphRefetchError) activeRoute.errorListeners.delete(onMorphRefetchError);
-            if (activeRoute.count <= 0 && !activeRoute.inFlight) {
+            if (activeRoute.count <= 0) {
               trackedRoutesRef.current.delete(key);
             }
           }
@@ -542,7 +518,6 @@ export const createRSCProvider = ({
             throw error;
           })
           .finally(() => {
-            clearInFlightRoute(key, promise);
             if (notifyRoutesOnSuccess && !payloadSucceeded && releaseInFlightEvictedSuccessLatch()) {
               evictedSuccessfulPayloadKeys.set(key, true);
             }
@@ -562,7 +537,6 @@ export const createRSCProvider = ({
               terminalFailureRetained ? RSC_PAYLOAD_FAILURE_RETENTION_MS : 0,
             );
           });
-        setInFlightRoute(key, componentName, componentProps, promise);
         fetchRSCPromises.setPinned(key, promise);
         if (notifyRoutesOnSuccess) {
           // Incremented only after setPinned succeeds; the catch block above can
@@ -596,7 +570,8 @@ export const createRSCProvider = ({
         } catch (error) {
           return rejectWithError<ReactNode>(error);
         }
-        refetchVersionsRef.current[key] = (refetchVersionsRef.current[key] ?? 0) + 1;
+        nextRefetchVersionRef.current += 1;
+        refetchVersionsRef.current[key] = nextRefetchVersionRef.current;
         // A Flight root can resolve before a descendant boundary fails. Keep
         // the pre-request payload, not the root that decoding just accepted.
         const previousSuccessfulPromise = lastSuccessfulRSCPromisesRef.current[key];
@@ -705,10 +680,8 @@ export const createRSCProvider = ({
             },
           )
           .finally(() => {
-            clearInFlightRoute(key, promise);
             fetchRSCPromises.unpin(key);
           });
-        setInFlightRoute(key, componentName, componentProps, promise);
         // `setPinned` inserts and pins atomically (pin registered before
         // eviction, but only once the key is live in the map). This both keeps
         // `pin` and the map entry in sync — no orphan pin if a future throw
@@ -759,41 +732,28 @@ export const createRSCProvider = ({
 
     const refetchAll = useCallback(() => {
       const recoverOnError = process.env.NODE_ENV === 'production';
-      // Only mounted routes (count > 0) and first-time pending initial loads (count === 0 with no
-      // prior successful payload) stay active across a morph. Unmounted routes with an outstanding
-      // imperative refetch are inactive and evicted instead of refetched or restored on failure.
-      const activeKeys = new Set<string>();
-      const activeEntries: Array<
-        [string, { componentName: string; componentProps: unknown; mounted: boolean }]
-      > = [];
-      trackedRoutesRef.current.forEach(({ componentName, componentProps, count }, key) => {
-        if (count > 0 || !(key in lastSuccessfulRSCPromisesRef.current)) {
-          activeKeys.add(key);
-          activeEntries.push([key, { componentName, componentProps, mounted: count > 0 }]);
-        } else {
-          trackedRoutesRef.current.delete(key);
-        }
-      });
-      // Evict cached payloads for inactive or uncommitted routes (hidden tabs, routes hidden behind
-      // a re-suspended Suspense sibling, or resolved siblings behind a pending boundary) and bump
-      // provider context in a transition so revealed route fibers re-render and see the cache miss.
+      // Only currently mounted routes (retained via retainComponent) stay active and refetch
+      // in place. Inactive, unmounted, hidden, and still-suspended initial-load keys are evicted
+      // and provider context bumps in a transition so retrying or revealed routes reload through
+      // getComponent with its normal retry and failure-retention behavior.
+      const activeEntries = Array.from(trackedRoutesRef.current.entries());
+      const activeKeys = new Set(activeEntries.map(([key]) => key));
       if (fetchRSCPromises.evictMatching((key) => !activeKeys.has(key))) {
         startTransition(() => {
           setMorphEvictionVersion((v) => v + 1);
         });
       }
-      activeEntries.forEach(([key, { componentName, componentProps, mounted }]) => {
-        const shouldRecover = recoverOnError && mounted;
+      activeEntries.forEach(([key, { componentName, componentProps }]) => {
         let sharedRefetchVersion = 0;
         let notified = false;
         const notifyFailure = (error: unknown) => {
-          if (!shouldRecover || notified) return;
+          if (!recoverOnError || notified) return;
           const entry = trackedRoutesRef.current.get(key);
           if (!entry || refetchVersionsRef.current[key] !== sharedRefetchVersion) return;
           notified = true;
           entry.errorListeners.forEach((listener) => listener(error));
         };
-        const refetchPromise = refetchComponent(componentName, componentProps, shouldRecover, notifyFailure);
+        const refetchPromise = refetchComponent(componentName, componentProps, recoverOnError, notifyFailure);
         sharedRefetchVersion = refetchVersionsRef.current[key] ?? 0;
         void refetchPromise.then((payload) => {
           if (payload instanceof Error) notifyFailure(payload);

@@ -423,20 +423,19 @@ class ComponentRenderer {
             // outer catch, which would rethrow it as a misleading "encountered an error while
             // rendering" rejection even though the component is already unmounted.
             // If a Turbo morph kept this exact DOM node and a replacement renderer now owns it
-            // (or mounts while our async teardown is settling), recover that replacement only when
-            // our late teardown emptied a previously non-empty shared container. This recovers from
-            // React root teardowns that clear the container while leaving intact replacements
-            // (including portal-only/null mounts and replacements making independent DOM updates
-            // during an inert async teardown) untouched.
+            // (or mounts while our teardown is settling), recover that replacement only when the
+            // synchronous teardown invocation itself empties a previously non-empty shared
+            // container (e.g. React's root.unmount()). Checking before any `await` prevents
+            // concurrent replacement updates (such as dismissing a banner while keeping a portal)
+            // from being misclassified; custom teardowns that mutate DOM asynchronously after
+            // awaiting must guard their own container ownership.
             if (delegation.teardown) {
-              const hadChildrenBeforeTeardown = Boolean(this.domNode?.childNodes.length);
+              const hadChildrenBeforeTeardown = this.domNode.childNodes.length > 0;
               const teardownPending = invokeRendererTeardown(delegation.teardown, domNodeId, true);
+              const clearedSynchronously =
+                hadChildrenBeforeTeardown && this.domNode.isConnected && this.domNode.childNodes.length === 0;
               if (teardownPending) await teardownPending;
-              if (
-                hadChildrenBeforeTeardown &&
-                this.domNode?.isConnected &&
-                this.domNode.childNodes.length === 0
-              ) {
+              if (clearedSynchronously && this.domNode.isConnected && this.domNode.childNodes.length === 0) {
                 this.onLateTeardown?.(this.domNode, false);
               }
             }
