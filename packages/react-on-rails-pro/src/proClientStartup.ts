@@ -76,7 +76,7 @@ function reactOnRailsPageUnloaded(): void {
 
 function domIdsWithin(container: Element): string[] {
   const domIds: string[] = [];
-  container.querySelectorAll('[data-dom-id]').forEach((el) => {
+  container.querySelectorAll('.js-react-on-rails-component[data-dom-id]').forEach((el) => {
     const domId = el.getAttribute('data-dom-id');
     if (domId) domIds.push(domId);
   });

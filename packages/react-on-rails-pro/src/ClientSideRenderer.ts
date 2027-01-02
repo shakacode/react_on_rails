@@ -248,7 +248,7 @@ const findComponentSpecElement = (domId: string): Element | null =>
     (el) => el.getAttribute('data-dom-id') === domId,
   ) ?? null;
 
-type LateTeardownHandler = (domNode: Element, selfRemount: boolean) => void;
+type LateTeardownHandler = (domNode: Element, selfRemount: boolean) => (() => void) | undefined;
 
 class ComponentRenderer {
   private domNodeId: string;
@@ -434,10 +434,13 @@ class ComponentRenderer {
               const teardownPending = invokeRendererTeardown(delegation.teardown, domNodeId, true);
               const clearedSynchronously =
                 hadChildrenBeforeTeardown && this.domNode.isConnected && this.domNode.childNodes.length === 0;
+              // Capture the currently-owned replacement before awaiting any async cleanup tail, so
+              // recovery only applies if that exact replacement still owns the emptied container.
+              const recoverDamagedRoot = clearedSynchronously
+                ? this.onLateTeardown?.(this.domNode, false)
+                : undefined;
               if (teardownPending) await teardownPending;
-              if (clearedSynchronously && this.domNode.isConnected && this.domNode.childNodes.length === 0) {
-                this.onLateTeardown?.(this.domNode, false);
-              }
+              recoverDamagedRoot?.();
             }
           } else if (this.needsRemountAfterLateSibling && this.domNode?.isConnected) {
             const teardownPending = invokeRendererTeardown(delegation.teardown, domNodeId, true);
@@ -627,10 +630,10 @@ export function renderOrHydrateComponent(domIdOrElement: string | Element) {
     const onLateTeardown: LateTeardownHandler = (node, selfRemount) => {
       const currentRoot = renderedRoots.get(domId);
       if (selfRemount) {
-        if (currentRoot !== createdRoot) return;
+        if (currentRoot !== createdRoot) return undefined;
         renderedRoots.delete(domId);
         if (node.isConnected) void renderOrHydrateComponent(domId).catch(() => undefined);
-        return;
+        return undefined;
       }
       if (
         !node.isConnected ||
@@ -638,15 +641,26 @@ export function renderOrHydrateComponent(domIdOrElement: string | Element) {
         currentRoot === createdRoot ||
         !currentRoot.rendersInto(node)
       ) {
-        return;
+        return undefined;
       }
-      if (currentRoot.hasRendered()) {
-        currentRoot.unmount();
-        renderedRoots.delete(domId);
-        void renderOrHydrateComponent(domId).catch(() => undefined);
-      } else if (currentRoot.isDelegating()) {
-        currentRoot.markNeedsRemountAfterLateSibling();
-      }
+      const damagedRoot = currentRoot;
+      return () => {
+        if (
+          !node.isConnected ||
+          node.childNodes.length !== 0 ||
+          renderedRoots.get(domId) !== damagedRoot ||
+          !damagedRoot.rendersInto(node)
+        ) {
+          return;
+        }
+        if (damagedRoot.hasRendered()) {
+          damagedRoot.unmount();
+          renderedRoots.delete(domId);
+          void renderOrHydrateComponent(domId).catch(() => undefined);
+        } else if (damagedRoot.isDelegating()) {
+          damagedRoot.markNeedsRemountAfterLateSibling();
+        }
+      };
     };
     createdRoot = new ComponentRenderer(domIdOrElement, onLateTeardown);
     if (!createdRoot.hasStartedRendering()) {
@@ -901,7 +915,7 @@ export function clearRSCPreloadedPayloadsFor(domNodeIds: string[]): void {
   const allKnownDomNodeIds = new Set<string>(renderedRoots.keys());
   domNodeIds.forEach((domNodeId) => allKnownDomNodeIds.add(domNodeId));
   if (typeof document !== 'undefined') {
-    document.querySelectorAll('[data-dom-id]').forEach((el) => {
+    document.querySelectorAll('.js-react-on-rails-component[data-dom-id]').forEach((el) => {
       const domId = el.getAttribute('data-dom-id');
       if (domId) allKnownDomNodeIds.add(domId);
     });

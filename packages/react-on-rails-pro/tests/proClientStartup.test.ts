@@ -1232,4 +1232,131 @@ describe('proClientStartup Turbo Frame listeners', () => {
       'preserved-after-dismiss',
     );
   });
+
+  // Review F19 (round 5): if a first abandoned renderer synchronously empties the container and
+  // awaits an async cleanup tail while a second morph replaces renderer #2 with a portal-only
+  // renderer #3, #1's cleanup resolving must not unmount or remount the unrelated renderer #3.
+  it('does not remount an unrelated later replacement when an earlier abandoned teardown finishes its async tail', async () => {
+    let resolveFirst!: (result: unknown) => void;
+    let markFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve;
+    });
+    let finishFirstAsyncTail!: () => void;
+    const firstTeardown = jest.fn((domNodeId?: string) => {
+      if (domNodeId) document.getElementById(domNodeId)?.replaceChildren();
+      return new Promise<void>((resolve) => {
+        finishFirstAsyncTail = resolve;
+      });
+    });
+    const thirdTeardown = jest.fn();
+    let thirdMountCount = 0;
+
+    const portalHost = document.createElement('div');
+    portalHost.id = 'portal-third-host';
+    document.body.appendChild(portalHost);
+
+    const renderer = (props: Record<string, unknown>, _ctx: unknown, domNodeId: string) => {
+      if (props.version === 1) {
+        markFirstStarted();
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      if (props.version === 2) {
+        const node = document.getElementById(domNodeId)!;
+        node.innerHTML = '<span>v2</span>';
+        return { teardown: jest.fn() };
+      }
+      thirdMountCount += 1;
+      // Portal-only third replacement leaves container empty and renders stateful input in portal.
+      document.getElementById(domNodeId)!.replaceChildren();
+      const input = document.createElement('input');
+      input.id = 'portal-third-input';
+      input.value = 'v3-initial';
+      portalHost.replaceChildren(input);
+      return {
+        teardown: () => {
+          thirdTeardown();
+          portalHost.replaceChildren();
+        },
+      };
+    };
+
+    ComponentRegistry.register({ LateThreeStage: renderer as unknown as RendererFunction });
+    const spec = appendComponentDom(document.body, 'late-three-stage', '{"version":1}');
+    spec.setAttribute('data-component-name', 'LateThreeStage');
+
+    const firstRender = renderOrHydrateComponent(spec);
+    await firstStarted;
+
+    // First morph replaces #1 with #2.
+    const body2 = document.createElement('body');
+    const spec2 = appendComponentDom(body2, 'late-three-stage', '{"version":2}');
+    spec2.setAttribute('data-component-name', 'LateThreeStage');
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: body2 });
+    spec.textContent = '{"version":2}';
+    dispatchPageEvent('turbo:morph');
+    await renderOrHydrateComponent(spec);
+
+    // #1 resolves, synchronously empties #2's container, and awaits its async cleanup tail.
+    resolveFirst({ teardown: () => firstTeardown('late-three-stage') });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(firstTeardown).toHaveBeenCalledTimes(1);
+    expect(document.getElementById('late-three-stage')!.childNodes.length).toBe(0);
+
+    // While #1's async cleanup tail is still pending, a second morph replaces #2 with portal-only #3.
+    const body3 = document.createElement('body');
+    const spec3 = appendComponentDom(body3, 'late-three-stage', '{"version":3}');
+    spec3.setAttribute('data-component-name', 'LateThreeStage');
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: body3 });
+    dispatchBeforeMorphElement(
+      document.getElementById('late-three-stage')!,
+      body3.querySelector('#late-three-stage')!,
+    );
+    spec.textContent = '{"version":3}';
+    dispatchPageEvent('turbo:morph');
+    await renderOrHydrateComponent(spec);
+    expect(thirdMountCount).toBe(1);
+
+    const portalInput = document.getElementById('portal-third-input') as HTMLInputElement;
+    portalInput.value = 'v3-edited';
+
+    // #1's async tail finishes: #3 was never damaged and must stay mounted with its edited portal state.
+    finishFirstAsyncTail();
+    await firstRender;
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(thirdMountCount).toBe(1);
+    expect(thirdTeardown).not.toHaveBeenCalled();
+    expect((document.getElementById('portal-third-input') as HTMLInputElement).value).toBe('v3-edited');
+  });
+
+  // Review F21 (round 5): a non-component element inside a navigating frame that happens to carry
+  // a `data-dom-id` matching an outside component must not delete or unlink that outside component's
+  // embedded RSC payload stream.
+  it('ignores non-component elements with data-dom-id when clearing embedded payloads for a frame', () => {
+    const rscWindow = window as unknown as Record<string, Record<string, string[]> | undefined>;
+    const frame = document.getElementById('frame') as Element;
+    appendComponentDom(document.body, 'outside-sidebar');
+
+    // Place an unrelated application element with data-dom-id="outside-sidebar" inside the frame.
+    const decoy = document.createElement('div');
+    decoy.setAttribute('data-dom-id', 'outside-sidebar');
+    frame.appendChild(decoy);
+
+    const outsideKey = createEmbeddedPayloadKey('Sidebar', {}, 'outside-sidebar');
+    const outsideStreamArray = ['chunk-1'];
+    rscWindow.REACT_ON_RAILS_RSC_PAYLOADS = { [outsideKey]: outsideStreamArray };
+
+    navigateFrame(frame, 'frame-new');
+
+    // The outside component's payload stream must stay intact with the exact same array identity.
+    expect(rscWindow.REACT_ON_RAILS_RSC_PAYLOADS?.[outsideKey]).toBe(outsideStreamArray);
+    outsideStreamArray.push('chunk-2');
+    expect(rscWindow.REACT_ON_RAILS_RSC_PAYLOADS?.[outsideKey]).toEqual(['chunk-1', 'chunk-2']);
+  });
 });

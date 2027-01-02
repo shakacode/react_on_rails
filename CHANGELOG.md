@@ -32,8 +32,8 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   morphs when given a fixed `id:` and unchanged props, refetching active routes in a React transition once the morph
   completes so client state survives. Post-morph fetches skip partial embedded RSC payloads and request full payloads
   over HTTP, and Turbo Frame renders now clear prefetched payloads, defer cleanup across paused non-morph renders,
-  recover from late async renderers on a shared container, and skip partial embedded payloads when navigating while the
-  initial page is still streaming.
+  recover when a late async renderer synchronously clears a shared container, and skip partial embedded payloads when
+  navigating while the initial page is still streaming.
   Fixes [Issue 5452](https://github.com/shakacode/react_on_rails/issues/5452).
 
 - **[Pro]** **Node Renderer Sentry integration supports `@sentry/node` 11**: The optional peer range now allows
