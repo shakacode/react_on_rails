@@ -983,7 +983,8 @@ describe('proClientStartup Turbo Frame listeners', () => {
     nextStreamed.setAttribute('data-ssr-identifier-prefix', '_T_');
     appendComponentDom(newBody, 'cart', '{"v":1}');
 
-    // Exact segment shapes emitted by React 19 renderToPipeableStream:
+    // Exact segment shapes emitted by React 19 renderToPipeableStream, including partially-flushed
+    // `P:` / `$RS` segments nested inside an earlier `S:` segment:
     newBody.insertAdjacentHTML(
       'beforeend',
       [
@@ -992,6 +993,8 @@ describe('proClientStartup Turbo Frame listeners', () => {
         '<table hidden><tr id="_T_S:2"><td>c</td></tr></table><script>$RC("_T_B:2","_T_S:2")</script>',
         '<svg aria-hidden="true" style="display:none" id="_T_S:3"><g id="svg-child"></g></svg><script>$RC("_T_B:3","_T_S:3")</script>',
         '<math aria-hidden="true" style="display:none" id="_T_S:4"><mi>x</mi></math><script>$RC("_T_B:4","_T_S:4")</script>',
+        '<div hidden id="_T_S:5"><section><template id="_T_P:6"></template></section></div><script>$RC("_T_B:5","_T_S:5")</script>',
+        '<div hidden id="_T_S:6"><input id="partial-flush-input" /></div><script>$RS("_T_S:6","_T_P:6")</script>',
         // Unrelated application hidden elements that must NEVER be deleted:
         '<section hidden id="cartS:a">App cart section</section>',
         '<div hidden id="_T_S:f">App hidden div without boundary or $RC script</div>',
@@ -1005,6 +1008,8 @@ describe('proClientStartup Turbo Frame listeners', () => {
     expect(newBody.querySelector('#_T_S\\:2')).toBeNull();
     expect(newBody.querySelector('#_T_S\\:3')).toBeNull();
     expect(newBody.querySelector('#_T_S\\:4')).toBeNull();
+    expect(newBody.querySelector('#_T_S\\:5')).toBeNull();
+    expect(newBody.querySelector('#_T_S\\:6')).toBeNull();
     expect(newBody.querySelector('table[hidden]')).toBeNull();
     // Unrelated application markup survives intact.
     expect(newBody.querySelector('#cartS\\:a')?.textContent).toBe('App cart section');

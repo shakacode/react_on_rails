@@ -690,10 +690,11 @@ export function keepMountedComponentThroughMorph(container: Element, newContaine
 
 /**
  * Removes React streaming SSR out-of-order Suspense templates (div/table/svg/math segments paired
- * with `<template id="${prefix}B:...">` or `$RC("${prefix}B:...","${prefix}S:...")`) from incoming
- * morph markup for streaming components that the morph will keep mounted. Otherwise, Idiomorph
- * indexes `id` attributes inside those hidden templates and moves matching live DOM elements out of
- * the kept React root into the hidden template.
+ * with `<template id="${prefix}B:...">` / `<template id="${prefix}P:...">` or adjacent
+ * `$RC(...)` / `$RS(...)` scripts) from incoming morph markup for streaming components that the
+ * morph will keep mounted. Otherwise, Idiomorph indexes `id` attributes inside those hidden
+ * templates and moves matching live DOM elements out of the kept React root into the hidden
+ * template.
  */
 export function stripStreamedSuspenseTemplatesForKeptComponents(newRoot: Element): void {
   const keptPrefixes: string[] = [];
@@ -706,9 +707,12 @@ export function stripStreamedSuspenseTemplatesForKeptComponents(newRoot: Element
   });
   if (keptPrefixes.length === 0) return;
 
-  const boundaryIds = new Set<string>();
+  // Collect every React streaming template placeholder (`B:` boundary and `P:` partial-flush
+  // segment) before removing any segment, since an earlier `S:` segment can contain a `P:`
+  // template for a later nested `S:` segment.
+  const templateIds = new Set<string>();
   newRoot.querySelectorAll('template[id]').forEach((tpl) => {
-    if (tpl.id) boundaryIds.add(tpl.id);
+    if (tpl.id) templateIds.add(tpl.id);
   });
 
   newRoot
@@ -721,15 +725,18 @@ export function stripStreamedSuspenseTemplatesForKeptComponents(newRoot: Element
         (prefix) => id.startsWith(`${prefix}S:`) && /^[0-9a-f]+$/i.test(id.slice(prefix.length + 2)),
       );
       if (!matchedPrefix) return;
-      const boundaryId = `${matchedPrefix}B:${id.slice(matchedPrefix.length + 2)}`;
+      const hex = id.slice(matchedPrefix.length + 2);
+      const boundaryId = `${matchedPrefix}B:${hex}`;
+      const placeholderId = `${matchedPrefix}P:${hex}`;
       const tableWrapper = el.closest('table[hidden]');
       const outerWrapper =
         tableWrapper && tableWrapper !== newRoot && newRoot.contains(tableWrapper) ? tableWrapper : el;
       const nextSibling = outerWrapper.nextElementSibling;
+      const scriptText = nextSibling?.tagName === 'SCRIPT' ? (nextSibling.textContent ?? '') : '';
       const hasMatchingReactScript =
-        nextSibling?.tagName === 'SCRIPT' &&
-        (nextSibling.textContent ?? '').includes(`$RC("${boundaryId}","${id}")`);
-      if (!boundaryIds.has(boundaryId) && !hasMatchingReactScript) return;
+        scriptText.includes(`$RC("${boundaryId}","${id}")`) ||
+        scriptText.includes(`$RS("${id}","${placeholderId}")`);
+      if (!templateIds.has(boundaryId) && !templateIds.has(placeholderId) && !hasMatchingReactScript) return;
       if (outerWrapper === el) {
         el.remove();
       } else {
