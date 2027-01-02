@@ -423,5 +423,37 @@ describe('CallbackRegistry', () => {
         warnSpy.mockRestore();
       }
     });
+
+    it('gives each staggered unused registration its own full timeout window before warning', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const registry = new CallbackRegistry<string>('component');
+        runPageLoaded();
+        // Initialize lifecycle on this registry.
+        const initWait = registry.getOrWaitForItem('InitComp');
+        registry.set('InitComp', 'init');
+        await expect(initWait).resolves.toBe('init');
+
+        // UnusedA registers at t=0 (deadline t=5); LateB registers at t=4 (deadline t=9).
+        registry.set('UnusedA', 'unused-a');
+        jest.advanceTimersByTime(4);
+        registry.set('LateB', 'late-b');
+
+        // At t=5, only UnusedA warns; LateB is only 1ms old and must not warn yet.
+        jest.advanceTimersByTime(1);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining("Warning: component 'UnusedA' was registered but never used."),
+        );
+
+        // Consuming LateB at t=6 (within its own 5ms window) cancels its warning completely.
+        jest.advanceTimersByTime(1);
+        expect(registry.get('LateB')).toBe('late-b');
+        jest.advanceTimersByTime(10);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
   });
 });

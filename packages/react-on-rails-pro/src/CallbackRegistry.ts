@@ -29,7 +29,6 @@ type WaitingEntry<T> = {
 type PageLifecycleListener = {
   onPageLoaded: () => void;
   onPageUnloaded: () => void;
-  onPageMorph: () => void;
 };
 
 export const PAGE_UNLOAD_REGISTRY_ERROR_NAME = 'ReactOnRailsProPageUnloadRegistryError';
@@ -92,7 +91,6 @@ export function resetRegistriesForPageMorph(): void {
   pageMorphInProgress = true;
   pageLoaded = false;
   ensurePageLifecycleInitialized();
-  pageLifecycleListeners.forEach((listener) => listener.onPageMorph());
 }
 
 export default class CallbackRegistry<T> {
@@ -104,11 +102,9 @@ export default class CallbackRegistry<T> {
 
   private waitTimers = new Map<WaitingEntry<T>, ReturnType<typeof setTimeout>>();
 
-  private notUsedItems = new Set<string>();
+  private notUsedItems = new Map<string, ReturnType<typeof setTimeout> | undefined>();
 
   private timeoutEventsInitialized = false;
-
-  private unusedItemsTimeoutId?: ReturnType<typeof setTimeout>;
 
   constructor(
     registryType: string,
@@ -117,36 +113,43 @@ export default class CallbackRegistry<T> {
     this.registryType = registryType;
   }
 
-  private clearUnusedItemsTimeout(): void {
-    if (this.unusedItemsTimeoutId === undefined) return;
-
-    clearTimeout(this.unusedItemsTimeoutId);
-    this.unusedItemsTimeoutId = undefined;
+  private clearUnusedItemTimers(): void {
+    this.notUsedItems.forEach((timeoutId, itemName) => {
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+        this.notUsedItems.set(itemName, undefined);
+      }
+    });
   }
 
   private markItemUsed(name: string): void {
-    this.notUsedItems.delete(name);
-    if (this.notUsedItems.size === 0) {
-      this.clearUnusedItemsTimeout();
+    const timeoutId = this.notUsedItems.get(name);
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId);
     }
+    this.notUsedItems.delete(name);
   }
 
-  private scheduleUnusedItemsWarning(): void {
-    if (this.notUsedItems.size === 0) return;
+  private scheduleUnusedItemWarning(name: string): void {
+    if (!this.notUsedItems.has(name) || this.notUsedItems.get(name) !== undefined) return;
 
     const registryTimeout = getRailsContext()?.componentRegistryTimeout;
     if (!registryTimeout || registryTimeout <= 0) return;
 
-    this.clearUnusedItemsTimeout();
-    this.unusedItemsTimeoutId = setTimeout(() => {
-      this.unusedItemsTimeoutId = undefined;
-      this.notUsedItems.forEach((itemName) => {
-        console.warn(
-          `Warning: ${this.registryType} '${itemName}' was registered but never used. This may indicate unused code that can be removed.`,
-        );
-      });
-      this.notUsedItems.clear();
+    const timeoutId = setTimeout(() => {
+      if (!this.notUsedItems.delete(name)) return;
+
+      console.warn(
+        `Warning: ${this.registryType} '${name}' was registered but never used. This may indicate unused code that can be removed.`,
+      );
     }, registryTimeout);
+    this.notUsedItems.set(name, timeoutId);
+  }
+
+  private schedulePendingUnusedItemWarnings(): void {
+    this.notUsedItems.forEach((_timeoutId, itemName) => {
+      this.scheduleUnusedItemWarning(itemName);
+    });
   }
 
   private clearWaitTimer(entry: WaitingEntry<T>): void {
@@ -215,18 +218,14 @@ export default class CallbackRegistry<T> {
         this.startWaitTimeout(itemName, entry);
       });
     });
-    this.scheduleUnusedItemsWarning();
+    this.schedulePendingUnusedItemWarnings();
   }
 
   private handlePageUnloaded(): void {
-    this.clearUnusedItemsTimeout();
+    this.clearUnusedItemTimers();
     this.drainWaitingEntries().forEach(([itemName, entry]) => {
       entry.reject(this.createPageUnloadError(itemName));
     });
-  }
-
-  private handlePageMorph(): void {
-    this.clearUnusedItemsTimeout();
   }
 
   private initializeTimeoutEvents(): void {
@@ -237,12 +236,11 @@ export default class CallbackRegistry<T> {
     pageLifecycleListeners.add({
       onPageLoaded: () => this.handlePageLoaded(),
       onPageUnloaded: () => this.handlePageUnloaded(),
-      onPageMorph: () => this.handlePageMorph(),
     });
 
     ensurePageLifecycleInitialized();
     if (pageLoaded) {
-      this.scheduleUnusedItemsWarning();
+      this.schedulePendingUnusedItemWarnings();
     }
   }
 
@@ -259,14 +257,9 @@ export default class CallbackRegistry<T> {
         entry.resolve(item);
       });
     } else if (!wasRegistered) {
-      this.notUsedItems.add(name);
-      if (
-        this.bindPageLifecycle &&
-        this.timeoutEventsInitialized &&
-        pageLoaded &&
-        this.unusedItemsTimeoutId === undefined
-      ) {
-        this.scheduleUnusedItemsWarning();
+      this.notUsedItems.set(name, undefined);
+      if (this.bindPageLifecycle && this.timeoutEventsInitialized && pageLoaded) {
+        this.scheduleUnusedItemWarning(name);
       }
     }
   }
@@ -289,7 +282,7 @@ export default class CallbackRegistry<T> {
   }
 
   clear(): void {
-    this.clearUnusedItemsTimeout();
+    this.clearUnusedItemTimers();
     this.registeredItems.clear();
     this.notUsedItems.clear();
   }

@@ -409,4 +409,34 @@ describe('Pro CallbackRegistry lifecycle (F20, F12, F26)', () => {
     jest.advanceTimersByTime(5);
     await expect(finalRender).rejects.toThrow(/NeverArrives/);
   });
+
+  it('F26 (multiple store dependencies): dropping a renderer with one ready and one pending store cancels remaining waits and timers', async () => {
+    bootstrapFreshModules(5);
+    registerTestComponent('TestComponent');
+
+    StoreRegistry.setStore('ReadyStore', { ready: true } as unknown as Store);
+    const spec = appendComponentDom(document.body, 'multi-store-island', 'TestComponent', [
+      'ReadyStore',
+      'PendingStore',
+    ]);
+    const renderPromise = ClientSideRenderer.renderOrHydrateComponent(spec);
+    let settled = false;
+    void renderPromise.then(() => {
+      settled = true;
+    });
+
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+    expect(jest.getTimerCount()).toBe(1);
+
+    dispatchPageEvent('turbo:before-render', {
+      renderMethod: 'morph',
+      newBody: document.createElement('body'),
+    });
+    await flushMicrotasks();
+
+    expect(settled).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(mountCounts.get('multi-store-island')).toBeUndefined();
+  });
 });
