@@ -85,6 +85,32 @@ describe('CallbackRegistry', () => {
     expect(isPageUnloadRegistryError(rejection)).toBe(true);
   });
 
+  it('does not call clearTimeout or setTimeout for server registries in timer-free SSR environments', async () => {
+    const originalClearTimeout = globalThis.clearTimeout;
+    const originalSetTimeout = globalThis.setTimeout;
+    // Simulate a Node renderer VM / ExecJS context where timer globals are absent.
+    // @ts-expect-error simulating missing timer globals in SSR VM
+    delete globalThis.clearTimeout;
+    // @ts-expect-error simulating missing timer globals in SSR VM
+    delete globalThis.setTimeout;
+
+    try {
+      const serverRegistry = new CallbackRegistry<string>('hydrated store', false);
+      expect(() => serverRegistry.clear()).not.toThrow();
+
+      const pending = serverRegistry.getOrWaitForItem('ServerStore');
+      serverRegistry.set('ServerStore', 'hydrated');
+      await expect(pending).resolves.toBe('hydrated');
+
+      const rejected = serverRegistry.getOrWaitForItem('ClearedStore');
+      serverRegistry.clearWithReject(new Error('reset'));
+      await expect(rejected).rejects.toThrow('reset');
+    } finally {
+      globalThis.clearTimeout = originalClearTimeout;
+      globalThis.setTimeout = originalSetTimeout;
+    }
+  });
+
   // Issue #4861's fix (StoreRegistry.clearHydratedStoresKeepingWaiters) deliberately leaves
   // waiter/timeout lifecycle to this registry's own page-unload handling. That makes the
   // handler's timed-out reset part of the fix's contract: if a registry timed out on page A

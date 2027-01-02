@@ -107,6 +107,13 @@ export function resetRegistriesForPageMorph(): void {
   notifyLifecycle(EVENT_MORPH);
 }
 
+function stopTimer(
+  timer: ReturnType<typeof setTimeout> | undefined,
+): ReturnType<typeof setTimeout> | undefined {
+  if (timer !== undefined) clearTimeout(timer);
+  return undefined;
+}
+
 function createNotFoundError(type: string, items: Map<string, unknown>, name: string): Error {
   const keys = Array.from(items.keys()).join(', ');
   return new Error(
@@ -143,11 +150,6 @@ export default class CallbackRegistry<T> {
     private readonly lifecycle = true,
   ) {
     this.type = registryType;
-  }
-
-  private clearTimer(): void {
-    clearTimeout(this.timer);
-    this.timer = undefined;
   }
 
   private warnUnused(): void {
@@ -187,7 +189,7 @@ export default class CallbackRegistry<T> {
     const item = this.items.get(name);
     if (!item) throw createNotFoundError(this.type, this.items, name);
     this.unused.delete(name);
-    if (this.unused.size === 0) this.clearTimer();
+    if (this.unused.size === 0) this.timer = stopTimer(this.timer);
     return item;
   }
 
@@ -200,7 +202,7 @@ export default class CallbackRegistry<T> {
   }
 
   clear(): void {
-    this.clearTimer();
+    this.timer = stopTimer(this.timer);
     this.items.clear();
     this.unused.clear();
   }
@@ -218,7 +220,7 @@ export default class CallbackRegistry<T> {
     const existingItem = this.items.get(name);
     if (existingItem) {
       this.unused.delete(name);
-      if (this.unused.size === 0) this.clearTimer();
+      if (this.unused.size === 0) this.timer = stopTimer(this.timer);
     }
 
     // Server registries must not be retained by browser page-lifecycle callbacks.
@@ -229,7 +231,7 @@ export default class CallbackRegistry<T> {
           this.waiting.forEach((entries) => entries.forEach((entry) => entry.start()));
           this.warnUnused();
         } else if (event === EVENT_UNLOAD) {
-          this.clearTimer();
+          this.timer = stopTimer(this.timer);
           drainWaitMap(this.waiting, (itemName, entry) =>
             entry.reject(
               Object.assign(createNotFoundError(this.type, this.items, itemName), {
@@ -238,7 +240,7 @@ export default class CallbackRegistry<T> {
             ),
           );
         } else {
-          this.clearTimer();
+          this.timer = stopTimer(this.timer);
         }
       });
       ensurePageLifecycleInitialized();
@@ -256,8 +258,7 @@ export default class CallbackRegistry<T> {
 
     let waitTimer: ReturnType<typeof setTimeout> | undefined;
     const clear = () => {
-      clearTimeout(waitTimer);
-      waitTimer = undefined;
+      waitTimer = stopTimer(waitTimer);
       waitCancellers.delete(promise);
     };
 
