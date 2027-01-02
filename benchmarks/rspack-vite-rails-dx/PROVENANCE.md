@@ -12,7 +12,7 @@ bin/rails generate react_on_rails:install --typescript --rspack --ignore-warning
 
 Post-generation alignment:
 
-- pinned Rails 8.1.3, React on Rails 17.0.1, React 19.0.4, and react-dom 19.0.4;
+- pinned Rails 8.1.3, React on Rails 17.0.1, React 19.0.4, and react-dom 19.0.4 (later security-refreshed to Rails 8.1.4.1);
 - pinned `rack-proxy < 1.0` because Shakapacker 10.3.0's development proxy uses the pre-1.0 dynamic-backend API;
 - replaced the example component with the matched marker/input page and made it the root route;
 - removed generated credentials, repository-level CI metadata, and nested lint configuration from the embedded fixture.
@@ -27,7 +27,7 @@ bin/rails generate inertia:install --framework=react --typescript --package-mana
 
 Post-generation alignment:
 
-- pinned Rails 8.1.3, Inertia Rails 3.22.0, React 19.0.4, and react-dom 19.0.4;
+- pinned Rails 8.1.3, Inertia Rails 3.22.0, React 19.0.4, and react-dom 19.0.4 (later security-refreshed to Rails 8.1.4.1 and Vite 8.4.6);
 - aligned the generated Node TypeScript project with its generated `vite.config.mts` filename;
 - replaced the example page with the matched marker/input page and made it the root route;
 - removed generated credentials and nested lint configuration from the embedded fixture.
