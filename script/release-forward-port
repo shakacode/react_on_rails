@@ -90,6 +90,236 @@ class ReleaseForwardPort
   class UsageError < StandardError; end
   class GitError < StandardError; end
 
+  CommitRecord = Struct.new(:sha, :parents, :subject, :body, keyword_init: true)
+
+  # Single-pass in-memory index of target branch history (commits, parent/child
+  # DAG, first-parent chain, revert footers, cherry-pick -x footers, and PR
+  # tokens). Replaces hundreds of serial `git log --grep`, `git log -1`,
+  # `git rev-list --parents`, `git merge-base --is-ancestor`, and
+  # `git log --merges --ancestry-path` subprocesses.
+  class TargetHistory
+    EMPTY_ARRAY = [].freeze
+    FULL_SHA_PATTERN = /\A[0-9a-f]{40}\z/
+    REVERT_TARGET_PATTERN = /This reverts commit ([0-9a-f]{40})[.,]/
+    CHERRY_PICK_TARGET_PATTERN = /\(cherry picked from commit ([0-9a-f]{40})\)/
+    PR_TOKEN_PATTERN = /#\d+/
+
+    def self.from_git_log(raw_output, tip_sha:)
+      commits = parse_git_log_records(raw_output)
+      new(commits:, tip_sha:)
+    end
+
+    def self.parse_git_log_records(raw_output)
+      return EMPTY_ARRAY if raw_output.empty?
+
+      raw_output.split("\0").filter_map do |record|
+        next if record.empty?
+
+        sha, parents_line, subject, body = record.split("\n", 4)
+        next unless sha
+
+        CommitRecord.new(
+          sha: sha.force_encoding(Encoding::UTF_8),
+          parents: parents_line.to_s.force_encoding(Encoding::UTF_8).split,
+          subject: safe_utf8(subject.to_s),
+          body: safe_utf8(body.to_s)
+        )
+      end
+    end
+
+    def self.safe_utf8(text)
+      utf8 = text.dup.force_encoding(Encoding::UTF_8)
+      utf8.valid_encoding? ? utf8 : utf8.scrub
+    end
+
+    def initialize(commits:, tip_sha:)
+      @commits = commits
+      @by_sha = {}
+      @positions_by_sha = {}
+      @children_by_sha = {}
+      @merge_shas = []
+      @reverts_by_sha = {}
+      @cherry_picks_by_sha = {}
+      @commits_by_pr_token = {}
+      @descendants_cache = {}
+      @mention_cache = {}
+
+      index_commits(commits)
+      @first_parent_set = build_first_parent_set(tip_sha)
+    end
+
+    def include?(sha)
+      @by_sha.key?(sha)
+    end
+
+    def commit(sha)
+      @by_sha[sha]
+    end
+
+    def first_parent?(sha)
+      @first_parent_set.key?(sha)
+    end
+
+    def revert_shas_for(sha)
+      return @reverts_by_sha.fetch(sha, EMPTY_ARRAY) if sha.match?(FULL_SHA_PATTERN)
+
+      commits_mentioning_any(["This reverts commit #{sha}.", "This reverts commit #{sha},"])
+    end
+
+    def cherry_pick_shas_for(sha)
+      return @cherry_picks_by_sha.fetch(sha, EMPTY_ARRAY) if sha.match?(FULL_SHA_PATTERN)
+
+      commits_mentioning("(cherry picked from commit #{sha})")
+    end
+
+    def commits_mentioning(needle)
+      return @mention_cache.fetch(needle) if @mention_cache.key?(needle)
+
+      @mention_cache[needle] = lookup_commits_mentioning(needle)
+    end
+
+    def commits_mentioning_any(needles)
+      minimal_needles = prune_redundant_needles(needles)
+      return EMPTY_ARRAY if minimal_needles.empty?
+      return commits_mentioning(minimal_needles.first) if minimal_needles.length == 1
+
+      indexed_needles, scan_needles = minimal_needles.partition { |needle| indexed_needle?(needle) }
+      matched = indexed_needles.flat_map { |needle| commits_mentioning(needle) }
+      matched.concat(scan_commits_mentioning_any(scan_needles)) if scan_needles.any?
+      order_unique_shas(matched)
+    end
+
+    def descendants_of(ancestor_sha)
+      return @descendants_cache.fetch(ancestor_sha) if @descendants_cache.key?(ancestor_sha)
+      return @descendants_cache[ancestor_sha] = {} unless @by_sha.key?(ancestor_sha)
+
+      visited = { ancestor_sha => true }
+      queue = [ancestor_sha]
+      until queue.empty?
+        children = @children_by_sha[queue.shift]
+        next unless children
+
+        children.each do |child_sha|
+          next if visited.key?(child_sha)
+
+          visited[child_sha] = true
+          queue << child_sha
+        end
+      end
+      @descendants_cache[ancestor_sha] = visited
+    end
+
+    def descends_from?(descendant_sha, ancestor_sha)
+      return false unless @by_sha.key?(descendant_sha) && @by_sha.key?(ancestor_sha)
+      return true if descendant_sha == ancestor_sha
+
+      descendants_of(ancestor_sha).key?(descendant_sha)
+    end
+
+    def merge_descendants_of(sha)
+      return EMPTY_ARRAY if @merge_shas.empty? || !@by_sha.key?(sha)
+
+      descendants = descendants_of(sha)
+      @merge_shas.select { |merge_sha| merge_sha != sha && descendants.key?(merge_sha) }
+    end
+
+    private
+
+    def index_commits(commits)
+      commits.each_with_index do |commit, index|
+        sha = commit.sha
+        @by_sha[sha] = commit
+        @positions_by_sha[sha] = index
+        commit.parents.each { |parent_sha| (@children_by_sha[parent_sha] ||= []) << sha }
+        @merge_shas << sha if commit.parents.length >= 2
+        index_commit_body(commit)
+      end
+    end
+
+    def index_commit_body(commit)
+      sha = commit.sha
+      body = commit.body
+      body.scan(REVERT_TARGET_PATTERN).uniq.each { |(reverted)| (@reverts_by_sha[reverted] ||= []) << sha }
+      body.scan(CHERRY_PICK_TARGET_PATTERN).uniq.each { |(origin)| (@cherry_picks_by_sha[origin] ||= []) << sha }
+      body.scan(PR_TOKEN_PATTERN).uniq.each { |token| (@commits_by_pr_token[token] ||= []) << sha }
+    end
+
+    def build_first_parent_set(tip_sha)
+      first_parents = {}
+      current = tip_sha
+      while current && !first_parents.key?(current)
+        commit = @by_sha[current]
+        break unless commit
+
+        first_parents[current] = true
+        current = commit.parents.first
+      end
+      first_parents
+    end
+
+    def lookup_commits_mentioning(needle)
+      return @commits.map(&:sha) if needle.empty?
+      return prefix_pr_token_matches(needle) if bare_pr_token?(needle)
+
+      bounded_token = bounded_pr_token(needle)
+      if bounded_token
+        candidates = @commits_by_pr_token.fetch(bounded_token, EMPTY_ARRAY)
+        return candidates.select { |sha| @by_sha.fetch(sha).body.include?(needle) }
+      end
+
+      @commits.filter_map { |commit| commit.sha if commit.body.include?(needle) }
+    end
+
+    def bare_pr_token?(needle)
+      needle.match?(/\A#\d+\z/)
+    end
+
+    def bounded_pr_token(needle)
+      match = needle.match(/(#\d+)(?!\d)/)
+      return unless match && match.end(1) < needle.length
+
+      match[1]
+    end
+
+    def indexed_needle?(needle)
+      needle.empty? || bare_pr_token?(needle) || !bounded_pr_token(needle).nil?
+    end
+
+    def prefix_pr_token_matches(needle)
+      matched = []
+      @commits_by_pr_token.each do |token, shas|
+        matched.concat(shas) if token.start_with?(needle)
+      end
+      order_unique_shas(matched)
+    end
+
+    def scan_commits_mentioning_any(needles)
+      @commits.filter_map do |commit|
+        body = commit.body
+        commit.sha if needles.any? { |needle| body.include?(needle) }
+      end
+    end
+
+    def prune_redundant_needles(needles)
+      unique = needles.compact.uniq.sort_by(&:length)
+      kept = []
+      unique.each do |needle|
+        next if kept.any? { |shorter| needle.include?(shorter) }
+
+        kept << needle
+      end
+      kept
+    end
+
+    def order_unique_shas(shas)
+      return EMPTY_ARRAY if shas.empty?
+
+      unique = shas.uniq
+      unique.sort_by! { |sha| @positions_by_sha.fetch(sha) }
+      unique
+    end
+  end
+
   def initialize(argv)
     @argv = argv.dup
     @explicit_options = { source: false, target: false }
@@ -104,16 +334,21 @@ class ReleaseForwardPort
       ack_final_changelog_source: nil
     }
     @parser = build_parser
+    @started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    @git_call_count = 0
+    @resolved_refs = {}
   end
 
   def run
+    @started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    @git_call_count = 0
     parse_options!
 
     source = @options.fetch(:source)
     target = @options.fetch(:target)
 
-    verify_ref!(source, label: "source")
-    verify_ref!(target, label: "target")
+    @resolved_refs[source] = verify_ref!(source, label: "source")
+    @resolved_refs[target] = verify_ref!(target, label: "target")
     validate_mode_options!
     normalize_selected_sha!
     normalize_acknowledged_manual_shas!
@@ -139,15 +374,15 @@ class ReleaseForwardPort
   # Default mode: cherry-pick -x the source-only commits onto the target. Called
   # within run's begin block, so its UsageError/GitError raises are caught there.
   def run_cherry_pick_forward_port(source, target)
-    commits = source_only_commits(source, target)
-    equiv_commits = patch_equivalent_candidates(source, target)
+    commits = load_source_only_commits(source, target)
+    selected_commits = select_commits_to_plan(commits, source, target)
     target_version = version_at(target)
+    preload_changed_paths(selected_commits) if selected_commits.length > 1
 
     # Build the operator-facing plan before the normal-mode dirty-worktree
     # guard, so normal mode and dry-run report the same plan before refusing to
     # checkout or cherry-pick.
-    plan = build_plan(commits, target, target_version, equiv_commits)
-    plan = selected_plan(plan, source, target)
+    plan = build_plan(selected_commits, source, target, target_version, full_source_commits: commits)
     validate_acknowledged_manual_shas!(plan)
 
     print_plan(source, target, target_version, plan)
@@ -331,11 +566,9 @@ class ReleaseForwardPort
     raise UsageError, "--only #{@options[:only].inspect} is not a commit: #{e.message}"
   end
 
-  def selected_plan(plan, source, target)
-    return plan unless @selected_sha
-
-    entry = plan.find { |candidate| candidate.sha == @selected_sha }
-    return [entry] if entry
+  def select_commits_to_plan(commits, source, target)
+    return commits unless @selected_sha
+    return [@selected_sha] if commits.include?(@selected_sha)
 
     raise UsageError,
           "--only #{@options[:only].inspect} is not in the current #{target}..#{source} plan; rerun --dry-run"
@@ -345,24 +578,40 @@ class ReleaseForwardPort
     @options[:dry_run] || @options[:check]
   end
 
-  def source_only_commits(source, target)
-    git_lines("rev-list", "--reverse", "#{target}..#{source}")
-  end
-
-  def patch_equivalent_candidates(source, target)
-    # git cherry uses patch-id, which covers content hunks but not mode-only
-    # changes. Mode-only commit idempotency is covered by the -x footer path.
-    git_lines("cherry", target, source).each_with_object({}) do |line, commits|
-      marker, sha = line.split(/\s+/, 2)
-      commits[sha] = true if marker == "-"
+  def load_source_only_commits(source, target)
+    raw = git_binary("log", "-z", "--reverse", "--format=%H%n%P%n%s%n%B", "#{target}..#{source}")
+    records = TargetHistory.parse_git_log_records(raw)
+    @commit_metadata_cache ||= {}
+    records.map do |record|
+      @commit_metadata_cache[record.sha] = record
+      record.sha
     end
   end
 
-  def build_plan(commits, target, target_version, patch_equivalent_commits)
-    @source_plan_commits = commits
-    @source_plan_positions = commits.each_with_index.to_h
+  def patch_equivalent_candidates(source, target)
+    @patch_equivalent_candidates_cache ||= {}
+    cache_key = [source, target]
+    return @patch_equivalent_candidates_cache.fetch(cache_key) if @patch_equivalent_candidates_cache.key?(cache_key)
+
+    # git cherry uses patch-id, which covers content hunks but not mode-only
+    # changes. Mode-only commit idempotency is covered by the -x footer path.
+    @patch_equivalent_candidates_cache[cache_key] =
+      git_lines("cherry", target, source).each_with_object({}) do |line, commits|
+        marker, sha = line.split(/\s+/, 2)
+        commits[sha] = true if marker == "-"
+      end
+  end
+
+  def build_plan(commits, source, target, target_version, full_source_commits: commits)
+    @source_plan_commits = full_source_commits
+    @source_plan_positions = full_source_commits.each_with_index.to_h
+    @source_plan_source = source
+    @source_plan_target = target
+    @source_plan_linear = full_source_commits.none? { |sha| merge_commit?(sha) }
+    patch_equivalent_commits = ->(sha) { patch_equivalent_candidates(source, target)[sha] }
+
     commits.map do |sha|
-      subject = git("log", "-1", "--format=%s", sha).strip
+      subject = subject_for_commit(sha).to_s
       skip_decision = skip_reason(sha, subject, target, target_version, patch_equivalent_commits)
       reason = skip_reason_message(skip_decision)
 
@@ -383,8 +632,7 @@ class ReleaseForwardPort
     version_bump_reason = version_bump_skip_reason(subject, target, target_version)
     return version_bump_reason if version_bump_reason
 
-    return "empty commit; cherry-picking would only create a no-op commit on #{target}" if
-      patch_id_for_commit(sha) == EMPTY_PATCH_ID
+    return "empty commit; cherry-picking would only create a no-op commit on #{target}" if empty_commit?(sha)
 
     return active_source_revert_skip_reason(subject, target, target_version) if
       source_standard_revert_on_target?(sha, target)
@@ -445,35 +693,27 @@ class ReleaseForwardPort
   end
 
   def target_history_source_identity_candidates(sha, subject, target)
-    ([sha, sha[0, 12], subject] + subject.scan(/#\d+/)).uniq.flat_map do |source_identity|
-      target_history_commits_mentioning(source_identity, target)
-    end.uniq
+    needles = ([sha, sha[0, 12], subject] + subject.scan(/#\d+/)).uniq
+    target_history(target).commits_mentioning_any(needles)
   end
 
   def target_history_commits_mentioning(source_identity, target)
-    @target_identity_mention_cache ||= {}
-    cache_key = [source_identity, target]
-    return @target_identity_mention_cache.fetch(cache_key) if @target_identity_mention_cache.key?(cache_key)
-
-    @target_identity_mention_cache[cache_key] =
-      git_lines("log", target, "--fixed-strings", "--grep", source_identity, "--format=%H")
+    target_history(target).commits_mentioning(source_identity)
   end
 
   def target_history_source_provenance_candidates(sha, target)
-    body = git("log", "-1", "--format=%B", sha)
+    body = body_for_commit(sha)
     source_identities = body.each_line.filter_map do |line|
       next unless line.match?(/\b(?:backports?|source\s+PR|main\s+PR|merged\s+in)\b/i)
 
       line.scan(/#\d+/)
     end.flatten.uniq
 
-    source_identities.flat_map do |source_identity|
-      target_history_commits_mentioning(source_identity, target)
-    end.uniq
+    target_history(target).commits_mentioning_any(source_identities)
   end
 
   def narrated_forward_port_commit_live?(sha, target, source_sha:, source_subject:)
-    body = git("log", "-1", "--format=%B", sha)
+    body = body_for_commit(sha)
     target_subject = subject_for_commit(sha)
     exact_source_provenance = exact_source_sha_provenance?(body, source_sha)
     narrated = source_pr_narration_present?(body, target_subject, source_sha, source_subject)
@@ -642,11 +882,11 @@ class ReleaseForwardPort
   end
 
   def merge_commit?(sha)
-    git("rev-list", "--parents", "-n", "1", sha).split.length > 2
+    parents_for_commit(sha).length > 1
   end
 
   def root_commit?(sha)
-    git("rev-list", "--parents", "-n", "1", sha).split.length == 1
+    parents_for_commit(sha).empty?
   end
 
   def manual_skip_reason?(reason)
@@ -745,7 +985,7 @@ class ReleaseForwardPort
   end
 
   def standard_revert_target(sha)
-    body = git("log", "-1", "--format=%B", sha)
+    body = body_for_commit(sha)
     match = body.match(/This reverts commit (?<sha>[0-9a-f]{40})[.,]/)
     match && match[:sha]
   end
@@ -781,7 +1021,7 @@ class ReleaseForwardPort
     subject = subject_for_commit(sha).to_s
     release_pr_number = source_pr_number_from_subject(subject)
     release_pr_numbers = release_pr_number ? [release_pr_number] : []
-    body = git("log", "-1", "--format=%B", sha)
+    body = body_for_commit(sha)
     composite_pr_numbers = composite_backport_pr_numbers(body)
     narrated_pr_numbers = narrated_upstream_pr_numbers(body)
     if composite_pr_numbers.any?
@@ -817,7 +1057,7 @@ class ReleaseForwardPort
       target_history_commits_mentioning("release PR ##{pr_number}", target).select do |target_sha|
         next false unless subject_for_commit(target_sha)&.match?(/\bforward-port\b/i)
 
-        body = git("log", "-1", "--format=%B", target_sha)
+        body = body_for_commit(target_sha)
         narrated = body.split(/\n\s*\n/).any? { |paragraph| narrated_review_fix_matches?(paragraph, pr_number) }
         narrated && target_commit_live_on_target?(target_sha, target)
       end
@@ -871,7 +1111,7 @@ class ReleaseForwardPort
   end
 
   def revert_changes_source_paths?(revert_sha, sha)
-    parents = git("rev-list", "--parents", "-n", "1", revert_sha).split.drop(1)
+    parents = parents_for_commit(revert_sha)
     return false if parents.empty?
 
     paths = source_paths_for_target_diff(parents.first, sha)
@@ -917,7 +1157,7 @@ class ReleaseForwardPort
   end
 
   def patch_id_for_merge_source_paths(merge_sha, sha)
-    parents = git("rev-list", "--parents", "-n", "1", merge_sha).split.drop(1)
+    parents = parents_for_commit(merge_sha)
     return if parents.length < 2
 
     first_parent = parents.first
@@ -933,11 +1173,10 @@ class ReleaseForwardPort
   end
 
   def forwarded_shas_with_x(sha, target)
-    footer = format(CHERRY_PICK_FOOTER_FORMAT, sha)
     # This history search can false-positive if a later target commit quotes the
     # footer verbatim. The live-target check by callers mitigates reverted target
     # copies; the runbook documents the remaining quoted-footer boundary.
-    git_lines("log", target, "--fixed-strings", "--grep", footer, "--format=%H")
+    target_history(target).cherry_pick_shas_for(sha)
   end
 
   def reverted_commit_live_on_target?(sha, target)
@@ -945,7 +1184,7 @@ class ReleaseForwardPort
   end
 
   def cherry_pick_origin(sha)
-    body = git("log", "-1", "--format=%B", sha)
+    body = body_for_commit(sha)
     match = body.match(CHERRY_PICK_FOOTER_PATTERN) || narrated_cherry_pick_match(body)
     match && match[:sha]
   end
@@ -960,11 +1199,14 @@ class ReleaseForwardPort
   end
 
   def commit_on_target?(sha, target)
-    _stdout, _stderr, status = capture_git("merge-base", "--is-ancestor", sha, target)
-    status.success?
+    target_history(target).include?(sha)
   end
 
   def commit_descends_from?(descendant_sha, ancestor_sha)
+    @target_histories&.each_value do |history|
+      return history.descends_from?(descendant_sha, ancestor_sha) if history.include?(descendant_sha)
+    end
+
     _stdout, _stderr, status = capture_git("merge-base", "--is-ancestor", ancestor_sha, descendant_sha)
     status.success?
   end
@@ -984,19 +1226,24 @@ class ReleaseForwardPort
   end
 
   def standard_revert_shas_on_target(sha, target)
-    # Git writes simple reverts as "sha." and merge reverts as "sha, reversing...".
-    [".", ","].flat_map do |suffix|
-      revert_message = "This reverts commit #{sha}#{suffix}"
-      git_lines("log", target, "--fixed-strings", "--grep", revert_message, "--format=%H")
-    end.uniq
+    target_history(target).revert_shas_for(sha)
   end
 
   def patch_equivalent_commit_present_on_target?(sha, target, candidates: nil, zero_context: false)
-    source_paths = changed_paths_for_commit(sha) - [CHANGELOG_FILE] - GENERATED_LLM_FILES
+    source_paths = effective_patch_source_paths(sha)
     source_patch_id = patch_id_for_commit(sha, paths: source_paths, zero_context:)
 
-    (candidates || patch_equivalent_target_candidates(sha, target)).any? do |target_sha|
-      patch_id_for_target_candidate(target_sha, sha, source_paths:, zero_context:) == source_patch_id &&
+    if candidates
+      return any_live_matching_target_candidate?(candidates, sha, target, source_paths:, source_patch_id:,
+                                                                          zero_context:)
+    end
+
+    batch_patch_equivalent_on_target?(sha, target, source_paths:, source_patch_id:, zero_context:)
+  end
+
+  def any_live_matching_target_candidate?(candidates, sha, target, source_paths:, source_patch_id:, zero_context:)
+    candidates.any? do |target_sha|
+      patch_id_matches_target_candidate?(target_sha, sha, source_paths:, source_patch_id:, zero_context:) &&
         target_commit_live_on_target?(target_sha, target)
     end
   end
@@ -1009,9 +1256,7 @@ class ReleaseForwardPort
   end
 
   def commit_on_first_parent?(sha, target)
-    @first_parent_commits ||= {}
-    @first_parent_commits[target] ||= git_lines("rev-list", "--first-parent", target).to_h { |commit| [commit, true] }
-    @first_parent_commits[target].key?(sha)
+    target_history(target).first_parent?(sha)
   end
 
   def target_commit_reverted_through_merge?(sha, target)
@@ -1027,20 +1272,27 @@ class ReleaseForwardPort
   end
 
   def target_merge_descendants(sha, target)
-    git_lines("log", target, "--merges", "--ancestry-path", "#{sha}..#{target}", "--format=%H").select do |merge_sha|
-      merge_introduces_commit?(merge_sha, sha)
+    history = target_history(target)
+    history.merge_descendants_of(sha).select do |merge_sha|
+      merge_introduces_commit?(merge_sha, sha, history:)
     end
   end
 
-  def merge_introduces_commit?(merge_sha, sha)
-    parents = git("rev-list", "--parents", "-n", "1", merge_sha).split.drop(1)
+  def merge_introduces_commit?(merge_sha, sha, history: nil)
+    parents = parents_for_commit(merge_sha)
     return false if parents.length < 2
 
     first_parent, *merged_side_parents = parents
-    return false if commit_descends_from?(first_parent, sha)
-    return false unless merged_side_parents.any? { |parent| commit_descends_from?(parent, sha) }
+    return false if ancestor_in_history?(first_parent, sha, history)
+    return false unless merged_side_parents.any? { |parent| ancestor_in_history?(parent, sha, history) }
 
     merge_changes_commit_paths?(first_parent, merge_sha, sha)
+  end
+
+  def ancestor_in_history?(descendant_sha, ancestor_sha, history)
+    return history.descends_from?(descendant_sha, ancestor_sha) if history&.include?(descendant_sha)
+
+    commit_descends_from?(descendant_sha, ancestor_sha)
   end
 
   def merge_changes_commit_paths?(first_parent, merge_sha, sha)
@@ -1059,38 +1311,128 @@ class ReleaseForwardPort
     false
   end
 
-  def patch_equivalent_target_candidates(sha, target)
-    paths = source_paths_for_target_diff(target, sha)
-    return [] if paths.empty?
+  def patch_equivalent_target_candidates(sha, target, paths: nil)
+    query_paths = paths || source_paths_for_target_diff(target, sha)
+    return [] if query_paths.empty?
 
     # This path-history walk can be broad for high-churn files, but it only runs
     # for no-footer patch-equivalent candidates after git cherry marks a commit
     # equivalent or when target-side renames need a path-aware fallback. Normal
     # helper reruns use the faster -x footer path.
-    git_lines("log", target, "--format=%H", "--no-merges", "--", *paths)
+    git_lines("log", target, "--format=%H", "--no-merges", "--", *query_paths)
+  end
+
+  def effective_patch_source_paths(sha)
+    paths = changed_paths_for_commit(sha) - [CHANGELOG_FILE] - GENERATED_LLM_FILES
+    paths.empty? ? changed_paths_for_commit(sha) : paths
   end
 
   def target_has_renamed_source_paths?(target, sha)
-    (source_paths_for_target_diff(target, sha) - changed_paths_for_commit(sha)).any?
+    source_paths = effective_patch_source_paths(sha)
+    (source_paths_for_target_diff(target, sha, paths: source_paths) - source_paths).any?
+  end
+
+  def patch_id_matches_target_candidate?(target_sha, source_sha, source_paths:, source_patch_id:, zero_context:)
+    direct_patch_id = patch_id_for_commit(target_sha, paths: source_paths, zero_context:)
+    return true if direct_patch_id == source_patch_id
+    return false if parents_for_commit(target_sha).empty?
+    return false if paths_missing_in_tree(target_sha, source_paths).empty?
+
+    patch_id_for_target_candidate(target_sha, source_sha, source_paths:, zero_context:) == source_patch_id
+  end
+
+  def batch_patch_equivalent_on_target?(sha, target, source_paths:, source_patch_id:, zero_context:)
+    target_path_map = target_to_source_path_map(target, sha, paths: source_paths)
+    query_paths = target_path_map.keys
+    return false if query_paths.empty?
+
+    if unstreamable_patch_id?(source_patch_id)
+      candidates = patch_equivalent_target_candidates(sha, target, paths: query_paths)
+      return any_live_matching_target_candidate?(candidates, sha, target, source_paths:, source_patch_id:,
+                                                                          zero_context:)
+    end
+
+    patch_stream = target_history_patch_stream(target, query_paths, target_path_map:, zero_context:)
+    return false if empty_patch?(patch_stream)
+
+    matching_shas =
+      live_matching_stream_shas(patch_stream, target_path_map, source_patch_id, label: "#{target} for #{sha}")
+    return true if matching_shas.any? { |target_sha| target_commit_live_on_target?(target_sha, target) }
+
+    # If an earlier target commit renamed+edited a source path and a later commit
+    # deleted or renamed it again, target_path_map won't include the intermediate
+    # name. Those commits appear in patch_stream as deleting a query path.
+    deleted_path_shas = commits_deleting_paths_in_patch_stream(patch_stream) - matching_shas
+    any_live_matching_target_candidate?(deleted_path_shas, sha, target, source_paths:, source_patch_id:, zero_context:)
+  end
+
+  def unstreamable_patch_id?(patch_id)
+    patch_id == EMPTY_PATCH_ID || patch_id.start_with?(HUNKLESS_PATCH_ID_PREFIX)
+  end
+
+  def live_matching_stream_shas(patch_stream, target_path_map, source_patch_id, label:)
+    normalized_stream = normalize_patch_paths(patch_stream, target_path_map)
+    matching_shas_from_patch_stream(normalized_stream, source_patch_id, label:)
+  end
+
+  def target_history_patch_stream(target, query_paths, target_path_map:, zero_context:)
+    args = [
+      "log",
+      "-p",
+      "--root",
+      "--no-ext-diff",
+      "--format=commit %H",
+      "--full-index",
+      rename_detection_option(target_path_map),
+      "--no-merges"
+    ]
+    args << "--unified=0" if zero_context
+    args.push(target, "--", *query_paths)
+    git_binary(*args)
+  end
+
+  def matching_shas_from_patch_stream(patch_stream, source_patch_id, label:)
+    stdout, stderr, status = capture_git("patch-id", "--stable", stdin_data: patch_stream)
+    raise GitError, "#{git_error(['patch-id', '--stable'], stdout, stderr, status)} for #{label}" unless status.success?
+
+    stdout.each_line.filter_map do |line|
+      patch_id, commit_sha = line.split
+      commit_sha if patch_id == source_patch_id && commit_sha
+    end
+  end
+
+  def commits_deleting_paths_in_patch_stream(patch_stream)
+    current_sha = nil
+    shas = []
+    seen = {}
+
+    patch_stream.each_line do |line|
+      if line.start_with?("commit ")
+        match = line.match(/\Acommit ([0-9a-f]{40})\r?\n?\z/)
+        current_sha = match[1].force_encoding(Encoding::UTF_8) if match
+      elsif current_sha && !seen.key?(current_sha) && line.start_with?("deleted file mode ")
+        seen[current_sha] = true
+        shas << current_sha
+      end
+    end
+
+    shas
   end
 
   def patch_id_for_target_candidate(target_sha, source_sha, source_paths: changed_paths_for_commit(source_sha),
                                     zero_context: false)
-    parents = git("rev-list", "--parents", "-n", "1", target_sha).split.drop(1)
+    parents = parents_for_commit(target_sha)
     return patch_id_for_commit(target_sha, paths: source_paths, zero_context:) if parents.empty?
 
-    target_to_source_paths = target_to_source_path_map(target_sha, source_sha).select do |_target_path, source_path|
-      source_paths.include?(source_path)
-    end
+    target_to_source_paths = target_to_source_path_map(target_sha, source_sha, paths: source_paths)
     patch_id_for_commit(target_sha, target_to_source_paths:, paths: target_to_source_paths.keys, zero_context:)
   end
 
-  def source_paths_for_target_diff(first_parent, sha)
-    target_to_source_path_map(first_parent, sha).keys
+  def source_paths_for_target_diff(first_parent, sha, paths: changed_paths_for_commit(sha))
+    target_to_source_path_map(first_parent, sha, paths:).keys
   end
 
-  def target_to_source_path_map(first_parent, sha)
-    paths = changed_paths_for_commit(sha)
+  def target_to_source_path_map(first_parent, sha, paths: changed_paths_for_commit(sha))
     return {} if paths.empty?
 
     path_map = paths.to_h { |path| [path, path] }
@@ -1103,19 +1445,88 @@ class ReleaseForwardPort
 
   def renamed_target_path_pairs_for_source_paths(first_parent, sha, paths)
     @renamed_target_path_pairs_cache ||= {}
-    cache_key = [first_parent, sha]
+    cache_key = [first_parent, sha, paths]
     return @renamed_target_path_pairs_cache.fetch(cache_key) if @renamed_target_path_pairs_cache.key?(cache_key)
 
-    source_paths = paths.to_h { |path| [path, true] }
-    rename_base_refs = [optional_merge_base(first_parent, sha), sha].compact.uniq
+    merge_base = optional_merge_base(first_parent, sha)
+    missing_paths = paths_missing_in_tree(first_parent, paths)
+    return @renamed_target_path_pairs_cache[cache_key] = [] if missing_paths.empty?
 
+    rename_base_refs = [merge_base, sha].compact.uniq
     @renamed_target_path_pairs_cache[cache_key] =
       rename_base_refs.flat_map do |from_ref|
-        renamed_target_path_pairs_from_ref(from_ref, first_parent, source_paths)
+        renames = diff_renames_between(from_ref, first_parent)
+        missing_paths.filter_map { |old_path| [old_path, renames[old_path]] if renames.key?(old_path) }
       end.uniq
   end
 
+  def paths_missing_in_tree(ref, paths)
+    return [] if paths.empty?
+
+    if ref == @source_plan_target
+      tree_paths = full_tree_paths_at(ref)
+      return paths.reject { |path| tree_paths.key?(path) }
+    end
+
+    present = tree_paths_for_subset(ref, paths)
+    paths.reject { |path| present.key?(path) }
+  end
+
+  def full_tree_paths_at(ref)
+    @full_tree_paths_cache ||= {}
+    return @full_tree_paths_cache.fetch(ref) if @full_tree_paths_cache.key?(ref)
+
+    raw = git_binary("ls-tree", "-r", "-z", "--name-only", ref)
+    @full_tree_paths_cache[ref] =
+      raw.split("\0").each_with_object({}) do |path, set|
+        next if path.empty?
+
+        set[TargetHistory.safe_utf8(path)] = true
+      end
+  end
+
+  def tree_paths_for_subset(ref, paths)
+    raw = git_binary("ls-tree", "-r", "-z", "--name-only", ref, "--", *paths)
+    raw.split("\0").each_with_object({}) do |path, set|
+      next if path.empty?
+
+      set[TargetHistory.safe_utf8(path)] = true
+    end
+  end
+
+  def diff_renames_between(from_ref, to_ref)
+    @diff_renames_cache ||= {}
+    cache_key = [from_ref, to_ref]
+    return @diff_renames_cache.fetch(cache_key) if @diff_renames_cache.key?(cache_key)
+
+    @diff_renames_cache[cache_key] =
+      git_lines("diff", "--name-status", "--find-renames=20%", from_ref, to_ref).each_with_object({}) do |line, map|
+        status, old_path, new_path = line.split("\t", 3)
+        map[old_path] = new_path if status.start_with?("R") && new_path
+      end
+  end
+
   def optional_merge_base(left_ref, right_ref)
+    return optional_merge_base(left_ref, @source_plan_source) if shared_linear_source_merge_base?(left_ref, right_ref)
+
+    @merge_base_cache ||= {}
+    cache_key = [left_ref, right_ref]
+    unless @merge_base_cache.key?(cache_key)
+      @merge_base_cache[cache_key] = compute_optional_merge_base(left_ref, right_ref)
+    end
+    cached = @merge_base_cache.fetch(cache_key)
+    cached == :none ? nil : cached
+  end
+
+  def shared_linear_source_merge_base?(left_ref, right_ref)
+    @source_plan_linear &&
+      left_ref == @source_plan_target &&
+      @source_plan_positions&.key?(right_ref) &&
+      @source_plan_source &&
+      right_ref != @source_plan_source
+  end
+
+  def compute_optional_merge_base(left_ref, right_ref)
     args = ["merge-base", left_ref, right_ref]
     stdout, stderr, status = capture_git(*args)
     return stdout.strip if status.success?
@@ -1123,14 +1534,16 @@ class ReleaseForwardPort
     if status.exitstatus == 1 && stdout.empty? && stderr.empty?
       raise UsageError, shallow_history_message(left_ref, right_ref) if shallow_repository?
 
-      return
+      return :none
     end
 
     raise GitError, git_error(args, stdout, stderr, status)
   end
 
   def shallow_repository?
-    git("rev-parse", "--is-shallow-repository").strip == "true"
+    return @shallow_repository unless @shallow_repository.nil?
+
+    @shallow_repository = git("rev-parse", "--is-shallow-repository").strip == "true"
   end
 
   def shallow_history_message(left_ref, right_ref)
@@ -1140,11 +1553,35 @@ class ReleaseForwardPort
     MESSAGE
   end
 
-  def renamed_target_path_pairs_from_ref(from_ref, first_parent, source_paths)
-    git_lines("diff", "--name-status", "--find-renames=20%", from_ref, first_parent).filter_map do |line|
-      status, old_path, new_path = line.split("\t", 3)
-      [old_path, new_path] if status.start_with?("R") && new_path && source_paths.key?(old_path)
+  def preload_changed_paths(shas)
+    @changed_paths_cache ||= {}
+    missing = shas.reject { |sha| @changed_paths_cache.key?(sha) }
+    return if missing.empty?
+
+    missing.each { |sha| @changed_paths_cache[sha] = [] }
+    raw = git("diff-tree", "--stdin", "--root", "--name-only", "-r", "--format=%x01%H",
+              stdin_data: "#{missing.join("\n")}\n")
+    parse_diff_tree_paths(raw)
+  end
+
+  def parse_diff_tree_paths(raw)
+    current_sha = nil
+    raw.each_line do |line|
+      stripped = line.strip
+      next if stripped.empty?
+
+      if stripped.start_with?("\x01")
+        current_sha = stripped.delete_prefix("\x01")
+      elsif current_sha
+        @changed_paths_cache[current_sha]&.<<(stripped)
+      end
     end
+  end
+
+  def empty_commit?(sha)
+    return patch_id_for_commit(sha) == EMPTY_PATCH_ID if merge_commit?(sha)
+
+    changed_paths_for_commit(sha).empty?
   end
 
   def changed_paths_for_commit(sha)
@@ -1157,6 +1594,10 @@ class ReleaseForwardPort
   end
 
   def patch_id_for_commit(sha, target_to_source_paths: {}, paths: nil, zero_context: false)
+    @patch_id_cache ||= {}
+    cache_key = [sha, target_to_source_paths, paths, zero_context]
+    return @patch_id_cache.fetch(cache_key) if @patch_id_cache.key?(cache_key)
+
     # git show --format= emits diff-only output. git patch-id still hashes the
     # hunk content and emits a commit field we discard; the first token is the
     # content hash used for comparisons.
@@ -1170,9 +1611,9 @@ class ReleaseForwardPort
     ]
     args << "--unified=0" if zero_context
     args.push("--", *paths) if paths
-    patch = git(*args).b
+    patch = git_binary(*args)
     patch = normalize_patch_paths(patch, target_to_source_paths)
-    patch_id_for_patch(patch, sha)
+    @patch_id_cache[cache_key] = patch_id_for_patch(patch, sha)
   end
 
   def patch_id_for_diff(from_ref, to_ref, paths, target_to_source_paths: {})
@@ -1201,7 +1642,7 @@ class ReleaseForwardPort
     changed_paths = target_to_source_paths.reject { |target_path, source_path| target_path == source_path }
     return patch if changed_paths.empty?
 
-    patch.each_line.map { |line| normalize_patch_path_line(line, changed_paths) }.join.b
+    patch.b.each_line.map { |line| normalize_patch_path_line(line, changed_paths).b }.join.b
   end
 
   def normalize_patch_path_line(line, target_to_source_paths)
@@ -1356,6 +1797,7 @@ class ReleaseForwardPort
 
     if plan.empty?
       puts "No commits found in #{target}..#{source}."
+      puts timing_summary
       return
     end
 
@@ -1363,6 +1805,14 @@ class ReleaseForwardPort
 
     puts
     puts plan_summary(plan)
+    puts timing_summary
+  end
+
+  def timing_summary
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - @started_at
+    calls = @git_call_count
+    noun = calls == 1 ? "call" : "calls"
+    format("Timing: %<elapsed>.2fs (%<calls>d git %<noun>s).", elapsed:, calls:, noun:)
   end
 
   def plan_summary(plan)
@@ -1518,15 +1968,7 @@ class ReleaseForwardPort
     validate_acknowledged_changelog_source!(source_changelog_sha)
     subject_pattern =
       /\ARecord the final React on Rails #{Regexp.escape(release_version)} changelog \(#\d+\)\z/
-    candidates =
-      git_lines(
-        "log",
-        target,
-        "--fixed-strings",
-        "--grep",
-        "final React on Rails #{release_version} changelog",
-        "--format=%H"
-      )
+    candidates = target_history(target).commits_mentioning("final React on Rails #{release_version} changelog")
     context = {
       target:,
       target_changelog:,
@@ -1562,7 +2004,7 @@ class ReleaseForwardPort
 
     exact_sentence =
       "The final changelog records source CHANGELOG.md commit `#{source_changelog_sha}`."
-    body = git("show", "-s", "--format=%B", authoritative_sha)
+    body = body_for_commit(authoritative_sha)
     return true if body.lines.any? { |line| line.strip == exact_sentence }
 
     # The merge queue re-wraps squash bodies at about 72 columns, which can split the sentence and join it to
@@ -1604,6 +2046,8 @@ class ReleaseForwardPort
     puts "Authoritative final #{release_version} changelog is unchanged on #{target}."
     puts "  commit: #{authoritative_sha[0, 12]}"
     puts "  superseded prerelease entries intentionally omitted by the dedicated final changelog PR"
+    puts
+    puts timing_summary
 
     if @options[:check]
       puts "\nCHECK PASSED: the release changelog is already reconciled on the target."
@@ -1644,6 +2088,7 @@ class ReleaseForwardPort
 
     puts
     puts changelog_reconciliation_summary(result)
+    puts timing_summary
   end
 
   def print_changelog_added_entries(result)
@@ -1861,13 +2306,55 @@ class ReleaseForwardPort
     entry.manual? ? "MANUAL" : "SKIP"
   end
 
-  def subject_for_commit(sha)
-    git("log", "-1", "--format=%s", sha).strip
-  rescue GitError
+  def target_history(target)
+    @target_histories ||= {}
+    return @target_histories.fetch(target) if @target_histories.key?(target)
+
+    tip_sha = @resolved_refs[target] || git("rev-parse", "--verify", "#{target}^{commit}").strip
+    raw = git_binary("log", "-z", "--format=%H%n%P%n%s%n%B", target)
+    @target_histories[target] = TargetHistory.from_git_log(raw, tip_sha:)
+  end
+
+  def commit_metadata(sha)
+    @commit_metadata_cache ||= {}
+    unless @commit_metadata_cache.key?(sha)
+      @commit_metadata_cache[sha] = find_loaded_commit_metadata(sha) || fetch_commit_metadata(sha)
+    end
+    cached = @commit_metadata_cache.fetch(sha)
+    cached == :missing ? nil : cached
+  end
+
+  def find_loaded_commit_metadata(sha)
+    @target_histories&.each_value do |history|
+      record = history.commit(sha)
+      return record if record
+    end
     nil
   end
 
+  def fetch_commit_metadata(sha)
+    raw = git_binary("log", "-1", "-z", "--format=%H%n%P%n%s%n%B", sha)
+    TargetHistory.parse_git_log_records(raw).first || :missing
+  rescue GitError
+    :missing
+  end
+
+  def subject_for_commit(sha)
+    commit_metadata(sha)&.subject
+  end
+
+  def body_for_commit(sha)
+    commit_metadata(sha)&.body.to_s
+  end
+
+  def parents_for_commit(sha)
+    commit_metadata(sha)&.parents || []
+  end
+
   def commit_exists?(sha)
+    return true if @commit_metadata_cache&.key?(sha) && @commit_metadata_cache[sha] != :missing
+    return true if @target_histories&.each_value&.any? { |history| history.include?(sha) }
+
     _stdout, _stderr, status = capture_git("cat-file", "-e", "#{sha}^{commit}")
     status.success?
   end
@@ -1881,7 +2368,7 @@ class ReleaseForwardPort
   end
 
   def verify_ref!(ref, label:)
-    git("rev-parse", "--verify", "#{ref}^{commit}")
+    git("rev-parse", "--verify", "#{ref}^{commit}").strip
   rescue GitError => e
     raise GitError, "#{label} ref #{ref.inspect} is not a commit: #{e.message}"
   end
@@ -1889,19 +2376,25 @@ class ReleaseForwardPort
   # The repo requires Ruby >= 3.3, so anonymous forwarding is valid and keeps
   # these small git wrappers aligned with RuboCop's preferred style. git raises
   # on failure; capture_git/run_git are the non-raising escape hatches.
-  def git_lines(*)
-    output = git(*)
+  def git_lines(*, stdin_data: "")
+    output = git(*, stdin_data:)
     output.lines.map(&:strip).reject(&:empty?)
   end
 
-  def git(*args)
-    stdout, stderr, status = capture_git(*args)
-    raise GitError, git_error(args, stdout, stderr, status) unless status.success?
-
+  def git(*, stdin_data: "")
+    stdout = git_binary(*, stdin_data:)
     stdout.force_encoding(Encoding::UTF_8)
   end
 
+  def git_binary(*args, stdin_data: "")
+    stdout, stderr, status = capture_git(*args, stdin_data:)
+    raise GitError, git_error(args, stdout, stderr, status) unless status.success?
+
+    stdout.b
+  end
+
   def capture_git(*, stdin_data: "")
+    @git_call_count += 1
     git_env = { "GIT_TERMINAL_PROMPT" => "0", "GIT_PAGER" => "cat" }
     Open3.capture3(git_env, "git", *, stdin_data:)
   end

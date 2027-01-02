@@ -4,6 +4,7 @@ require "fileutils"
 require "json"
 require "open3"
 require "rbconfig"
+require "stringio"
 require "tmpdir"
 require_relative "spec_helper"
 
@@ -4237,5 +4238,224 @@ RSpec.describe "script/release-forward-port" do
       ReleaseForwardPort::GitError,
       "a cherry-pick is already in progress; run git cherry-pick --continue, --skip, or --abort first"
     )
+  end
+
+  def run_helper_with_git_trace(repo, *args)
+    git_calls = []
+    classified_shas = []
+    helper = ReleaseForwardPort.new(args)
+
+    allow(helper).to receive(:capture_git).and_wrap_original do |original, *git_args, **kwargs|
+      git_calls << git_args
+      original.call(*git_args, **kwargs)
+    end
+    allow(helper).to receive(:skip_reason).and_wrap_original do |original, sha, *rest|
+      classified_shas << sha
+      original.call(sha, *rest)
+    end
+
+    stdout_io = StringIO.new
+    stderr_io = StringIO.new
+    original_stdout = $stdout
+    original_stderr = $stderr
+    exit_code = nil
+
+    Dir.chdir(repo) do
+      $stdout = stdout_io
+      $stderr = stderr_io
+      exit_code = helper.run
+    ensure
+      $stdout = original_stdout
+      $stderr = original_stderr
+    end
+
+    {
+      exit_code:,
+      stdout: stdout_io.string,
+      stderr: stderr_io.string,
+      git_calls:,
+      classified_shas:
+    }
+  end
+
+  it "classifies only the selected commit with --only while preserving later-commit supersession context" do
+    with_release_repo do |repo|
+      git(repo, "checkout", "-b", "release/1.0.1")
+      release_shas = Array.new(8) do |index|
+        write_file(repo, "feature_#{index}.txt", "release fix #{index}\n")
+        commit_all(repo, "Fix release issue #{index} (##{200 + index})")
+      end
+      write_file(repo, "package.txt", "widget=2.0.0-rc.1\n")
+      prerelease_sha = commit_all(repo, "Update Widget package pin to 2.0.0-rc.1 (#300)")
+      write_file(repo, "package.txt", "widget=2.0.0\n")
+      commit_all(repo, "Adopt stable Widget 2.0.0 (#301)")
+
+      git(repo, "checkout", "main")
+      write_file(repo, "package.txt", "widget=2.0.0\n")
+      git(repo, "add", "package.txt")
+      git(
+        repo,
+        "commit",
+        "--no-gpg-sign",
+        "-m",
+        "Forward-port stable Widget (#302)",
+        "-m",
+        "- cherry-picked the merged #301 squash commit with `git cherry-pick -x`"
+      )
+
+      selected_trace = run_helper_with_git_trace(
+        repo, "--source", "release/1.0.1", "--target", "main", "--only", release_shas.first, "--dry-run"
+      )
+
+      expect(selected_trace[:exit_code]).to eq(0), selected_trace[:stderr]
+      expect(selected_trace[:stderr]).to eq("")
+      expect(selected_trace[:classified_shas]).to eq([release_shas.first])
+      expect(selected_trace[:stdout]).to include("PICK #{release_shas.first[0, 12]}")
+      expect(selected_trace[:git_calls].count { |args| args.first == "log" && args.include?("--grep") }).to eq(0)
+
+      superseded_trace = run_helper_with_git_trace(
+        repo, "--source", "release/1.0.1", "--target", "main", "--only", prerelease_sha, "--dry-run"
+      )
+
+      expect(superseded_trace[:exit_code]).to eq(0), superseded_trace[:stderr]
+      expect(superseded_trace[:classified_shas]).to eq([prerelease_sha])
+      expect(superseded_trace[:stdout]).to include("SKIP #{prerelease_sha[0, 12]}")
+      expect(superseded_trace[:stdout]).to include("prerelease package pin is superseded")
+    end
+  end
+
+  it "avoids per-history rename diffs when an unported commit touches CHANGELOG.md and llms-full.txt" do
+    with_release_repo do |repo|
+      base_sha = git(repo, "rev-parse", "HEAD").strip
+
+      25.times do |index|
+        write_file(repo, "CHANGELOG.md", "# Change Log\n\n### [Unreleased]\n- Entry #{index}\n")
+        write_file(repo, "llms-full.txt", "generated snapshot #{index}\n")
+        commit_all(repo, "Main changelog update #{index} (##{400 + index})")
+      end
+
+      git(repo, "checkout", "-b", "release/1.0.1", base_sha)
+      write_file(repo, "CHANGELOG.md", "# Change Log\n\n### [1.0.1]\n- Release notes\n")
+      write_file(repo, "llms-full.txt", "release generated snapshot\n")
+      write_file(repo, "docs/release-notes/1.0.1.md", "# Release 1.0.1\n")
+      release_notes_sha = commit_all(repo, "Add 1.0.1 release notes (#500)")
+      git(repo, "checkout", "main")
+
+      trace = run_helper_with_git_trace(repo, "--source", "release/1.0.1", "--target", "main", "--dry-run")
+
+      expect(trace[:exit_code]).to eq(0), trace[:stderr]
+      expect(trace[:stderr]).to eq("")
+      expect(trace[:stdout]).to include("PICK #{release_notes_sha[0, 12]} Add 1.0.1 release notes (#500)")
+      rename_diffs = trace[:git_calls].count { |args| args.first == "diff" && args.include?("--find-renames=20%") }
+      grep_scans = trace[:git_calls].count { |args| args.first == "log" && args.include?("--grep") }
+      expect(rename_diffs).to be <= 2
+      expect(grep_scans).to eq(0)
+      expect(trace[:git_calls].length).to be <= 25
+    end
+  end
+
+  it "batches target-history lookups across multi-commit plans without per-commit git log --grep scans" do
+    with_release_repo do |repo|
+      base_sha = git(repo, "rev-parse", "HEAD").strip
+
+      git(repo, "checkout", "-b", "release/1.0.1", base_sha)
+      ported_shas = Array.new(6) do |index|
+        write_file(repo, "ported_#{index}.txt", "ported fix #{index}\n")
+        commit_all(repo, "Fix ported bug #{index} (##{600 + index})")
+      end
+      unported_shas = Array.new(4) do |index|
+        write_file(repo, "unported_#{index}.txt", "unported fix #{index}\n")
+        commit_all(repo, "Fix unported bug #{index} (##{700 + index})")
+      end
+
+      git(repo, "checkout", "main")
+      ported_shas.each { |sha| git(repo, "cherry-pick", "-x", sha) }
+      10.times do |index|
+        write_file(repo, "main_#{index}.txt", "main work #{index}\n")
+        commit_all(repo, "Main change #{index} (##{800 + index})")
+      end
+
+      trace = run_helper_with_git_trace(repo, "--source", "release/1.0.1", "--target", "main", "--dry-run")
+
+      expect(trace[:exit_code]).to eq(0), trace[:stderr]
+      expect(trace[:stderr]).to eq("")
+      ported_shas.each { |sha| expect(trace[:stdout]).to include("SKIP #{sha[0, 12]}") }
+      unported_shas.each { |sha| expect(trace[:stdout]).to include("PICK #{sha[0, 12]}") }
+      grep_scans = trace[:git_calls].count { |args| args.first == "log" && args.include?("--grep") }
+      expect(grep_scans).to eq(0)
+      expect(trace[:git_calls].length).to be <= 30
+    end
+  end
+
+  it "prints a timing line on stdout for code-plan and changelog runs while keeping stderr clean" do
+    with_release_repo do |repo|
+      _rc_bump_sha, fix_sha = add_rc_bump_and_fix(repo)
+
+      code_stdout, code_stderr, code_status =
+        run_script(repo, "--source", "release/1.0.1", "--target", "main", "--dry-run")
+
+      expect(code_status).to be_success, code_stderr
+      expect(code_stderr).to eq("")
+      expect(code_stdout).to include("PICK #{fix_sha[0, 12]}")
+      expect(code_stdout).to match(/^Timing: \d+\.\d{2}s \(\d+ git calls?\)\.$/)
+
+      only_stdout, only_stderr, only_status =
+        run_script(repo, "--source", "release/1.0.1", "--target", "main", "--only", fix_sha, "--dry-run")
+
+      expect(only_status).to be_success, only_stderr
+      expect(only_stderr).to eq("")
+      expect(only_stdout).to match(/^Timing: \d+\.\d{2}s \(\d+ git calls?\)\.$/)
+
+      changelog_stdout, changelog_stderr, changelog_status =
+        run_script(repo, "--source", "release/1.0.1", "--target", "main", "--changelog", "--dry-run")
+
+      expect(changelog_status).to be_success, changelog_stderr
+      expect(changelog_stderr).to eq("")
+      expect(changelog_stdout).to match(/^Timing: \d+\.\d{2}s \(\d+ git calls?\)\.$/)
+    end
+  end
+
+  it "preserves first-parent liveness when target commits have out-of-order committer dates" do
+    with_release_repo do |repo|
+      _rc_bump_sha, fix_sha = add_rc_bump_and_fix(repo)
+
+      git(repo, "checkout", "main")
+      old_date_env = { "GIT_AUTHOR_DATE" => "2020-01-01T00:00:00Z", "GIT_COMMITTER_DATE" => "2020-01-01T00:00:00Z" }
+      Open3.capture3(git_env.merge(old_date_env), "git", "cherry-pick", "-x", fix_sha, chdir: repo).tap do |_, err, st|
+        raise err unless st.success?
+      end
+
+      stdout, stderr, status = run_script(repo, "--source", "release/1.0.1", "--target", "main", "--dry-run")
+
+      expect(status).to be_success, stderr
+      expect(stdout).to include("SKIP #{fix_sha[0, 12]}")
+      expect(stdout).to include("already forward-ported to main via cherry-pick -x evidence")
+    end
+  end
+
+  it "detects transient target renames even when the renamed file was later deleted on target" do
+    with_release_repo do |repo|
+      base_content = "line1\nline2\nline3\nline4\nline5\n"
+      write_file(repo, "app.txt", base_content)
+      commit_all(repo, "Seed multi-line app file")
+
+      git(repo, "checkout", "-b", "release/1.0.1")
+      write_file(repo, "app.txt", "#{base_content}release fix\n")
+      write_file(repo, "llms-full.txt", "release generated snapshot\n")
+      fix_sha = commit_all(repo, "Fix release regression and regenerate docs")
+      git(repo, "checkout", "main")
+
+      git(repo, "mv", "app.txt", "transient-name.txt")
+      write_file(repo, "transient-name.txt", "#{base_content}release fix\n")
+      commit_all(repo, "Rename and apply release fix manually")
+      git(repo, "rm", "transient-name.txt")
+      commit_all(repo, "Remove retired transient file")
+
+      stdout, stderr, status = run_script(repo, "--source", "release/1.0.1", "--target", "main", "--dry-run")
+
+      expect(status).to be_success, stderr
+      expect(stdout).to include("SKIP #{fix_sha[0, 12]} Fix release regression and regenerate docs")
+      expect(stdout).to include("patch already exists on main according to target history")
+    end
   end
 end
