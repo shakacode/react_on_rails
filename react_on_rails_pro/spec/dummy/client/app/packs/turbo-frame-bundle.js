@@ -17,12 +17,14 @@
 // Turbo Frame navigation page (layouts/turbo_frame.html.erb), so the two never load together.
 import '@hotwired/turbo-rails';
 import ReactOnRails from 'react-on-rails-pro';
+import 'react-on-rails-pro/registerDefaultRSCProvider/client';
 import registerServerComponent from 'react-on-rails-pro/registerServerComponent/client';
 import TurboFrameProbe from '../components/TurboFrameProbe';
+import TurboRSCRouteProbe from '../components/TurboRSCRouteProbe';
 
 ReactOnRails.setOptions({ turbo: true, traceTurbolinks: true });
 
-ReactOnRails.register({ TurboFrameProbe });
+ReactOnRails.register({ TurboFrameProbe, TurboRSCRouteProbe });
 registerServerComponent('TurboServerProbe');
 
 // A minimal store for the waiting-store frame scenario; the probe only needs it to exist.

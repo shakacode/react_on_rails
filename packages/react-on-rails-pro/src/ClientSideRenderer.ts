@@ -40,6 +40,11 @@ import { REACT_ON_RAILS_PERFORMANCE_MARKS_QUEUE } from './browserPerformanceMark
 import type { RSCPreloadedPayloadGlobals } from './rscPayloadGlobals.ts';
 import { isPageUnloadRegistryError } from './CallbackRegistry.ts';
 import prepareClientRoot from './clientRootPreparation.ts';
+import {
+  clearRSCRootRefetches,
+  hasDetachedRSCRoot,
+  resetEmbeddedPayloadSkipState,
+} from './rscPreparation.ts';
 
 import * as StoreRegistry from './StoreRegistry.ts';
 import * as ComponentRegistry from './ComponentRegistry.ts';
@@ -167,7 +172,7 @@ function invokeRendererTeardown(teardown: RendererTeardown | undefined, domNodeI
     // `Promise.resolve(...).catch(...)`: a non-native thenable may lack `.catch`, so calling it
     // directly could itself throw or leave the rejection unhandled. This keeps a failing async
     // teardown from surfacing as an unhandled promise rejection.
-    Promise.resolve(maybePromise).catch((error: unknown) => {
+    void Promise.resolve(maybePromise).catch((error: unknown) => {
       console.error(`Error in renderer teardown for dom node "${domNodeId}":`, error);
     });
   }
@@ -177,9 +182,7 @@ function invokeRendererTeardown(teardown: RendererTeardown | undefined, domNodeI
 // pre-resolves to an optional teardown. The core renderer has its own DelegationResult that instead
 // carries the raw (possibly still-pending) RendererResult because it cannot await; the two
 // intentionally differ and are not meant to be unified.
-type DelegationResult =
-  | { delegated: false }
-  | { delegated: true; teardown?: RendererTeardown; remountOnMorph?: boolean };
+type DelegationResult = { delegated: false } | { delegated: true; teardown?: RendererTeardown };
 type RegisteredComponentEntry = RegisteredComponent<RegisteredComponentValue>;
 
 async function delegateToRenderer(
@@ -213,7 +216,6 @@ async function delegateToRenderer(
     return {
       delegated: true,
       teardown: isRendererTeardownResult(result) ? result.teardown : undefined,
-      remountOnMorph: isRendererTeardownResult(result) && result.remountOnMorph === true,
     };
   }
 
@@ -225,6 +227,11 @@ const getDomId = (domIdOrElement: string | Element): string =>
 
 const getSsrIdentifierPrefix = (el: Element): string | undefined =>
   el.getAttribute('data-ssr-identifier-prefix') || undefined;
+
+const findComponentSpecElement = (domId: string): Element | null =>
+  Array.from(document.querySelectorAll('.js-react-on-rails-component[data-dom-id]')).find(
+    (el) => el.getAttribute('data-dom-id') === domId,
+  ) ?? null;
 
 class ComponentRenderer {
   private domNodeId: string;
@@ -256,10 +263,6 @@ class ComponentRenderer {
   // Set when a renderer-owned mount returned a teardown wrapper; run on unmount.
   private rendererTeardown?: RendererTeardown;
 
-  // True when the output also depends on server data (a server component), so equal props do not make it
-  // current and a Turbo morph must mount it again.
-  remountOnMorph = false;
-
   private renderPromise?: Promise<void>;
 
   constructor(domIdOrElement: string | Element) {
@@ -267,10 +270,7 @@ class ComponentRenderer {
     this.domNodeId = domId;
     this.state = 'rendering';
     this.initialDomNode = document.getElementById(domId);
-    const el =
-      typeof domIdOrElement === 'string'
-        ? document.querySelector(`[data-dom-id="${CSS.escape(domId)}"]`)
-        : domIdOrElement;
+    const el = typeof domIdOrElement === 'string' ? findComponentSpecElement(domId) : domIdOrElement;
     if (!el) return;
 
     // Kept for a Turbo morph to compare against. Recorded whether or not Turbo is enabled yet: early
@@ -333,8 +333,17 @@ class ComponentRenderer {
     return this.state === 'rendered';
   }
 
-  wasCreatedFromSpec(spec: string | null): boolean {
-    return sameComponentSpec(spec, this.spec);
+  isKeptByMorph(container: Element, specRoot: Node): boolean {
+    return (
+      this.rendersInto(container) &&
+      this.hasRendered() &&
+      !hasDetachedRSCRoot(container) &&
+      sameComponentSpec(componentSpecTextWithin(specRoot, this.domNodeId), this.spec)
+    );
+  }
+
+  streamingIdentifierPrefix(): string | undefined {
+    return this.ssrIdentifierPrefix;
   }
 
   isDetached(): boolean {
@@ -381,7 +390,6 @@ class ComponentRenderer {
           } else {
             this.rendererOwnedMount = true;
             this.rendererTeardown = delegation.teardown;
-            this.remountOnMorph = delegation.remountOnMorph === true;
             this.state = 'rendered';
           }
           return;
@@ -440,6 +448,8 @@ class ComponentRenderer {
       }
       return;
     }
+
+    clearRSCRootRefetches(this.domNode);
 
     if (supportsRootApi) {
       try {
@@ -556,11 +566,11 @@ export function renderOrHydrateComponent(domIdOrElement: string | Element) {
     root = undefined;
   }
   if (!root) {
-    const newRoot = new ComponentRenderer(domIdOrElement);
-    if (!newRoot.hasStartedRendering()) {
+    const createdRoot = new ComponentRenderer(domIdOrElement);
+    if (!createdRoot.hasStartedRendering()) {
       return Promise.resolve();
     }
-    root = newRoot;
+    root = createdRoot;
     renderedRoots.set(domId, root);
   }
   return root.waitUntilRendered();
@@ -660,27 +670,86 @@ export function unmountAllDetachedComponents(): void {
  * Called when a Turbo 8 morph is about to morph `container` into `newContainer`. Returns true when
  * `container` holds a mounted component and the new page renders the same component with
  * the same props there: the component stays mounted and the morph must leave its container alone, since
- * morphing would overwrite the DOM React manages. When the component or its props changed, unmounts it
- * and returns false, so the morph replaces the container's content and the sweep that follows mounts the
- * component again with the new props. A component that has not rendered, because it is still waiting or
- * failed, is not kept either, so the sweep starts it again. Neither is a server component, whose output
- * can change while its props stay the same.
+ * morphing would overwrite the DOM React manages (kept RSC roots refetch their active routes in place
+ * once the morph completes). When the component or its props changed, unmounts it and returns false, so
+ * the morph replaces the container's content and the sweep that follows mounts the component again with
+ * the new props. A component that has not rendered, because it is still waiting or failed, is not kept
+ * either, so the sweep starts it again.
  */
 export function keepMountedComponentThroughMorph(container: Element, newContainer: Element): boolean {
   const domNodeId = container.id;
   const root = domNodeId ? renderedRoots.get(domNodeId) : undefined;
   if (!root?.rendersInto(container)) return false;
 
-  if (
-    root.hasRendered() &&
-    !root.remountOnMorph &&
-    root.wasCreatedFromSpec(componentSpecTextWithin(newContainer.getRootNode(), domNodeId))
-  )
-    return true;
+  if (root.isKeptByMorph(container, newContainer.getRootNode())) return true;
 
   unmountBeforeMorph(container, () => root.unmount());
   renderedRoots.delete(domNodeId);
   return false;
+}
+
+/**
+ * Removes React streaming SSR out-of-order Suspense templates (div/table/svg/math segments paired
+ * with `<template id="${prefix}B:...">` / `<template id="${prefix}P:...">` or adjacent
+ * `$RC(...)` / `$RS(...)` scripts) from incoming morph markup for streaming components that the
+ * morph will keep mounted. Otherwise, Idiomorph indexes `id` attributes inside those hidden
+ * templates and moves matching live DOM elements out of the kept React root into the hidden
+ * template.
+ */
+export function stripStreamedSuspenseTemplatesForKeptComponents(newRoot: Element): void {
+  const keptPrefixes: string[] = [];
+  renderedRoots.forEach((root, domNodeId) => {
+    const container = document.getElementById(domNodeId);
+    if (container && root.isKeptByMorph(container, newRoot)) {
+      const prefix = root.streamingIdentifierPrefix();
+      if (prefix) keptPrefixes.push(prefix);
+    }
+  });
+  if (keptPrefixes.length === 0) return;
+
+  // Collect every React streaming template placeholder (`B:` boundary and `P:` partial-flush
+  // segment) before removing any segment, since an earlier `S:` segment can contain a `P:`
+  // template for a later nested `S:` segment.
+  const templateIds = new Set<string>();
+  newRoot.querySelectorAll('template[id]').forEach((tpl) => {
+    if (tpl.id) templateIds.add(tpl.id);
+  });
+
+  newRoot
+    .querySelectorAll(
+      'div[hidden][id], table[hidden][id], table[hidden] [id], svg[aria-hidden="true"][id], math[aria-hidden="true"][id]',
+    )
+    .forEach((el) => {
+      const { id } = el;
+      const matchedPrefix = keptPrefixes.find(
+        (prefix) => id.startsWith(`${prefix}S:`) && /^[0-9a-f]+$/i.test(id.slice(prefix.length + 2)),
+      );
+      if (!matchedPrefix) return;
+      const hex = id.slice(matchedPrefix.length + 2);
+      const boundaryId = `${matchedPrefix}B:${hex}`;
+      const placeholderId = `${matchedPrefix}P:${hex}`;
+      const tableWrapper = el.closest('table[hidden]');
+      const outerWrapper =
+        tableWrapper && tableWrapper !== newRoot && newRoot.contains(tableWrapper) ? tableWrapper : el;
+      const nextSibling = outerWrapper.nextElementSibling;
+      const scriptText = nextSibling?.tagName === 'SCRIPT' ? (nextSibling.textContent ?? '') : '';
+      const hasMatchingReactScript =
+        scriptText.includes(`$RC("${boundaryId}","${id}")`) ||
+        scriptText.includes(`$RS("${id}","${placeholderId}")`);
+      if (!templateIds.has(boundaryId) && !templateIds.has(placeholderId) && !hasMatchingReactScript) return;
+      if (outerWrapper === el) {
+        el.remove();
+      } else {
+        let current: Element | null = el;
+        while (current && current !== outerWrapper) {
+          const parent: Element | null = current.parentElement;
+          current.remove();
+          if (!parent || parent.childNodes.length > 0) break;
+          current = parent;
+        }
+        if (outerWrapper.childNodes.length === 0) outerWrapper.remove();
+      }
+    });
 }
 
 function unmountAllComponents(): void {
@@ -780,16 +849,28 @@ export function clearRSCPreloadedPayloadGlobals(): void {
  * loaded, so without this a component that it mounts again would read the payload of its earlier output.
  */
 export function clearRSCPreloadedPayloadsFor(domNodeIds: string[]): void {
+  if (domNodeIds.length === 0) return;
   const rscGlobal = globalThis as typeof globalThis & Partial<RSCPreloadedPayloadGlobals>;
+  const targetDomNodeIds = new Set(domNodeIds);
+  const allKnownDomNodeIds = new Set<string>(renderedRoots.keys());
+  domNodeIds.forEach((domNodeId) => allKnownDomNodeIds.add(domNodeId));
+  if (typeof document !== 'undefined') {
+    document.querySelectorAll('.js-react-on-rails-component[data-dom-id]').forEach((el) => {
+      const domId = el.getAttribute('data-dom-id');
+      if (domId) allKnownDomNodeIds.add(domId);
+    });
+  }
+  const candidateDomNodeIds = Array.from(allKnownDomNodeIds);
+
   [rscGlobal.REACT_ON_RAILS_RSC_PAYLOADS, rscGlobal.REACT_ON_RAILS_RSC_ERRORS].forEach((entries) => {
     if (!entries) return;
     Object.keys(entries).forEach((key) => {
       // createEmbeddedPayloadKey ends each key with the component's DOM id. One id can end with another
       // (`post-comments` and `comments`), so the longest id that matches is the one the key belongs to.
-      const owner = Array.from(renderedRoots.keys())
+      const owner = candidateDomNodeIds
         .filter((domNodeId) => key.endsWith(`-${domNodeId}`))
         .reduce((longest, domNodeId) => (domNodeId.length > longest.length ? domNodeId : longest), '');
-      if (domNodeIds.includes(owner)) Reflect.deleteProperty(entries, key);
+      if (targetDomNodeIds.has(owner)) Reflect.deleteProperty(entries, key);
     });
   });
 }
@@ -801,6 +882,7 @@ function clearBrowserPerformanceMarkFallbacks(): void {
 export function unmountAll(): void {
   unmountAllComponents();
   unmountAllStores();
+  resetEmbeddedPayloadSkipState();
   // Keep this synchronous and after component/store unmounts. Mid-stream RSC payload/error
   // scripts use `||`/`||=`, so moving or delaying cleanup could let previous-page writes recreate
   // these globals and land in the next page's state.

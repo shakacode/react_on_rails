@@ -26,6 +26,15 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 #### Improved
 
+- **[Pro]** **Server components and nested `RSCRoute`s stay mounted and refetch in place on Turbo 8 morph refreshes**:
+  With `turbo: true`, server components registered with `registerServerComponent` and client components rendering
+  `RSCRoute` (via `wrapServerComponentRenderer` or `registerDefaultRSCProvider`) stay mounted through page and frame
+  morphs when given a fixed `id:` and unchanged props, refetching active routes in a React transition once the morph
+  completes so client state survives. Post-morph fetches skip partial embedded RSC payloads and request full payloads
+  over HTTP, and Turbo Frame renders now clear prefetched payloads, defer cleanup across paused non-morph renders,
+  and skip partial embedded payloads when navigating while the initial page is still streaming.
+  Fixes [Issue 5452](https://github.com/shakacode/react_on_rails/issues/5452).
+
 - **[Pro]** **Node Renderer Sentry integration supports `@sentry/node` 11**: The optional peer range now allows
   Sentry SDK 11, so installing it no longer produces peer dependency conflicts. Messages, errors, and tracing spans
   are reported as before. Sentry SDK 11 reports Fastify route errors through its default `fastifyIntegration`, so
@@ -82,9 +91,10 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   ones are mounted. Previously a page morph unmounted and remounted every component, and a frame morph could
   overwrite a mounted component's DOM or leave it showing stale props. Components need a fixed `id:` to survive
   a morph, because random DOM ids change on every response. Redux stores also keep their state through a page
-  morph and no longer take new props from the refreshed page. **[Pro]** A React Server Component is
-  mounted again on every morph, so it shows the server's current data. One whose content came with the initial
-  page inside a Turbo Frame no longer shows that old output again after the frame navigates or reloads.
+  morph and no longer take new props from the refreshed page. **[Pro]** React Server Components and nested
+  `RSCRoute`s stay mounted through morphs and refetch current server output in place (see **Improved** above),
+  and a server component whose content came with the initial page inside a Turbo Frame no longer shows that old
+  output again after the frame navigates or reloads.
   Fixes [Issue 5232](https://github.com/shakacode/react_on_rails/issues/5232).
   [PR 5404](https://github.com/shakacode/react_on_rails/pull/5404) by [justin808](https://github.com/justin808).
 

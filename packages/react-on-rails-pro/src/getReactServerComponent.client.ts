@@ -25,6 +25,7 @@ import {
   RSC_STREAM_DIAGNOSTIC_ERROR_NAME,
 } from './rscDiagnostics.ts';
 import type { RSCPreloadedPayloadGlobals } from './rscPayloadGlobals.ts';
+import { shouldSkipEmbeddedRSCPayloads } from './rscPreparation.ts';
 import type { RSCStreamObserver, RSCStreamState } from './RSCStreamCompletion.ts';
 
 declare global {
@@ -426,7 +427,7 @@ const getReactServerComponent =
     { componentName, componentProps, enforceRefetch = false }: ClientGetReactServerComponentProps,
     onStreamState?: RSCStreamObserver,
   ) => {
-    if (!enforceRefetch && window.REACT_ON_RAILS_RSC_PAYLOADS) {
+    if (!enforceRefetch && !shouldSkipEmbeddedRSCPayloads(domNodeId) && window.REACT_ON_RAILS_RSC_PAYLOADS) {
       const rscPayloadKey = createEmbeddedPayloadKey(componentName, componentProps, domNodeId);
       const payloads = window.REACT_ON_RAILS_RSC_PAYLOADS[rscPayloadKey];
       if (payloads) {

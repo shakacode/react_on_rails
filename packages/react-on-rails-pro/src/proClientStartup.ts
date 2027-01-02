@@ -35,17 +35,20 @@ import {
   keepMountedComponentThroughMorph,
   mountedComponentIdsWithin,
   renderOrHydrateComponentsWithin,
+  stripStreamedSuspenseTemplatesForKeptComponents,
   unmountAll,
   unmountAllDetachedComponents,
   unmountDetachedComponents,
 } from './ClientSideRenderer.ts';
 import { reactOnRailsPageLoaded } from './capabilities/proLifecycle.ts';
 import { resetRegistriesForPageMorph } from './CallbackRegistry.ts';
-
-function reactOnRailsPageUnloaded(): void {
-  debugTurbolinks('reactOnRailsPageUnloaded [PRO]');
-  unmountAll();
-}
+import {
+  markDomIdsSkippingEmbeddedPayloads,
+  markFrameSkippingEmbeddedPayloads,
+  markPageMorphed,
+  refetchRSCRoots,
+  rscPreparation,
+} from './rscPreparation.ts';
 
 // A Turbo Frame navigation replaces only the frame's content and fires frame events instead of
 // turbo:before-render/turbo:render, so the page lifecycle never sees it. The new content usually mounts
@@ -59,6 +62,27 @@ function reactOnRailsPageUnloaded(): void {
 const componentIdsBeforeFrameRender = new WeakMap<Element, string[]>();
 // The frames a morph is updating, from turbo:before-frame-morph until the morph is done (see below).
 const framesMorphing = new Set<Element>();
+const keptContainersInPageMorph = new Set<Element>();
+const keptContainersInFrameMorph = new WeakMap<Element, Set<Element>>();
+const framesToClearPayloadsAfterRender = new WeakSet<Element>();
+let pageMorphNewBody: Element | null = null;
+
+function reactOnRailsPageUnloaded(): void {
+  debugTurbolinks('reactOnRailsPageUnloaded [PRO]');
+  pageMorphNewBody = null;
+  keptContainersInPageMorph.clear();
+  framesMorphing.clear();
+  unmountAll();
+}
+
+function domIdsWithin(container: Element): string[] {
+  const domIds: string[] = [];
+  container.querySelectorAll('.js-react-on-rails-component[data-dom-id]').forEach((el) => {
+    const domId = el.getAttribute('data-dom-id');
+    if (domId) domIds.push(domId);
+  });
+  return domIds;
+}
 
 function turboFrameTarget(event: Event): Element | null {
   if (!turboInstalled() || !(event.target instanceof Element)) return null;
@@ -66,12 +90,64 @@ function turboFrameTarget(event: Event): Element | null {
   return event.target;
 }
 
+type FrameRenderElementFn = (currentElement: Element, newElement: Element) => unknown;
+type TurboBeforeFrameRenderDetail = {
+  render?: FrameRenderElementFn;
+};
+
+function prepareFrameBeforeRender(frame: Element): void {
+  const ids = new Set(componentIdsBeforeFrameRender.get(frame));
+  mountedComponentIdsWithin(frame).forEach((id) => ids.add(id));
+  componentIdsBeforeFrameRender.set(frame, Array.from(ids));
+  domIdsWithin(frame).forEach((id) => ids.add(id));
+  clearRSCPreloadedPayloadsFor(Array.from(ids));
+  rscPreparation.resetPrefetchStore?.();
+  // While the initial page is still streaming, later chunks for this frame's DOM ids could still
+  // arrive into a new global array after this render; keep skipping embedded payloads for this
+  // frame for the rest of the page's lifetime so returning to an earlier frame component after
+  // streaming completes cannot adopt a late partial initial-page payload.
+  if (document.readyState === 'loading') {
+    markFrameSkippingEmbeddedPayloads(frame);
+    markDomIdsSkippingEmbeddedPayloads(ids);
+    framesToClearPayloadsAfterRender.add(frame);
+  }
+}
+
 function onTurboBeforeFrameRender(event: Event): void {
   const frame = turboFrameTarget(event);
   if (!frame) return;
-  const domNodeIds = mountedComponentIdsWithin(frame);
-  componentIdsBeforeFrameRender.set(frame, domNodeIds);
-  clearRSCPreloadedPayloadsFor(domNodeIds);
+  componentIdsBeforeFrameRender.set(frame, mountedComponentIdsWithin(frame));
+  const { detail } = event as CustomEvent<TurboBeforeFrameRenderDetail | null>;
+  if (detail && typeof detail.render === 'function') {
+    // Defer payload/prefetch cleanup until Turbo actually invokes detail.render (after any pause
+    // via event.preventDefault() + detail.resume(), and never if cancelled). Intercepting the
+    // property ensures a later listener that replaces detail.render still runs cleanup first.
+    let prepared = false;
+    const prepareOnce = () => {
+      if (prepared) return;
+      prepared = true;
+      prepareFrameBeforeRender(frame);
+    };
+    const wrapRender = (renderFn: FrameRenderElementFn): FrameRenderElementFn =>
+      function wrappedTurboFrameRender(this: unknown, currentElement: Element, newElement: Element) {
+        prepareOnce();
+        return renderFn.call(this, currentElement, newElement);
+      };
+    const descriptor = Object.getOwnPropertyDescriptor(detail, 'render');
+    if (descriptor?.configurable !== false) {
+      let currentWrappedRender = wrapRender(detail.render);
+      Object.defineProperty(detail, 'render', {
+        configurable: true,
+        enumerable: true,
+        get: () => currentWrappedRender,
+        set: (nextRender: FrameRenderElementFn) => {
+          currentWrappedRender = typeof nextRender === 'function' ? wrapRender(nextRender) : nextRender;
+        },
+      });
+      return;
+    }
+  }
+  prepareFrameBeforeRender(frame);
 }
 
 function onTurboFrameRender(event: Event): void {
@@ -79,39 +155,49 @@ function onTurboFrameRender(event: Event): void {
   if (!frame) return;
   unmountDetachedComponents(componentIdsBeforeFrameRender.get(frame) ?? []);
   componentIdsBeforeFrameRender.delete(frame);
+  const keptContainers = keptContainersInFrameMorph.get(frame);
+  keptContainersInFrameMorph.delete(frame);
+  if (keptContainers && keptContainers.size > 0) {
+    refetchRSCRoots(keptContainers);
+  }
+  if (framesToClearPayloadsAfterRender.has(frame)) {
+    framesToClearPayloadsAfterRender.delete(frame);
+    clearRSCPreloadedPayloadsFor(domIdsWithin(frame));
+  }
   void hydrateStoresWithin(frame);
   void renderOrHydrateComponentsWithin(frame);
 }
 
 // A Turbo 8 morph updates the DOM in place: a page refresh with `turbo-refresh-method` set to morph,
 // or a `<turbo-frame refresh="morph">` reload. Mounted components follow the same model as frame
-// navigation: the morph keeps a component whose container it keeps with the same spec, unmounts one
-// whose container it removes, and the components it inserts mount through their inline scripts and the
-// page-loaded sweep. The frame listeners above already unmount after a frame morph; a page morph keeps the
-// page loaded (see pageLifecycle), so here unmount the components it removed once it is done.
+// navigation: the morph keeps a component whose container it keeps with the same spec (refetching any
+// active RSCRoutes in place once the morph completes), unmounts one whose container it removes, and
+// the components it inserts mount through their inline scripts and the page-loaded sweep. The frame
+// listeners above already unmount after a frame morph; a page morph keeps the page loaded (see
+// pageLifecycle), so here unmount the components it removed once it is done.
 // Only morphs that the listeners here follow up on may keep or unmount a component: a page morph
 // refresh or a frame morph. A Turbo Stream with method="morph" fires the same element events, but
 // no sweep follows it, so it leaves components alone. A page morph is told apart by its new
 // body, recorded on turbo:before-render, which can wait while an app pauses the render. A frame
 // morph runs synchronously right after turbo:before-frame-morph, so the frame counts as morphing
 // until the next microtask.
-let pageMorphNewBody: Element | null = null;
 
 function onTurboBeforeFrameMorph(event: Event): void {
   const frame = turboFrameTarget(event);
   if (!frame) return;
-  // Record again what the frame holds: the app may have mounted components while the render waited.
-  const recorded = componentIdsBeforeFrameRender.get(frame) ?? [];
-  const domNodeIds = mountedComponentIdsWithin(frame);
-  componentIdsBeforeFrameRender.set(frame, [...new Set([...recorded, ...domNodeIds])]);
-  clearRSCPreloadedPayloadsFor(domNodeIds);
+  const newFrame = turboMorphNewElement(event);
+  if (newFrame) stripStreamedSuspenseTemplatesForKeptComponents(newFrame);
+  prepareFrameBeforeRender(frame);
+  markFrameSkippingEmbeddedPayloads(frame);
+  framesToClearPayloadsAfterRender.add(frame);
+  keptContainersInFrameMorph.set(frame, new Set());
   framesMorphing.add(frame);
   queueMicrotask(() => framesMorphing.delete(frame));
 }
 
-function isInFollowedMorph(element: Element, newElement: Element): boolean {
-  if (pageMorphNewBody?.contains(newElement)) return true;
-  return Array.from(framesMorphing).some((frame) => frame.contains(element));
+function followedMorphScope(element: Element, newElement: Element): 'page' | Element | null {
+  if (pageMorphNewBody?.contains(newElement)) return 'page';
+  return Array.from(framesMorphing).find((frame) => frame.contains(element)) ?? null;
 }
 
 function onTurboBeforeRender(event: Event): void {
@@ -120,28 +206,43 @@ function onTurboBeforeRender(event: Event): void {
   if (!pageMorphNewBody) return;
   // A page morph does not unload the page, so reset here, before the new page's scripts run, what an
   // unload would: the embedded RSC payloads, the registries' timeouts, and the renderers that
-  // have not finished. Rendered components and hydrated stores stay.
+  // have not finished. Rendered components and hydrated stores stay. Embedded payloads streamed
+  // after </html> are not executed by a morph, so skip embedded payloads after a morph and request
+  // full payloads directly over HTTP. Strip out-of-order streaming Suspense templates belonging to
+  // kept components before Idiomorph builds its id map, so it cannot steal matching live elements
+  // out of kept React roots into hidden templates.
+  stripStreamedSuspenseTemplatesForKeptComponents(pageMorphNewBody);
+  keptContainersInPageMorph.clear();
+  markPageMorphed();
   clearRSCPreloadedPayloadGlobals();
   resetRegistriesForPageMorph();
   dropUnfinishedRenderers();
 }
 
-// Unmount the components a page morph removed: on turbo:morph, right after Turbo's own morph, and on a
-// morph's turbo:render, which also follows an app's custom render that never fires turbo:morph. Every
-// detached component counts, including one mounted while the app paused the render; a non-morph page
-// render unmounts every component anyway.
-function unmountComponentsPageMorphRemoved(): void {
+// Unmount the components a page morph removed and refetch active RSCRoutes in kept roots: on
+// turbo:morph, right after Turbo's own morph, and on a morph's turbo:render, which also follows an
+// app's custom render that never fires turbo:morph. Every detached component counts, including one
+// mounted while the app paused the render; a non-morph page render unmounts every component anyway.
+function finishPageMorph(): void {
   debugTurbolinks('unmounting components the page morph removed [PRO]');
   unmountAllDetachedComponents();
-  pageMorphNewBody = null;
+  if (pageMorphNewBody !== null) {
+    clearRSCPreloadedPayloadGlobals();
+    pageMorphNewBody = null;
+  }
+  if (keptContainersInPageMorph.size > 0) {
+    const kept = Array.from(keptContainersInPageMorph);
+    keptContainersInPageMorph.clear();
+    refetchRSCRoots(kept);
+  }
 }
 
 function onTurboMorph(): void {
-  if (turboInstalled()) unmountComponentsPageMorphRemoved();
+  if (turboInstalled()) finishPageMorph();
 }
 
 function onTurboRender(event: Event): void {
-  if (turboInstalled() && isTurboMorphRender(event)) unmountComponentsPageMorphRemoved();
+  if (turboInstalled() && isTurboMorphRender(event)) finishPageMorph();
 }
 
 function onTurboBeforeMorphElement(event: Event): void {
@@ -150,13 +251,15 @@ function onTurboBeforeMorphElement(event: Event): void {
   // Unlike components, portals need no sweep after the morph, so keep them in a Turbo Stream morph too.
   if (keepPortalThroughMorph(event)) return;
   const newElement = turboMorphNewElement(event);
-  if (
-    newElement &&
-    event.target instanceof Element &&
-    isInFollowedMorph(event.target, newElement) &&
-    keepMountedComponentThroughMorph(event.target, newElement)
-  ) {
+  if (!newElement || !(event.target instanceof Element)) return;
+  const scope = followedMorphScope(event.target, newElement);
+  if (scope !== null && keepMountedComponentThroughMorph(event.target, newElement)) {
     event.preventDefault();
+    if (scope === 'page') {
+      keptContainersInPageMorph.add(event.target);
+    } else {
+      keptContainersInFrameMorph.get(scope)?.add(event.target);
+    }
   }
 }
 
@@ -191,7 +294,9 @@ export function proClientStartup() {
 
   onPageLoaded(reactOnRailsPageLoaded);
   onPageUnloaded(reactOnRailsPageUnloaded);
-  document.addEventListener('turbo:before-frame-render', onTurboBeforeFrameRender);
+  // Capture phase so our detail.render wrapper is installed before target/bubble listeners
+  // capture or override event.detail.render on a paused or custom frame render.
+  document.addEventListener('turbo:before-frame-render', onTurboBeforeFrameRender, true);
   document.addEventListener('turbo:before-frame-morph', onTurboBeforeFrameMorph);
   document.addEventListener('turbo:frame-render', onTurboFrameRender);
   document.addEventListener('turbo:before-render', onTurboBeforeRender);

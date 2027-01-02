@@ -21,8 +21,18 @@ https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE
 
 <%# Fixed id and the same props on every refresh: only the server's output changes. %>
 <%= stream_react_component("TurboServerProbe",
-                           props: { testId: "morph-server" },
+                           props: { testId: "morph-server", fieldId: "morph-server-input" },
                            auto_load_bundle: false,
                            id: "morph-server") %>
+
+<%= stream_react_component("TurboRSCRouteProbe",
+                           props: {
+                             shellTestId: "morph-client-shell",
+                             shellFieldId: "morph-client-shell-input",
+                             serverTestId: "morph-client-rsc",
+                             serverFieldId: "morph-client-rsc-input"
+                           },
+                           auto_load_bundle: false,
+                           id: "morph-client-rsc") %>
 
 <%= link_to "Refresh with morph", turbo_morph_server_component_path, data: { turbo_action: "replace" } %>

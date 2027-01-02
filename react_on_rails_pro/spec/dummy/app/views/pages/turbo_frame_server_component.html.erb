@@ -18,7 +18,16 @@ https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE
 <%# The frame's first content comes with the page, so the page also holds its embedded RSC payload. %>
 <turbo-frame id="server-component-frame" refresh="morph">
   <%= stream_react_component("TurboServerProbe",
-                             props: { testId: "frame-server" },
+                             props: { testId: "frame-server", fieldId: "frame-server-input" },
                              auto_load_bundle: false,
                              id: "frame-server") %>
+  <%= stream_react_component("TurboRSCRouteProbe",
+                             props: {
+                               shellTestId: "frame-client-shell",
+                               shellFieldId: "frame-client-shell-input",
+                               serverTestId: "frame-client-rsc",
+                               serverFieldId: "frame-client-rsc-input"
+                             },
+                             auto_load_bundle: false,
+                             id: "frame-client-rsc") %>
 </turbo-frame>
