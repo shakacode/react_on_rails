@@ -1152,7 +1152,7 @@ remote transaction, and finish only after closeout and the release branch
 deletion are durable; deleting the branch ends the RC/final gate for this line.
 For minor and major releases, closeout also includes opening a separate post-publish
 PR on `main` to update `SECURITY.md` with dates from the publish day (see
-[Post-release close-out steps](#post-release-close-out-steps) below).
+[Post-publish security policy update](#post-publish-security-policy-update) below).
 
 Before running the closeout helper, fetch `origin/main` and repeat the
 retained-source audit. If a retained backport's main origin was reverted,
@@ -1773,17 +1773,20 @@ steps; do not mix a partial helper run with an unrecorded selective omission.
 > `release-finish close-out --ack-manual <sha>`. Then bump `main` to the next dev version per
 > [`releasing.md`](releasing.md) if it is not already.
 
-#### Post-release close-out steps
+#### Post-publish security policy update
 
-After the final release is published on npm, RubyGems, and GitHub, complete the close-out steps on `main`:
+For minor and major releases, open a separate PR on `main` after the final release is published on npm,
+RubyGems, and GitHub to update `SECURITY.md` using dates from the publish day — the "Current support window"
+rows and cutoff dates, "Last reviewed", and "Next review due" when applicable (see
+[`releasing.md`](releasing.md#6-after-release)). Keep this PR out of the pre-release `release/X.Y.Z`
+changelog PR and separate from the `CHANGELOG.md`-only close-out forward-port PR. It can open as soon as
+publication is verified; if it merges onto `main` before `release/X.Y.Z` is deleted, rerun the closeout
+checks against the updated `main` tip.
 
-1. **Forward-port remaining fixes and changelog:** Merge any remaining one-commit source forward-port PRs and the separate `CHANGELOG.md`-only reconciliation PR onto `main`, then verify both `script/release-forward-port` completion checks pass.
-2. **Delete `release/X.Y.Z`:** Remove the ephemeral release branch using the guarded closeout flow above once completion checks pass (or through the selective closeout procedure when intentionally omitting `PICK` entries).
-3. **Update `SECURITY.md` on `main` (minor and major releases):** Open a separate PR on `main` — not in the pre-release `release/X.Y.Z` changelog PR and not bundled into the `CHANGELOG.md`-only reconciliation PR — updating the "Current support window" rows and cutoff dates, "Last reviewed" date, and "Next review due" (when applicable) using dates taken from the publish day. See [`releasing.md`](releasing.md#6-after-release).
-4. **Bump `main` to the next dev version (if needed):** See [`releasing.md`](releasing.md) for the next-dev version bump details.
-5. **Mark the release tracker released:** Update and close the release tracker per [`rc-testing-plan.md`](rc-testing-plan.md).
+See [`releasing.md`](releasing.md) for the next-dev version bump details.
 
-Deleting the release branch ensures agents stop applying the RC/final gate. This is consistent with the "never down-gate `release/*` to `beta`" rule: phase always
+Mark the release tracker released per [`rc-testing-plan.md`](rc-testing-plan.md), and delete the release
+branch so agents stop applying the RC/final gate. This is consistent with the "never down-gate `release/*` to `beta`" rule: phase always
 derives from the **target branch**, and once `release/X.Y.Z` is deleted the only remaining target for this
 line is `main`, which derives to `beta` — not because the entry is absent, but because no `release/*`
 target exists anymore.
