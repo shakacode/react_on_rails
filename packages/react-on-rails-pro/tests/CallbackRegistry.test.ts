@@ -16,19 +16,29 @@
 type PageLifecycleCallback = () => void | Promise<void>;
 type CallbackRegistryConstructor = typeof import('../src/CallbackRegistry.ts').default;
 type IsPageUnloadRegistryError = typeof import('../src/CallbackRegistry.ts').isPageUnloadRegistryError;
+type IsWaitCancelledRegistryError = typeof import('../src/CallbackRegistry.ts').isWaitCancelledRegistryError;
+type CancelRegistryWait = typeof import('../src/CallbackRegistry.ts').cancelRegistryWait;
 
 describe('CallbackRegistry', () => {
   let mockPageLoadedCallbacks: PageLifecycleCallback[];
   let mockPageUnloadedCallbacks: PageLifecycleCallback[];
+  let mockPageLoadedImmediately: boolean;
   let CallbackRegistry: CallbackRegistryConstructor;
   let isPageUnloadRegistryError: IsPageUnloadRegistryError;
+  let isWaitCancelledRegistryError: IsWaitCancelledRegistryError;
+  let cancelRegistryWait: CancelRegistryWait;
+  let WAIT_CANCELLED_REGISTRY_ERROR_NAME: string;
 
   beforeEach(() => {
     jest.resetModules();
     mockPageLoadedCallbacks = [];
     mockPageUnloadedCallbacks = [];
+    mockPageLoadedImmediately = false;
     jest.doMock('react-on-rails/pageLifecycle', () => ({
       onPageLoaded: jest.fn((callback: PageLifecycleCallback) => {
+        if (mockPageLoadedImmediately) {
+          void callback();
+        }
         mockPageLoadedCallbacks.push(callback);
       }),
       onPageUnloaded: jest.fn((callback: PageLifecycleCallback) => {
@@ -41,6 +51,9 @@ describe('CallbackRegistry', () => {
       require('../src/CallbackRegistry.ts') as typeof import('../src/CallbackRegistry.ts');
     CallbackRegistry = callbackRegistryModule.default;
     isPageUnloadRegistryError = callbackRegistryModule.isPageUnloadRegistryError;
+    isWaitCancelledRegistryError = callbackRegistryModule.isWaitCancelledRegistryError;
+    cancelRegistryWait = callbackRegistryModule.cancelRegistryWait;
+    WAIT_CANCELLED_REGISTRY_ERROR_NAME = callbackRegistryModule.WAIT_CANCELLED_REGISTRY_ERROR_NAME;
   });
 
   afterEach(() => {
@@ -70,6 +83,32 @@ describe('CallbackRegistry', () => {
       message: expect.stringContaining('Could not find component registered with name DeferredComponent.'),
     });
     expect(isPageUnloadRegistryError(rejection)).toBe(true);
+  });
+
+  it('does not call clearTimeout or setTimeout for server registries in timer-free SSR environments', async () => {
+    const originalClearTimeout = globalThis.clearTimeout;
+    const originalSetTimeout = globalThis.setTimeout;
+    // Simulate a Node renderer VM / ExecJS context where timer globals are absent.
+    // @ts-expect-error simulating missing timer globals in SSR VM
+    delete globalThis.clearTimeout;
+    // @ts-expect-error simulating missing timer globals in SSR VM
+    delete globalThis.setTimeout;
+
+    try {
+      const serverRegistry = new CallbackRegistry<string>('hydrated store', false);
+      expect(() => serverRegistry.clear()).not.toThrow();
+
+      const pending = serverRegistry.getOrWaitForItem('ServerStore');
+      serverRegistry.set('ServerStore', 'hydrated');
+      await expect(pending).resolves.toBe('hydrated');
+
+      const rejected = serverRegistry.getOrWaitForItem('ClearedStore');
+      serverRegistry.clearWithReject(new Error('reset'));
+      await expect(rejected).rejects.toThrow('reset');
+    } finally {
+      globalThis.clearTimeout = originalClearTimeout;
+      globalThis.setTimeout = originalSetTimeout;
+    }
   });
 
   // Issue #4861's fix (StoreRegistry.clearHydratedStoresKeepingWaiters) deliberately leaves
@@ -136,6 +175,7 @@ describe('CallbackRegistry', () => {
     });
 
     const runPageLoaded = () => {
+      mockPageLoadedImmediately = true;
       mockPageLoadedCallbacks.forEach((callback) => {
         void callback();
       });
@@ -156,7 +196,7 @@ describe('CallbackRegistry', () => {
       await expect(morphWait).resolves.toBe('added-by-morph');
     });
 
-    it('keeps pending waits and times nothing out until the next page load', async () => {
+    it('keeps pending waits and holds off timeouts for waits started during a paused morph', async () => {
       const registry = new CallbackRegistry<string>('component');
       const pendingWait = registry.getOrWaitForItem('PendingAtMorph');
       runPageLoaded();
@@ -175,6 +215,291 @@ describe('CallbackRegistry', () => {
       const lateWait = registry.getOrWaitForItem('NeverRegistered');
       jest.advanceTimersByTime(5);
       await expect(lateWait).rejects.toThrow(/NeverRegistered/);
+    });
+
+    // Issue #5408 (F20): a timeout is measured per wait, not per page.
+    it('measures each wait independently so late waits after an earlier timeout still wait for their full deadline', async () => {
+      const registry = new CallbackRegistry<string>('hydrated store');
+      const earlyWait = registry.getOrWaitForItem('MissingEarly');
+      runPageLoaded();
+
+      jest.advanceTimersByTime(5);
+      await expect(earlyWait).rejects.toThrow(/MissingEarly/);
+
+      // A later wait (e.g., from a Turbo Frame on a long-open page) still waits up to 5ms.
+      const frameWait = registry.getOrWaitForItem('FrameStore');
+      jest.advanceTimersByTime(3);
+      registry.set('FrameStore', 'frame-store');
+      await expect(frameWait).resolves.toBe('frame-store');
+
+      // Overlapping waits for the same item keep independent deadlines.
+      const overlapA = registry.getOrWaitForItem('SharedLate');
+      jest.advanceTimersByTime(3);
+      const overlapB = registry.getOrWaitForItem('SharedLate');
+      jest.advanceTimersByTime(2);
+      await expect(overlapA).rejects.toThrow(/SharedLate/);
+
+      jest.advanceTimersByTime(2);
+      registry.set('SharedLate', 'arrived-for-b');
+      await expect(overlapB).resolves.toBe('arrived-for-b');
+    });
+
+    // Issue #5408 (F12): a registry first used during a paused page morph must not expire before turbo:render.
+    it('holds off timeouts for a previously unused registry initialized during a paused page morph', async () => {
+      // Simulate pageLifecycle already being in the 'load' state from the initial page.
+      mockPageLoadedImmediately = true;
+
+      resetRegistriesForPageMorph();
+
+      // Registry is first used while the morph render is paused longer than the timeout.
+      const unusedBeforeMorph = new CallbackRegistry<string>('hydrated store');
+      const pausedWait = unusedBeforeMorph.getOrWaitForItem('StoreDuringPause');
+      jest.advanceTimersByTime(15);
+
+      // Once the refreshed page finishes rendering, the wait resolves if registered in time.
+      runPageLoaded();
+      jest.advanceTimersByTime(3);
+      unusedBeforeMorph.set('StoreDuringPause', 'hydrated');
+      await expect(pausedWait).resolves.toBe('hydrated');
+
+      // A genuinely missing item after the morph still times out after 5ms.
+      const missingAfterMorph = unusedBeforeMorph.getOrWaitForItem('MissingAfterMorph');
+      jest.advanceTimersByTime(5);
+      await expect(missingAfterMorph).rejects.toThrow(/MissingAfterMorph/);
+    });
+
+    it('re-enables immediate per-wait timeouts for a registry first used after a morph completes', async () => {
+      mockPageLoadedImmediately = true;
+
+      resetRegistriesForPageMorph();
+      // No registry was used during the morph; turbo:render completes it.
+      runPageLoaded();
+
+      const postMorphRegistry = new CallbackRegistry<string>('store generator');
+      const wait = postMorphRegistry.getOrWaitForItem('NeverRegisteredPostMorph');
+      jest.advanceTimersByTime(5);
+      await expect(wait).rejects.toThrow(/NeverRegisteredPostMorph/);
+    });
+
+    // Issue #5408 (F26): dropped subscriptions cancel only themselves and morphs do not extend earlier deadlines.
+    it('cancels only the targeted wait subscription and clears its timer', async () => {
+      const registry = new CallbackRegistry<string>('hydrated store');
+      runPageLoaded();
+
+      const droppedWait = registry.getOrWaitForItem('SharedStore');
+      const keptWait = registry.getOrWaitForItem('SharedStore');
+      expect(jest.getTimerCount()).toBe(2);
+
+      cancelRegistryWait(droppedWait);
+      expect(jest.getTimerCount()).toBe(1);
+
+      let cancelError: unknown;
+      await droppedWait.catch((error: unknown) => {
+        cancelError = error;
+      });
+      expect(cancelError).toBeInstanceOf(Error);
+      expect(cancelError).toMatchObject({ name: WAIT_CANCELLED_REGISTRY_ERROR_NAME });
+      expect(isWaitCancelledRegistryError(cancelError)).toBe(true);
+      expect(isPageUnloadRegistryError(cancelError)).toBe(false);
+
+      // Calling cancel again on an already-cancelled wait is a safe no-op.
+      cancelRegistryWait(droppedWait);
+
+      // The kept wait is unaffected and resolves when the store arrives.
+      registry.set('SharedStore', 'store-value');
+      await expect(keptWait).resolves.toBe('store-value');
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('does not extend an already-started wait deadline across repeated page morphs', async () => {
+      const registry = new CallbackRegistry<string>('hydrated store');
+      runPageLoaded();
+
+      const keptWait = registry.getOrWaitForItem('NeverArrives');
+      let rejection: unknown;
+      const handled = keptWait.catch((error: unknown) => {
+        rejection = error;
+      });
+
+      // Morph every 2ms (faster than the 5ms timeout).
+      jest.advanceTimersByTime(2);
+      resetRegistriesForPageMorph();
+      runPageLoaded();
+
+      jest.advanceTimersByTime(2);
+      resetRegistriesForPageMorph();
+      runPageLoaded();
+
+      // At t=5ms total, the original wait expires on schedule.
+      jest.advanceTimersByTime(1);
+      await handled;
+      expect(rejection).toBeInstanceOf(Error);
+      expect((rejection as Error).message).toContain('NeverArrives');
+    });
+
+    it('lets an already-running wait expire on its own deadline during a paused morph while holding off new paused waits', async () => {
+      const registry = new CallbackRegistry<string>('hydrated store');
+      runPageLoaded();
+
+      // Wait started on the loaded page before the morph begins (deadline t=5).
+      const preMorphWait = registry.getOrWaitForItem('PreMorphMissing');
+      let preMorphError: unknown;
+      const preMorphHandled = preMorphWait.catch((error: unknown) => {
+        preMorphError = error;
+      });
+
+      jest.advanceTimersByTime(2);
+      resetRegistriesForPageMorph();
+
+      // Wait started while the morph render is paused has no timer until turbo:render.
+      const pausedWait = registry.getOrWaitForItem('PausedMorphStore');
+
+      // Advance past preMorphWait's original deadline while still paused.
+      jest.advanceTimersByTime(4);
+      await preMorphHandled;
+      expect(preMorphError).toBeInstanceOf(Error);
+      expect((preMorphError as Error).message).toContain('PreMorphMissing');
+
+      // Advance further during the pause; pausedWait still waits for turbo:render.
+      jest.advanceTimersByTime(10);
+      runPageLoaded();
+      jest.advanceTimersByTime(3);
+      registry.set('PausedMorphStore', 'hydrated-after-resume');
+      await expect(pausedWait).resolves.toBe('hydrated-after-resume');
+    });
+
+    it('warns once about unused registered items after page load without poisoning later waits', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const registry = new CallbackRegistry<string>('component');
+        registry.set('UnusedComponent', 'unused');
+        // Initialize lifecycle on this registry via an unrelated wait that resolves.
+        const usedWait = registry.getOrWaitForItem('UsedComponent');
+        registry.set('UsedComponent', 'used');
+        await expect(usedWait).resolves.toBe('used');
+
+        runPageLoaded();
+        jest.advanceTimersByTime(5);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining("Warning: component 'UnusedComponent' was registered but never used."),
+        );
+
+        // Later waits are unaffected by the unused-item warning.
+        const lateWait = registry.getOrWaitForItem('LaterComponent');
+        registry.set('LaterComponent', 'later');
+        await expect(lateWait).resolves.toBe('later');
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('warns about unused items registered during the page-load warning window at the original deadline', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const registry = new CallbackRegistry<string>('component');
+        runPageLoaded();
+
+        // Empty registry initialized on a loaded page by a wait that resolves, then an unused item registers.
+        const usedWait = registry.getOrWaitForItem('UsedA');
+        registry.set('UsedA', 'used-a');
+        await expect(usedWait).resolves.toBe('used-a');
+
+        // An earlier unused item is consumed midway through the window, then another unused item registers at t=3.
+        registry.set('ConsumedBeforeTimeout', 'consumed');
+        jest.advanceTimersByTime(2);
+        expect(registry.get('ConsumedBeforeTimeout')).toBe('consumed');
+
+        jest.advanceTimersByTime(1); // t=3ms
+        registry.set('UnusedInWindow', 'unused');
+        // Still silent before the original t=5ms deadline.
+        jest.advanceTimersByTime(1); // t=4ms
+        expect(warnSpy).not.toHaveBeenCalled();
+
+        // Fires at the exact original t=5ms deadline without extending the window.
+        jest.advanceTimersByTime(1); // t=5ms
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining("Warning: component 'UnusedInWindow' was registered but never used."),
+        );
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('closes the warning window after page load even when no warning fired, preventing staggered late-bundle warnings', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const registry = new CallbackRegistry<string>('component');
+        const usedWait = registry.getOrWaitForItem('UsedA');
+        registry.set('UsedA', 'used-a');
+        await expect(usedWait).resolves.toBe('used-a');
+
+        // Page loads with zero unused items; advance well past the 5ms window.
+        runPageLoaded();
+        jest.advanceTimersByTime(100);
+        expect(warnSpy).not.toHaveBeenCalled();
+
+        // Staggered late registrations on a long-open page do not arm warning timers or warn prematurely.
+        registry.set('LazyBundleA', 'a');
+        jest.advanceTimersByTime(4);
+        registry.set('LazyBundleB', 'b');
+        expect(jest.getTimerCount()).toBe(0);
+        jest.advanceTimersByTime(10);
+        expect(warnSpy).not.toHaveBeenCalled();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('pauses a pending unused-item warning during a paused morph and skips warning if the morphed page uses the item', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const registry = new CallbackRegistry<string>('component');
+        registry.set('UsedAfterMorph', 'v1');
+        // Initialize lifecycle on this registry.
+        const initWait = registry.getOrWaitForItem('InitComp');
+        registry.set('InitComp', 'init');
+        await expect(initWait).resolves.toBe('init');
+
+        runPageLoaded();
+        jest.advanceTimersByTime(4);
+
+        // Morph begins and pauses longer than the 5ms timeout; warning must not fire while paused.
+        resetRegistriesForPageMorph();
+        jest.advanceTimersByTime(10);
+        expect(warnSpy).not.toHaveBeenCalled();
+
+        // The morphed page consumes the component before the refreshed load times out.
+        runPageLoaded();
+        expect(registry.get('UsedAfterMorph')).toBe('v1');
+        jest.advanceTimersByTime(10);
+        expect(warnSpy).not.toHaveBeenCalled();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('does not falsely warn on HMR re-registration on a long-open page', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const registry = new CallbackRegistry<string>('component');
+        runPageLoaded();
+
+        // Register and consume component A, then advance past the timeout.
+        registry.set('MountedComp', 'v1');
+        await expect(registry.getOrWaitForItem('MountedComp')).resolves.toBe('v1');
+        jest.advanceTimersByTime(10);
+        expect(warnSpy).not.toHaveBeenCalled();
+
+        // Re-registering an already-registered item (e.g. HMR) stays silent.
+        registry.set('MountedComp', 'v2');
+        jest.advanceTimersByTime(10);
+        expect(warnSpy).not.toHaveBeenCalled();
+        expect(registry.get('MountedComp')).toBe('v2');
+      } finally {
+        warnSpy.mockRestore();
+      }
     });
   });
 });
