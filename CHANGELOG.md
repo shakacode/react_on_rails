@@ -64,8 +64,8 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
   registry first initialized during a paused Turbo 8 page morph no longer expires before the refreshed page
   renders, and renderers dropped before finishing cancel only their own subscriptions so repeated morphs do
   not accumulate abandoned waiters or extend existing deadlines.
-  Fixes [Issue 5408](https://github.com/shakacode/react_on_rails/issues/5408) by
-  [justin808](https://github.com/justin808).
+  Fixes [Issue 5408](https://github.com/shakacode/react_on_rails/issues/5408).
+  [PR 5469](https://github.com/shakacode/react_on_rails/pull/5469) by [justin808](https://github.com/justin808).
 
 - **[Pro]** **TanStack Router 1.170.19 and later hydrate correctly**: `react-on-rails-pro/tanstack-router` now
   works with `@tanstack/react-router` 1.170.19 and later, which changed the router internals the helper reads.

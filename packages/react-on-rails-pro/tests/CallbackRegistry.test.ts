@@ -368,41 +368,35 @@ describe('CallbackRegistry', () => {
       }
     });
 
-    it('warns about unused items registered after page load or after earlier unused items are consumed', async () => {
+    it('pauses a pending unused-item warning during a paused morph and skips warning if the morphed page uses the item', async () => {
       const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         const registry = new CallbackRegistry<string>('component');
+        registry.set('UsedAfterMorph', 'v1');
+        // Initialize lifecycle on this registry.
+        const initWait = registry.getOrWaitForItem('InitComp');
+        registry.set('InitComp', 'init');
+        await expect(initWait).resolves.toBe('init');
+
         runPageLoaded();
+        jest.advanceTimersByTime(4);
 
-        // Path 1: empty registry initialized on a loaded page by a wait that resolves, then an unused item registers.
-        const usedWait = registry.getOrWaitForItem('UsedA');
-        registry.set('UsedA', 'used-a');
-        await expect(usedWait).resolves.toBe('used-a');
+        // Morph begins and pauses longer than the 5ms timeout; warning must not fire while paused.
+        resetRegistriesForPageMorph();
+        jest.advanceTimersByTime(10);
+        expect(warnSpy).not.toHaveBeenCalled();
 
-        registry.set('UnusedB', 'unused-b');
-        jest.advanceTimersByTime(5);
-        expect(warnSpy).toHaveBeenCalledTimes(1);
-        expect(warnSpy).toHaveBeenCalledWith(
-          expect.stringContaining("Warning: component 'UnusedB' was registered but never used."),
-        );
-
-        // Path 2: an unused item is consumed before the warning fires, then another unused item registers later.
-        registry.set('ConsumedBeforeTimeout', 'consumed');
-        jest.advanceTimersByTime(2);
-        expect(registry.get('ConsumedBeforeTimeout')).toBe('consumed');
-
-        registry.set('UnusedC', 'unused-c');
-        jest.advanceTimersByTime(5);
-        expect(warnSpy).toHaveBeenCalledTimes(2);
-        expect(warnSpy).toHaveBeenLastCalledWith(
-          expect.stringContaining("Warning: component 'UnusedC' was registered but never used."),
-        );
+        // The morphed page consumes the component before the refreshed load times out.
+        runPageLoaded();
+        expect(registry.get('UsedAfterMorph')).toBe('v1');
+        jest.advanceTimersByTime(10);
+        expect(warnSpy).not.toHaveBeenCalled();
       } finally {
         warnSpy.mockRestore();
       }
     });
 
-    it('does not falsely warn when an already-used item is re-registered (e.g. HMR) on a long-open page', async () => {
+    it('does not falsely warn on HMR re-registration or spawn per-item warning timers for late registrations on a long-open page', async () => {
       const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         const registry = new CallbackRegistry<string>('component');
@@ -414,43 +408,18 @@ describe('CallbackRegistry', () => {
         jest.advanceTimersByTime(10);
         expect(warnSpy).not.toHaveBeenCalled();
 
-        // Re-registering an already-registered item (e.g. HMR) must stay silent.
+        // Re-registering an already-registered item (e.g. HMR) stays silent.
         registry.set('MountedComp', 'v2');
         jest.advanceTimersByTime(10);
         expect(warnSpy).not.toHaveBeenCalled();
         expect(registry.get('MountedComp')).toBe('v2');
-      } finally {
-        warnSpy.mockRestore();
-      }
-    });
 
-    it('gives each staggered unused registration its own full timeout window before warning', async () => {
-      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-      try {
-        const registry = new CallbackRegistry<string>('component');
-        runPageLoaded();
-        // Initialize lifecycle on this registry.
-        const initWait = registry.getOrWaitForItem('InitComp');
-        registry.set('InitComp', 'init');
-        await expect(initWait).resolves.toBe('init');
-
-        // UnusedA registers at t=0 (deadline t=5); LateB registers at t=4 (deadline t=9).
-        registry.set('UnusedA', 'unused-a');
-        jest.advanceTimersByTime(4);
-        registry.set('LateB', 'late-b');
-
-        // At t=5, only UnusedA warns; LateB is only 1ms old and must not warn yet.
-        jest.advanceTimersByTime(1);
-        expect(warnSpy).toHaveBeenCalledTimes(1);
-        expect(warnSpy).toHaveBeenCalledWith(
-          expect.stringContaining("Warning: component 'UnusedA' was registered but never used."),
-        );
-
-        // Consuming LateB at t=6 (within its own 5ms window) cancels its warning completely.
-        jest.advanceTimersByTime(1);
-        expect(registry.get('LateB')).toBe('late-b');
+        // Late registrations on a long-open page do not spawn extra warning timers or fire early warnings.
+        registry.set('LazyBundleUnused', 'unused');
+        registry.set('LazyBundleUsedSoon', 'used-soon');
+        expect(jest.getTimerCount()).toBe(0);
         jest.advanceTimersByTime(10);
-        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy).not.toHaveBeenCalled();
       } finally {
         warnSpy.mockRestore();
       }
