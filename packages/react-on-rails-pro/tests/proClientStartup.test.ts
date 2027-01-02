@@ -941,4 +941,122 @@ describe('proClientStartup Turbo Frame listeners', () => {
     finishAsyncRender('render-complete');
     await expect(resultPromise).resolves.toBe('render-complete');
   });
+
+  // Review F1 (round 2): an independent DOM update by the intact replacement during an inert async
+  // teardown must not trigger a recovery remount or destroy the replacement's state.
+  it('keeps an intact replacement mounted when it updates its own DOM while an abandoned inert async teardown waits', async () => {
+    let resolveAbandoned!: (result: unknown) => void;
+    let markAbandonedStarted!: () => void;
+    const abandonedStarted = new Promise<void>((resolve) => {
+      markAbandonedStarted = resolve;
+    });
+    let finishInertTeardown!: () => void;
+    const inertAsyncTeardown = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishInertTeardown = resolve;
+        }),
+    );
+    const replacementTeardown = jest.fn();
+    let mountCount = 0;
+
+    const renderer = (props: Record<string, unknown>, _ctx: unknown, domNodeId: string) => {
+      if (props.version === 1) {
+        markAbandonedStarted();
+        return new Promise((resolve) => {
+          resolveAbandoned = resolve;
+        });
+      }
+      mountCount += 1;
+      const container = document.getElementById(domNodeId)!;
+      const spinner = document.createElement('span');
+      spinner.id = `${domNodeId}-spinner`;
+      const input = document.createElement('input');
+      input.id = `${domNodeId}-input`;
+      input.value = 'v2-initial';
+      container.replaceChildren(spinner, input);
+      return { teardown: replacementTeardown };
+    };
+
+    ComponentRegistry.register({ LateInertAsync: renderer as unknown as RendererFunction });
+    const spec = appendComponentDom(document.body, 'late-inert-async', '{"version":1}');
+    spec.setAttribute('data-component-name', 'LateInertAsync');
+
+    const firstRender = renderOrHydrateComponent(spec);
+    await abandonedStarted;
+
+    const newBody = document.createElement('body');
+    const nextSpec = appendComponentDom(newBody, 'late-inert-async', '{"version":2}');
+    nextSpec.setAttribute('data-component-name', 'LateInertAsync');
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody });
+    spec.textContent = '{"version":2}';
+    dispatchPageEvent('turbo:morph');
+
+    await renderOrHydrateComponent(spec);
+    const liveInput = document.getElementById('late-inert-async-input') as HTMLInputElement;
+    liveInput.value = 'preserved-state';
+
+    // Abandoned renderer finishes and starts its inert async teardown.
+    resolveAbandoned({ teardown: inertAsyncTeardown });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(inertAsyncTeardown).toHaveBeenCalledTimes(1);
+
+    // While the inert teardown is still waiting, the replacement removes its own loading indicator.
+    document.getElementById('late-inert-async-spinner')!.remove();
+
+    finishInertTeardown();
+    await firstRender;
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(mountCount).toBe(1);
+    expect(replacementTeardown).not.toHaveBeenCalled();
+    expect((document.getElementById('late-inert-async-input') as HTMLInputElement).value).toBe(
+      'preserved-state',
+    );
+  });
+
+  // Review F9: navigating a frame A -> B while the initial page is still streaming and later
+  // returning B -> A after streaming completes must keep skipping stale initial-page payloads for
+  // that frame while leaving outside-frame embedded payloads usable.
+  it('keeps skipping late initial-page payloads when a frame returns to an earlier component after streaming finishes', async () => {
+    const rscWindow = window as unknown as Record<string, Record<string, unknown> | undefined>;
+    const frame = document.getElementById('frame') as Element;
+    appendComponentDom(document.body, 'outside-stream');
+    await renderOrHydrateComponent(appendComponentDom(frame, 'frame-comp-a'));
+
+    const originalReadyStateDescriptor = Object.getOwnPropertyDescriptor(document, 'readyState');
+    let readyState: DocumentReadyState = 'loading';
+    Object.defineProperty(document, 'readyState', {
+      configurable: true,
+      get: () => readyState,
+    });
+    try {
+      // Navigate A -> B while the initial page is still streaming.
+      const keyA = createEmbeddedPayloadKey('TestComponent', {}, 'frame-comp-a');
+      rscWindow.REACT_ON_RAILS_RSC_PAYLOADS = { [keyA]: ['initial-a-chunk'] };
+      navigateFrame(frame, 'frame-comp-b');
+      expect(rscWindow.REACT_ON_RAILS_RSC_PAYLOADS).toEqual({});
+      expect(shouldSkipEmbeddedRSCPayloads('frame-comp-b')).toBe(true);
+      expect(shouldSkipEmbeddedRSCPayloads('outside-stream')).toBe(false);
+
+      // A late script from the still-streaming initial page recreates A's payload array.
+      rscWindow.REACT_ON_RAILS_RSC_PAYLOADS = { [keyA]: ['late-partial-a-chunk'] };
+
+      // Initial page finishes loading, then the frame navigates B -> A with A's original DOM id.
+      readyState = 'complete';
+      navigateFrame(frame, 'frame-comp-a');
+
+      expect(shouldSkipEmbeddedRSCPayloads('frame-comp-a')).toBe(true);
+      expect(shouldSkipEmbeddedRSCPayloads('outside-stream')).toBe(false);
+    } finally {
+      if (originalReadyStateDescriptor) {
+        Object.defineProperty(document, 'readyState', originalReadyStateDescriptor);
+      } else {
+        delete (document as unknown as { readyState?: DocumentReadyState }).readyState;
+      }
+    }
+  });
 });

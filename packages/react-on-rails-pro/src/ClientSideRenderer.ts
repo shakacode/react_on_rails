@@ -193,40 +193,6 @@ function invokeRendererTeardown(
   return undefined;
 }
 
-async function runLateTeardownAndDetectRemoval(
-  teardown: RendererTeardown | undefined,
-  domNode: Element | undefined,
-  domNodeId: string,
-): Promise<boolean> {
-  if (!teardown) return false;
-  if (!domNode?.isConnected) {
-    await invokeRendererTeardown(teardown, domNodeId, true);
-    return false;
-  }
-  let removedChild = false;
-  const hasRemoval = (records: MutationRecord[]) => records.some((record) => record.removedNodes.length > 0);
-  const observer =
-    typeof MutationObserver !== 'undefined'
-      ? new MutationObserver((records) => {
-          if (hasRemoval(records)) removedChild = true;
-        })
-      : undefined;
-  const beforeChildren = observer ? undefined : Array.from(domNode.childNodes);
-  observer?.observe(domNode, { childList: true });
-  try {
-    const teardownPending = invokeRendererTeardown(teardown, domNodeId, true);
-    if (teardownPending) await teardownPending;
-    if (observer) {
-      if (hasRemoval(observer.takeRecords())) removedChild = true;
-    } else if (beforeChildren) {
-      removedChild = beforeChildren.some((node) => node.parentNode !== domNode);
-    }
-  } finally {
-    observer?.disconnect();
-  }
-  return removedChild;
-}
-
 // Result of attempting renderer delegation. Pro awaits the renderer inside delegateToRenderer, so it
 // pre-resolves to an optional teardown. The core renderer has its own DelegationResult that instead
 // carries the raw (possibly still-pending) RendererResult because it cannot await; the two
@@ -458,15 +424,15 @@ class ComponentRenderer {
             // rendering" rejection even though the component is already unmounted.
             // If a Turbo morph kept this exact DOM node and a replacement renderer now owns it
             // (or mounts while our async teardown is settling), recover that replacement only when
-            // our late teardown actually removed nodes from the shared container; an abandoned
-            // renderer with no teardown or an inert teardown leaves an intact replacement untouched.
-            const removedChild = await runLateTeardownAndDetectRemoval(
-              delegation.teardown,
-              this.domNode,
-              domNodeId,
-            );
-            if (removedChild && this.domNode?.isConnected) {
-              this.onLateTeardown?.(this.domNode, false);
+            // our late teardown leaves the shared container completely empty. This recovers from
+            // React root teardowns that clear the container while leaving intact replacements
+            // (including those making independent DOM updates during an inert async teardown) untouched.
+            if (delegation.teardown) {
+              const teardownPending = invokeRendererTeardown(delegation.teardown, domNodeId, true);
+              if (teardownPending) await teardownPending;
+              if (this.domNode?.isConnected && this.domNode.childNodes.length === 0) {
+                this.onLateTeardown?.(this.domNode, false);
+              }
             }
           } else if (this.needsRemountAfterLateSibling && this.domNode?.isConnected) {
             const teardownPending = invokeRendererTeardown(delegation.teardown, domNodeId, true);

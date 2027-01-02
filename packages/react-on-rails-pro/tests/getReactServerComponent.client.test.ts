@@ -1243,7 +1243,7 @@ describe('getReactServerComponent preloaded payload replay', () => {
     const createFromReadableStream = jest.fn((stream: ReadableStream<Uint8Array>) => readStreamText(stream));
     const { default: getReactServerComponent } = await loadClientModule(createFromReadableStream);
     const { createEmbeddedPayloadKey } = await import('../src/utils.ts');
-    const { setFrameSkippingEmbeddedPayloads, resetEmbeddedPayloadSkipState } = await import(
+    const { markFrameSkippingEmbeddedPayloads, resetEmbeddedPayloadSkipState } = await import(
       '../src/rscPreparation.ts'
     );
     const frame = document.createElement('turbo-frame');
@@ -1260,7 +1260,7 @@ describe('getReactServerComponent preloaded payload replay', () => {
     const outsideKey = createEmbeddedPayloadKey(componentName, componentProps, outsideNode.id);
 
     try {
-      setFrameSkippingEmbeddedPayloads(frame, true);
+      markFrameSkippingEmbeddedPayloads(frame);
       // Late initial-page chunk lands for the frame's DOM id while outside has a complete embedded payload.
       window.REACT_ON_RAILS_RSC_PAYLOADS = {
         [inFrameKey]: ['late-partial-chunk'],

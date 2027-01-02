@@ -148,12 +148,8 @@ export function markPageMorphed(): void {
   pageMorphed = true;
 }
 
-export function setFrameSkippingEmbeddedPayloads(frame: Element, skip: boolean): void {
-  if (skip) {
-    framesSkippingEmbeddedPayloads.add(frame);
-  } else {
-    framesSkippingEmbeddedPayloads.delete(frame);
-  }
+export function markFrameSkippingEmbeddedPayloads(frame: Element): void {
+  framesSkippingEmbeddedPayloads.add(frame);
 }
 
 export function resetEmbeddedPayloadSkipState(): void {

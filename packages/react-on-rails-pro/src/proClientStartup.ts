@@ -43,10 +43,10 @@ import {
 import { reactOnRailsPageLoaded } from './capabilities/proLifecycle.ts';
 import { resetRegistriesForPageMorph } from './CallbackRegistry.ts';
 import {
+  markFrameSkippingEmbeddedPayloads,
   markPageMorphed,
   refetchRSCRoots,
   rscPreparation,
-  setFrameSkippingEmbeddedPayloads,
 } from './rscPreparation.ts';
 
 // A Turbo Frame navigation replaces only the frame's content and fires frame events instead of
@@ -102,14 +102,12 @@ function prepareFrameBeforeRender(frame: Element): void {
   clearRSCPreloadedPayloadsFor(Array.from(ids));
   rscPreparation.resetPrefetchStore?.();
   // While the initial page is still streaming, later chunks for this frame's DOM ids could still
-  // arrive into a new global array; skip embedded payloads for this frame so its new components
-  // request fresh payloads over HTTP instead of reading partial initial-page chunks.
-  const isStreaming = document.readyState === 'loading';
-  setFrameSkippingEmbeddedPayloads(frame, isStreaming);
-  if (isStreaming) {
+  // arrive into a new global array after this render; keep skipping embedded payloads for this
+  // frame for the rest of the page's lifetime so returning to an earlier frame component after
+  // streaming completes cannot adopt a late partial initial-page payload.
+  if (document.readyState === 'loading') {
+    markFrameSkippingEmbeddedPayloads(frame);
     framesToClearPayloadsAfterRender.add(frame);
-  } else {
-    framesToClearPayloadsAfterRender.delete(frame);
   }
 }
 
@@ -188,7 +186,7 @@ function onTurboBeforeFrameMorph(event: Event): void {
   const newFrame = turboMorphNewElement(event);
   if (newFrame) stripStreamedSuspenseTemplatesForKeptComponents(newFrame);
   prepareFrameBeforeRender(frame);
-  setFrameSkippingEmbeddedPayloads(frame, true);
+  markFrameSkippingEmbeddedPayloads(frame);
   framesToClearPayloadsAfterRender.add(frame);
   keptContainersInFrameMorph.set(frame, new Set());
   framesMorphing.add(frame);
