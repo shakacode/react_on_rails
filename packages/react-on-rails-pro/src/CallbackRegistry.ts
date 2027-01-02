@@ -259,6 +259,14 @@ export default class CallbackRegistry<T> {
       });
     } else {
       this.notUsedItems.add(name);
+      if (
+        this.bindPageLifecycle &&
+        this.timeoutEventsInitialized &&
+        pageLoaded &&
+        this.unusedItemsTimeoutId === undefined
+      ) {
+        this.scheduleUnusedItemsWarning();
+      }
     }
   }
 

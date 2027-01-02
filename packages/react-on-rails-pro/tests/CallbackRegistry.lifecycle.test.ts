@@ -346,34 +346,58 @@ describe('Pro CallbackRegistry lifecycle (F20, F12, F26)', () => {
     }
   });
 
-  it('F26 (active timeout): repeated fast morphs do not extend an existing wait past its own deadline', async () => {
+  it('F26 (active timeout): cancels dropped renderers before their deadlines and does not extend existing waits across repeated fast morphs', async () => {
     bootstrapFreshModules(5);
     registerTestComponent('TestComponent');
 
     // Kept component starts a wait at t=0 (deadline t=5).
     const keptWait = StoreRegistry.getOrWaitForStore('NeverArrives');
+    let keptSettled = false;
     let keptError: unknown;
     const keptHandled = keptWait.catch((err: unknown) => {
+      keptSettled = true;
       keptError = err;
     });
+
+    const settledDroppedRenders: boolean[] = [];
+    const timerCountsAfterDrop: number[] = [];
 
     // Repeated morphs every 2ms (faster than the 5ms timeout).
     for (let i = 0; i < 3; i += 1) {
       const spec = appendComponentDom(document.body, `fast-island-${i}`, 'TestComponent', ['NeverArrives']);
-      void ClientSideRenderer.renderOrHydrateComponent(spec);
+      const droppedRender = ClientSideRenderer.renderOrHydrateComponent(spec);
+      let droppedSettled = false;
+      void droppedRender.then(() => {
+        droppedSettled = true;
+      });
+
       jest.advanceTimersByTime(2);
       dispatchPageEvent('turbo:before-render', {
         renderMethod: 'morph',
         newBody: document.createElement('body'),
       });
+      await flushMicrotasks();
+
+      // Each dropped renderer settles immediately on morph (before its 5ms deadline) and releases its timer.
+      settledDroppedRenders.push(droppedSettled);
+      // Before t=5ms (i=0 at t=2, i=1 at t=4), only keptWait's timer remains; at t=6ms (i=2), keptWait has expired.
+      timerCountsAfterDrop.push(jest.getTimerCount());
+      if (i < 2) {
+        expect(keptSettled).toBe(false);
+      }
+
       spec.remove();
       document.getElementById(`fast-island-${i}`)?.remove();
       dispatchPageEvent('turbo:morph');
       dispatchPageEvent('turbo:render', { renderMethod: 'morph' });
     }
 
+    expect(settledDroppedRenders).toEqual([true, true, true]);
+    expect(timerCountsAfterDrop).toEqual([1, 1, 0]);
+
     // Total elapsed time is 6ms (> 5ms): keptWait must have timed out at t=5 despite the morphs.
     await keptHandled;
+    expect(keptSettled).toBe(true);
     expect(keptError).toBeInstanceOf(Error);
     expect((keptError as Error).message).toContain('NeverArrives');
 
