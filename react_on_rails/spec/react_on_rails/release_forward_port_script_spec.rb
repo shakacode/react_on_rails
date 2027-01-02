@@ -4244,30 +4244,11 @@ RSpec.describe "script/release-forward-port" do
     git_calls = []
     classified_shas = []
     helper = ReleaseForwardPort.new(args)
-
-    allow(helper).to receive(:capture_git).and_wrap_original do |original, *git_args, **kwargs|
-      git_calls << git_args
-      original.call(*git_args, **kwargs)
-    end
-    allow(helper).to receive(:skip_reason).and_wrap_original do |original, sha, *rest|
-      classified_shas << sha
-      original.call(sha, *rest)
-    end
+    install_git_trace_spies(helper, git_calls, classified_shas)
 
     stdout_io = StringIO.new
     stderr_io = StringIO.new
-    original_stdout = $stdout
-    original_stderr = $stderr
-    exit_code = nil
-
-    Dir.chdir(repo) do
-      $stdout = stdout_io
-      $stderr = stderr_io
-      exit_code = helper.run
-    ensure
-      $stdout = original_stdout
-      $stderr = original_stderr
-    end
+    exit_code = capture_helper_run(repo, helper, stdout_io, stderr_io)
 
     {
       exit_code:,
@@ -4276,6 +4257,32 @@ RSpec.describe "script/release-forward-port" do
       git_calls:,
       classified_shas:
     }
+  end
+
+  def install_git_trace_spies(helper, git_calls, classified_shas)
+    %i[capture_git stream_git].each do |method_name|
+      allow(helper).to receive(method_name).and_wrap_original do |original, *git_args, **kwargs, &block|
+        git_calls << git_args
+        original.call(*git_args, **kwargs, &block)
+      end
+    end
+    allow(helper).to receive(:skip_reason).and_wrap_original do |original, sha, *rest|
+      classified_shas << sha
+      original.call(sha, *rest)
+    end
+  end
+
+  def capture_helper_run(repo, helper, stdout_io, stderr_io)
+    original_stdout = $stdout
+    original_stderr = $stderr
+    Dir.chdir(repo) do
+      $stdout = stdout_io
+      $stderr = stderr_io
+      helper.run
+    ensure
+      $stdout = original_stdout
+      $stderr = original_stderr
+    end
   end
 
   it "classifies only the selected commit with --only while preserving later-commit supersession context" do
@@ -4855,12 +4862,12 @@ RSpec.describe "script/release-forward-port" do
 
       20.times do |index|
         git(repo, "mv", "rename_src_#{index}.txt", "rename_dst_#{index}.txt")
-        commit_all(repo, "Unrelated rename (##{400 + index})")
+        commit_all(repo, "Unrelated rename (##{4000 + index})")
       end
       20.times do |index|
         git(repo, "rm", "delete_src_#{index}.txt")
         write_file(repo, "added_dst_#{index}.txt", "brand new unrelated content #{index}\n")
-        commit_all(repo, "Unrelated delete and add (##{420 + index})")
+        commit_all(repo, "Unrelated delete and add (##{4020 + index})")
       end
 
       unported_trace = run_helper_with_git_trace(repo, "--source", "release/1.0.1", "--target", "main", "--dry-run")
@@ -4879,6 +4886,117 @@ RSpec.describe "script/release-forward-port" do
       ported_rename_diffs =
         ported_trace[:git_calls].count { |args| args.first == "diff" && args.include?("--find-renames=20%") }
       expect(ported_rename_diffs).to be <= 6
+    end
+  end
+
+  it "preserves full-SHA before PR-token candidate order so shallow history fails closed" do
+    with_release_repo do |repo|
+      base_sha = git(repo, "rev-parse", "main").strip
+      write_file(repo, "app.txt", "base\nline2\n")
+      shared_base = commit_all(repo, "Seed shared base")
+
+      git(repo, "checkout", "-b", "release/1.0.1", shared_base)
+      write_file(repo, "app.txt", "base\nline2\nshared fix\n")
+      fix_sha = commit_all(repo, "Fix release regression (#310)")
+
+      # Older non-root commit on a merged side branch mentioning the full release SHA,
+      # whose ancestry is cut off by the shallow boundary.
+      git(repo, "checkout", "--orphan", "side-branch")
+      git(repo, "rm", "-rf", "--quiet", ".")
+      write_file(repo, "side.txt", "seed\n")
+      side_root_sha = commit_all(repo, "Seed unrelated side branch")
+      write_file(repo, "side.txt", "seed\nmention\n")
+      commit_all(repo, "Mention #{fix_sha} on side branch")
+
+      git(repo, "checkout", "main")
+      git(repo, "merge", "--allow-unrelated-histories", "--no-ff", "-m", "Merge side branch", "side-branch")
+
+      # Newer live first-parent commit mentioning only #310 with an identical patch and valid merge base.
+      write_file(repo, "app.txt", "base\nline2\nshared fix\n")
+      commit_all(repo, "Apply shared fix (#310)")
+
+      git_dir = git(repo, "rev-parse", "--git-dir").strip
+      shallow_path = File.join(repo, git_dir, "shallow")
+      File.write(shallow_path, "#{[base_sha, side_root_sha].sort.join("\n")}\n")
+
+      _only_out, only_err, only_status =
+        run_script(repo, "--source", "release/1.0.1", "--target", "main", "--only", fix_sha, "--dry-run")
+      expect(only_status.exitstatus).to eq(2)
+      expect(only_err).to include("repository history is shallow")
+
+      _check_out, check_err, check_status =
+        run_script(repo, "--source", "release/1.0.1", "--target", "main", "--check")
+      expect(check_status.exitstatus).to eq(2)
+      expect(check_err).to include("repository history is shallow")
+
+      File.delete(shallow_path)
+      full_out, full_err, full_status =
+        run_script(repo, "--source", "release/1.0.1", "--target", "main", "--check")
+      expect(full_status).to be_success, full_err
+      expect(full_out).to include("SKIP #{fix_sha[0, 12]}")
+      expect(full_out).to include("CHECK PASSED")
+    end
+  end
+
+  it "does not classify commits touching whitespace-only filenames as empty commits" do
+    with_release_repo do |repo|
+      git(repo, "checkout", "-b", "release/1.0.1")
+      write_file(repo, " ", "nonempty space-named file\n")
+      space_sha = commit_all(repo, "Add space-named file (#311)")
+      git(repo, "commit", "--no-gpg-sign", "--allow-empty", "-m", "Genuine empty commit")
+      empty_sha = git(repo, "rev-parse", "HEAD").strip
+      git(repo, "checkout", "main")
+
+      # Multi-commit plan (exercises preload_changed_paths).
+      dry_out, dry_err, dry_status = run_script(repo, "--source", "release/1.0.1", "--target", "main", "--dry-run")
+      expect(dry_status).to be_success, dry_err
+      expect(dry_out).to include("PICK #{space_sha[0, 12]} Add space-named file (#311)")
+      expect(dry_out).to include("SKIP #{empty_sha[0, 12]} Genuine empty commit")
+      expect(dry_out).to include("empty commit")
+
+      # Single-commit --only plan (exercises changed_paths_for_commit).
+      only_out, only_err, only_status =
+        run_script(repo, "--source", "release/1.0.1", "--target", "main", "--only", space_sha, "--dry-run")
+      expect(only_status).to be_success, only_err
+      expect(only_out).to include("PICK #{space_sha[0, 12]} Add space-named file (#311)")
+
+      check_out, check_err, check_status = run_script(repo, "--source", "release/1.0.1", "--target", "main", "--check")
+      expect(check_status.exitstatus).to eq(1)
+      expect(check_out).to include("PICK #{space_sha[0, 12]}")
+      expect(check_err).to include("CHECK FAILED")
+    end
+  end
+
+  it "does not treat a partial ASCII-only reapplication as superseding a revert of mixed ASCII and UTF-8 files" do
+    with_release_repo do |repo|
+      write_file(repo, "app.txt", "base\n")
+      write_file(repo, "café.txt", "base\n")
+      base_sha = commit_all(repo, "Seed ASCII and UTF-8 files")
+
+      git(repo, "checkout", "-b", "release/1.0.1", base_sha)
+      write_file(repo, "app.txt", "base\nfix\n")
+      write_file(repo, "café.txt", "base\nfix\n")
+      fix_sha = commit_all(repo, "Fix ASCII and UTF-8 files (#312)")
+
+      git(repo, "checkout", "main")
+      git(repo, "cherry-pick", "-x", fix_sha)
+      write_file(repo, "app.txt", "base\n")
+      write_file(repo, "café.txt", "base\n")
+      git(repo, "add", "app.txt", "café.txt")
+      git(
+        repo, "commit", "--no-gpg-sign",
+        "-m", "Revert release fix",
+        "-m", "This reverts commit #{fix_sha}."
+      )
+
+      # Reapply ONLY app.txt (missing café.txt!).
+      write_file(repo, "app.txt", "base\nfix\n")
+      commit_all(repo, "Partially reapply ASCII file only")
+
+      check_out, check_err, check_status = run_script(repo, "--source", "release/1.0.1", "--target", "main", "--check")
+      expect(check_status.exitstatus).to eq(1)
+      expect(check_out).to include("PICK #{fix_sha[0, 12]} Fix ASCII and UTF-8 files (#312)")
+      expect(check_err).to include("CHECK FAILED")
     end
   end
 

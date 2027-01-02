@@ -181,14 +181,17 @@ class ReleaseForwardPort
     end
 
     def commits_mentioning_any(needles)
-      minimal_needles = prune_redundant_needles(needles)
-      return EMPTY_ARRAY if minimal_needles.empty?
-      return commits_mentioning(minimal_needles.first) if minimal_needles.length == 1
+      unique_needles = needles.compact.uniq
+      return EMPTY_ARRAY if unique_needles.empty?
+      return commits_mentioning(unique_needles.first) if unique_needles.length == 1
 
-      indexed_needles, scan_needles = minimal_needles.partition { |needle| indexed_needle?(needle) }
-      matched = indexed_needles.flat_map { |needle| commits_mentioning(needle) }
-      matched.concat(scan_commits_mentioning_any(scan_needles)) if scan_needles.any?
-      order_unique_shas(matched)
+      buckets = Array.new(unique_needles.length) { [] }
+      scan_entries = []
+      unique_needles.each_with_index do |needle, index|
+        indexed_needle?(needle) ? buckets[index] = commits_mentioning(needle) : scan_entries << [index, needle]
+      end
+      populate_scan_buckets(buckets, scan_entries) if scan_entries.any?
+      buckets.flatten.uniq
     end
 
     def descendants_of(ancestor_sha)
@@ -295,10 +298,13 @@ class ReleaseForwardPort
       order_unique_shas(matched)
     end
 
-    def scan_commits_mentioning_any(needles)
-      @commits.filter_map do |commit|
+    def populate_scan_buckets(buckets, scan_entries)
+      minimal_needles = prune_redundant_needles(scan_entries.map(&:last))
+      @commits.each do |commit|
         body = commit.body
-        commit.sha if needles.any? { |needle| body.include?(needle) }
+        next unless minimal_needles.any? { |needle| body.include?(needle) }
+
+        scan_entries.each { |index, needle| buckets[index] << commit.sha if body.include?(needle) }
       end
     end
 
@@ -1264,16 +1270,17 @@ class ReleaseForwardPort
   end
 
   def matching_candidate_diffs(shas, required_lines, zero_context:)
-    # Use porcelain `git log --no-walk=unsorted --no-renames` so diff.algorithm
-    # and textconv match `git show`, while every renamed/added/deleted file emits
-    # its full +/- lines without rename-pairing ambiguity.
+    # Stream porcelain `git log --no-walk=unsorted --no-renames` incrementally so
+    # diff.algorithm and textconv match `git show`, every renamed/added/deleted
+    # file emits its full +/- lines, and peak memory stays O(1) per line.
     args = [
       "log", "--no-walk=unsorted", "--root", "--stdin", "-p", "--no-ext-diff", "--no-show-signature",
       "--format=commit %H", "--full-index", "--no-renames", "--no-merges"
     ]
     args << "--unified=0" if zero_context
-    stream = git_binary(*args, stdin_data: "#{shas.join("\n")}\n")
-    scan_candidate_diff_stream(stream, required_lines)
+    stream_git(*args, stdin_data: "#{shas.join("\n")}\n") do |stdout|
+      scan_candidate_diff_stream(stdout, required_lines)
+    end
   end
 
   def scan_candidate_diff_stream(stream, required_lines)
@@ -1552,23 +1559,32 @@ class ReleaseForwardPort
     return if missing.empty?
 
     missing.each { |sha| @changed_paths_cache[sha] = [] }
-    raw = git("diff-tree", "--stdin", "--root", "--name-only", "-r", "--format=%x01%H",
-              stdin_data: "#{missing.join("\n")}\n")
-    parse_diff_tree_paths(raw)
+    raw = git_binary("diff-tree", "-z", "--stdin", "--root", "--name-status", "-r", "--no-renames",
+                     stdin_data: "#{missing.join("\n")}\n")
+    parse_diff_tree_paths(raw, missing.to_h { |sha| [sha, true] })
   end
 
-  def parse_diff_tree_paths(raw)
+  def parse_diff_tree_paths(raw, missing_set)
+    tokens = raw.split("\0")
     current_sha = nil
-    raw.each_line do |line|
-      stripped = line.strip
-      next if stripped.empty?
-
-      if stripped.start_with?("\x01")
-        current_sha = stripped.delete_prefix("\x01")
-      elsif current_sha
-        @changed_paths_cache[current_sha]&.<<(stripped)
+    index = 0
+    while index < tokens.length
+      token = tokens[index]
+      index = advance_diff_tree_path_token(tokens, index, token, missing_set, current_sha) do |sha|
+        current_sha = sha
       end
     end
+  end
+
+  def advance_diff_tree_path_token(tokens, index, token, missing_set, current_sha)
+    if missing_set.key?(token)
+      yield(token.force_encoding(Encoding::UTF_8))
+      return index + 1
+    end
+
+    path = tokens[index + 1]
+    @changed_paths_cache[current_sha]&.<<(TargetHistory.safe_utf8(path)) if current_sha && path && !path.empty?
+    index + 2
   end
 
   def empty_commit?(sha)
@@ -1579,7 +1595,10 @@ class ReleaseForwardPort
 
   def changed_paths_for_commit(sha)
     @changed_paths_cache ||= {}
-    @changed_paths_cache[sha] ||= git_lines("diff-tree", "--root", "--no-commit-id", "--name-only", "-r", sha)
+    return @changed_paths_cache.fetch(sha) if @changed_paths_cache.key?(sha)
+
+    raw = git_binary("diff-tree", "-z", "--root", "--no-commit-id", "--name-only", "-r", sha)
+    @changed_paths_cache[sha] = raw.split("\0").reject(&:empty?).map { |path| TargetHistory.safe_utf8(path) }
   end
 
   def generated_llm_artifact_changed?(sha)
@@ -2421,6 +2440,39 @@ class ReleaseForwardPort
     @git_call_count += 1
     git_env = { "GIT_TERMINAL_PROMPT" => "0", "GIT_PAGER" => "cat" }
     Open3.capture3(git_env, "git", *, stdin_data:)
+  end
+
+  def stream_git(*args, stdin_data: "", &block)
+    @git_call_count += 1
+    git_env = { "GIT_TERMINAL_PROMPT" => "0", "GIT_PAGER" => "cat" }
+    Open3.popen3(git_env, "git", *args) do |stdin, stdout, stderr, wait_thr|
+      consume_git_stream(args, stdin, stdout, stderr, wait_thr, stdin_data:, &block)
+    end
+  end
+
+  def consume_git_stream(args, stdin, stdout, stderr, wait_thr, stdin_data:)
+    [stdin, stdout, stderr].each(&:binmode)
+    writer = start_stdin_writer(stdin, stdin_data)
+    stderr_reader = Thread.new { stderr.read }
+    result = yield(stdout)
+    status = wait_thr.value
+    raise GitError, git_error(args, "", stderr_reader.value, status) unless status.success?
+
+    result
+  ensure
+    stdout.close unless stdout.closed?
+    writer&.join
+    stderr_reader&.join
+  end
+
+  def start_stdin_writer(stdin, stdin_data)
+    Thread.new do
+      stdin.write(stdin_data) unless stdin_data.empty?
+    rescue Errno::EPIPE
+      nil
+    ensure
+      stdin.close unless stdin.closed?
+    end
   end
 
   def run_git(*)
