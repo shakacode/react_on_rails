@@ -1098,7 +1098,10 @@ Collapse the RC CHANGELOG sections into the final section, then publish only thr
 Do not manually bump the
 React on Rails gem/npm product-version files; the release task owns that coordinated change. The
 CHANGELOG edit plus the task-generated version metadata is the only difference between the good RC
-and the final:
+and the final. Keep that PR `CHANGELOG.md`-only — do not update `SECURITY.md` on `release/X.Y.Z`,
+because touching `SECURITY.md` stops the release task from reusing the accepted RC's ShakaPerf
+evidence and advertises a support window before the release ships (update `SECURITY.md` on `main`
+after publication in Step 5):
 
 ```bash
 # $react-on-rails-update-changelog release   (collapses rc sections into ### [17.0.0])
@@ -1147,6 +1150,9 @@ Keep closeout in the single Shaka release-coordinator task through guarded
 branch deletion. Refetch and recheck the expected refs immediately before every
 remote transaction, and finish only after closeout and the release branch
 deletion are durable; deleting the branch ends the RC/final gate for this line.
+For minor and major releases, closeout also includes opening a separate post-publish
+PR on `main` to update `SECURITY.md` with dates from the publish day (see
+[Post-publish security policy update](#post-publish-security-policy-update) below).
 
 Before running the closeout helper, fetch `origin/main` and repeat the
 retained-source audit. If a retained backport's main origin was reverted,
@@ -1766,6 +1772,16 @@ steps; do not mix a partial helper run with an unrecorded selective omission.
 > version commit. After that PR merges and the changelog check passes, give its inspected source SHA to
 > `release-finish close-out --ack-manual <sha>`. Then bump `main` to the next dev version per
 > [`releasing.md`](releasing.md) if it is not already.
+
+#### Post-publish security policy update
+
+For minor and major releases, open a separate PR on `main` after the final release is published on npm,
+RubyGems, and GitHub to update `SECURITY.md` using dates from the publish day — the "Current support window"
+rows and cutoff dates, "Last reviewed", and "Next review due" when applicable (see
+[`releasing.md`](releasing.md#6-after-release)). Keep this PR out of the pre-release `release/X.Y.Z`
+changelog PR and separate from the `CHANGELOG.md`-only close-out forward-port PR. It can open as soon as
+publication is verified; if it merges onto `main` before `release/X.Y.Z` is deleted, rerun the closeout
+checks against the updated `main` tip.
 
 See [`releasing.md`](releasing.md) for the next-dev version bump details.
 
