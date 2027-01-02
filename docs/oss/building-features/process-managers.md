@@ -20,8 +20,8 @@ This script will:
 2. Check required external services (if `.dev-services.yml` exists)
 3. Run Shakapacker's `precompile_hook` once (if configured in `config/shakapacker.yml`)
 4. Set `SHAKAPACKER_SKIP_PRECOMPILE_HOOK=true` to prevent duplicate execution
-5. Try to use Overmind (if installed)
-6. Fall back to Foreman (if installed)
+5. Use Overmind if installed
+6. Fall back to Foreman only if Overmind is not installed
 7. Show installation instructions if neither is found
 
 ### Precompile Hook Integration

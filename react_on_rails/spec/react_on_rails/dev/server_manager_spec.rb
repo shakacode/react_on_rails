@@ -3158,9 +3158,21 @@ RSpec.describe ReactOnRails::Dev::ServerManager do
         expect(recorded_session["pgid"]).to be_nil
         expect(recorded_session["ports"]).to contain_exactly(rails_port, renderer_port)
 
-        first_status = nil
+        allow(described_class).to receive(:probe_port_listeners).and_wrap_original do |original, port|
+          pids, state = original.call(port)
+          next [pids, state] unless state == :unavailable
+
+          # Minimal containers without `lsof` still check port availability via bind probe.
+          bound = begin
+            TCPServer.open("127.0.0.1", port) { false }
+          rescue Errno::EADDRINUSE
+            true
+          end
+          [bound ? [Process.pid] : [], :ok]
+        end
+
         first_output = capture_stdout do
-          Dir.chdir(root) { first_status = described_class.kill_processes }
+          Dir.chdir(root) { expect { described_class.run_from_command_line(["kill"]) }.not_to raise_error }
         end
 
         dev_exit_status = nil
@@ -3173,9 +3185,8 @@ RSpec.describe ReactOnRails::Dev::ServerManager do
           wrapper_reaped
         end
 
-        second_status = nil
         second_output = capture_stdout do
-          Dir.chdir(root) { second_status = described_class.kill_processes }
+          Dir.chdir(root) { expect { described_class.run_from_command_line(["kill"]) }.not_to raise_error }
         end
 
         ports_free = [rails_port, renderer_port].all? do |port|
@@ -3186,13 +3197,11 @@ RSpec.describe ReactOnRails::Dev::ServerManager do
 
         aggregate_failures do
           expect(File.exist?(foreman_started_path)).to be(false), "foreman was launched after Overmind exited 130"
-          expect(first_status).to eq(:verified)
           expect(first_output).to include("verified gone")
           expect(first_output).not_to include("overmind kill")
           expect(dev_exit_status&.exitstatus).to eq(1)
           expect(File.exist?(session_path(root))).to be false
           expect(ports_free).to be(true), "ports #{rails_port}/#{renderer_port} stayed bound after bin/dev kill"
-          expect(second_status).to eq(:nothing_running)
           expect(second_output).to include("No development processes owned by this app directory")
           expect(second_output).not_to include("Refusing to signal anything")
         end
