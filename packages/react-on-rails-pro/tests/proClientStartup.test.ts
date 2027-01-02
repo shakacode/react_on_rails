@@ -1059,4 +1059,86 @@ describe('proClientStartup Turbo Frame listeners', () => {
       }
     }
   });
+
+  // Review F1 (round 3): a replacement that legitimately keeps its container empty (such as a
+  // portal-only or null-rendering component) must not be remounted when an abandoned inert
+  // asynchronous teardown resolves.
+  it('preserves a portal-only replacement with an empty container when an inert async teardown finishes', async () => {
+    let resolveAbandoned!: (result: unknown) => void;
+    let markAbandonedStarted!: () => void;
+    const abandonedStarted = new Promise<void>((resolve) => {
+      markAbandonedStarted = resolve;
+    });
+    let finishInertTeardown!: () => void;
+    const inertAsyncTeardown = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishInertTeardown = resolve;
+        }),
+    );
+    const replacementTeardown = jest.fn();
+    let mountCount = 0;
+
+    const portalHost = document.createElement('div');
+    portalHost.id = 'portal-host';
+    document.body.appendChild(portalHost);
+
+    const renderer = (props: Record<string, unknown>, _ctx: unknown, domNodeId: string) => {
+      if (props.version === 1) {
+        markAbandonedStarted();
+        return new Promise((resolve) => {
+          resolveAbandoned = resolve;
+        });
+      }
+      mountCount += 1;
+      // Leave the component's own container empty and render state into a portal host instead.
+      document.getElementById(domNodeId)!.replaceChildren();
+      const input = document.createElement('input');
+      input.id = 'portal-only-input';
+      input.value = 'portal-initial';
+      portalHost.replaceChildren(input);
+      return {
+        teardown: () => {
+          replacementTeardown();
+          portalHost.replaceChildren();
+        },
+      };
+    };
+
+    ComponentRegistry.register({ LatePortalOnly: renderer as unknown as RendererFunction });
+    const spec = appendComponentDom(document.body, 'late-portal-only', '{"version":1}');
+    spec.setAttribute('data-component-name', 'LatePortalOnly');
+
+    const firstRender = renderOrHydrateComponent(spec);
+    await abandonedStarted;
+
+    const newBody = document.createElement('body');
+    const nextSpec = appendComponentDom(newBody, 'late-portal-only', '{"version":2}');
+    nextSpec.setAttribute('data-component-name', 'LatePortalOnly');
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody });
+    spec.textContent = '{"version":2}';
+    dispatchPageEvent('turbo:morph');
+
+    await renderOrHydrateComponent(spec);
+    expect(document.getElementById('late-portal-only')!.childNodes.length).toBe(0);
+    const portalInput = document.getElementById('portal-only-input') as HTMLInputElement;
+    portalInput.value = 'preserved-portal-state';
+
+    resolveAbandoned({ teardown: inertAsyncTeardown });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(inertAsyncTeardown).toHaveBeenCalledTimes(1);
+
+    finishInertTeardown();
+    await firstRender;
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(mountCount).toBe(1);
+    expect(replacementTeardown).not.toHaveBeenCalled();
+    expect((document.getElementById('portal-only-input') as HTMLInputElement).value).toBe(
+      'preserved-portal-state',
+    );
+  });
 });

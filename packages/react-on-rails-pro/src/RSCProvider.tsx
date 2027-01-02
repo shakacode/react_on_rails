@@ -232,6 +232,7 @@ export const createRSCProvider = ({
     // tree visible until the new payload resolves.
     const [versions, setVersions] = useState<Record<string, number>>({});
     const [successfulVersions, setSuccessfulVersions] = useState<Record<string, number>>({});
+    const [morphEvictionVersion, setMorphEvictionVersion] = useState(0);
     // Keys whose last successful payload was evicted. Used as a bounded set;
     // the stored `true` value is only a membership sentinel. If a mounted route reloads
     // one of these keys through a normal cache-miss `getComponent`, publish a
@@ -758,31 +759,51 @@ export const createRSCProvider = ({
 
     const refetchAll = useCallback(() => {
       const recoverOnError = process.env.NODE_ENV === 'production';
-      // Evict cached payloads for routes that are neither mounted nor currently in flight
-      // (such as hidden tabs or routes whose payload resolved while a sibling suspended their
-      // shared Suspense boundary), so later renders or Suspense retries fetch post-morph data.
-      fetchRSCPromises.evictMatching((key) => !trackedRoutesRef.current.has(key));
-      Array.from(trackedRoutesRef.current.entries()).forEach(([key, { componentName, componentProps }]) => {
+      // Only mounted routes (count > 0) and first-time pending initial loads (count === 0 with no
+      // prior successful payload) stay active across a morph. Unmounted routes with an outstanding
+      // imperative refetch are inactive and evicted instead of refetched or restored on failure.
+      const activeKeys = new Set<string>();
+      const activeEntries: Array<
+        [string, { componentName: string; componentProps: unknown; mounted: boolean }]
+      > = [];
+      trackedRoutesRef.current.forEach(({ componentName, componentProps, count }, key) => {
+        if (count > 0 || !(key in lastSuccessfulRSCPromisesRef.current)) {
+          activeKeys.add(key);
+          activeEntries.push([key, { componentName, componentProps, mounted: count > 0 }]);
+        } else {
+          trackedRoutesRef.current.delete(key);
+        }
+      });
+      // Evict cached payloads for inactive or uncommitted routes (hidden tabs, routes hidden behind
+      // a re-suspended Suspense sibling, or resolved siblings behind a pending boundary) and bump
+      // provider context in a transition so revealed route fibers re-render and see the cache miss.
+      if (fetchRSCPromises.evictMatching((key) => !activeKeys.has(key))) {
+        startTransition(() => {
+          setMorphEvictionVersion((v) => v + 1);
+        });
+      }
+      activeEntries.forEach(([key, { componentName, componentProps, mounted }]) => {
+        const shouldRecover = recoverOnError && mounted;
         let sharedRefetchVersion = 0;
         let notified = false;
         const notifyFailure = (error: unknown) => {
-          if (!recoverOnError || notified) return;
+          if (!shouldRecover || notified) return;
           const entry = trackedRoutesRef.current.get(key);
           if (!entry || refetchVersionsRef.current[key] !== sharedRefetchVersion) return;
           notified = true;
           entry.errorListeners.forEach((listener) => listener(error));
         };
-        const refetchPromise = refetchComponent(componentName, componentProps, recoverOnError, notifyFailure);
+        const refetchPromise = refetchComponent(componentName, componentProps, shouldRecover, notifyFailure);
         sharedRefetchVersion = refetchVersionsRef.current[key] ?? 0;
         void refetchPromise.then((payload) => {
           if (payload instanceof Error) notifyFailure(payload);
         }, notifyFailure);
       });
-    }, [fetchRSCPromises, refetchComponent]);
+    }, [fetchRSCPromises, refetchComponent, startTransition]);
 
     useIsomorphicLayoutEffect(() => onRegisterRefetch?.(refetchAll), [refetchAll]);
 
-    // `versions` and `successfulVersions` intentionally refresh this context.
+    // `versions`, `successfulVersions`, and `morphEvictionVersion` intentionally refresh this context.
     const contextValue = useMemo(
       () => ({
         getComponent,
@@ -801,6 +822,7 @@ export const createRSCProvider = ({
         retainComponent,
         versions,
         successfulVersions,
+        morphEvictionVersion,
       ],
     );
 

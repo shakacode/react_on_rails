@@ -424,13 +424,19 @@ class ComponentRenderer {
             // rendering" rejection even though the component is already unmounted.
             // If a Turbo morph kept this exact DOM node and a replacement renderer now owns it
             // (or mounts while our async teardown is settling), recover that replacement only when
-            // our late teardown leaves the shared container completely empty. This recovers from
+            // our late teardown emptied a previously non-empty shared container. This recovers from
             // React root teardowns that clear the container while leaving intact replacements
-            // (including those making independent DOM updates during an inert async teardown) untouched.
+            // (including portal-only/null mounts and replacements making independent DOM updates
+            // during an inert async teardown) untouched.
             if (delegation.teardown) {
+              const hadChildrenBeforeTeardown = Boolean(this.domNode?.childNodes.length);
               const teardownPending = invokeRendererTeardown(delegation.teardown, domNodeId, true);
               if (teardownPending) await teardownPending;
-              if (this.domNode?.isConnected && this.domNode.childNodes.length === 0) {
+              if (
+                hadChildrenBeforeTeardown &&
+                this.domNode?.isConnected &&
+                this.domNode.childNodes.length === 0
+              ) {
                 this.onLateTeardown?.(this.domNode, false);
               }
             }

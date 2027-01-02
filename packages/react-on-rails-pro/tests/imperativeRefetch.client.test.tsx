@@ -2246,4 +2246,184 @@ class CapturingErrorBoundary extends React.Component<
       process.env.NODE_ENV = previousNodeEnv;
     }
   });
+
+  it('14. in production, an inactive tab with an outstanding imperative refetch is evicted on morph and fetches fresh output when revisited', async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const pendingByTab: Record<string, Deferred<React.ReactNode>[]> = { tabA: [], tabB: [] };
+      getServerComponent = jest.fn((args: GetServerComponentArgs) => {
+        const tab = (args.componentProps as { tab: string }).tab;
+        const d = createDeferred<React.ReactNode>();
+        pendingByTab[tab].push(d);
+        return d.promise;
+      });
+      let triggerRefetchAll: (() => void) | undefined;
+      RSCProvider = createRSCProvider({
+        getServerComponent,
+        onRegisterRefetch: (refetchAll) => {
+          triggerRefetchAll = refetchAll;
+          return () => {
+            triggerRefetchAll = undefined;
+          };
+        },
+      });
+
+      const routeARef = React.createRef<RSCRouteHandle>();
+      function TabbedShell() {
+        const [tab, setTab] = React.useState<'tabA' | 'tabB'>('tabA');
+        return (
+          <div>
+            <button type="button" data-testid="show-a" onClick={() => setTab('tabA')}>
+              A
+            </button>
+            <button type="button" data-testid="show-b" onClick={() => setTab('tabB')}>
+              B
+            </button>
+            <Suspense fallback={<div data-testid="fallback">loading…</div>}>
+              {tab === 'tabA' ? (
+                <RSCRoute ref={routeARef} componentName="TabPanel" componentProps={{ tab: 'tabA' }} />
+              ) : (
+                <RSCRoute componentName="TabPanel" componentProps={{ tab: 'tabB' }} />
+              )}
+            </Suspense>
+          </div>
+        );
+      }
+
+      const result = await renderInAct(
+        <RSCProvider>
+          <TabbedShell />
+        </RSCProvider>,
+      );
+
+      await act(async () => {
+        pendingByTab.tabA[0].resolve(<div data-testid="content-tabA">tabA-v1</div>);
+      });
+      await waitFor(() => expect(screen.getByTestId('content-tabA')).toHaveTextContent('tabA-v1'));
+
+      // Start an imperative refetch on tab A, then switch to tab B before it settles.
+      let tabARefetchPromise!: Promise<React.ReactNode>;
+      await act(async () => {
+        tabARefetchPromise = routeARef.current!.refetch().catch(() => null);
+        fireEvent.click(screen.getByTestId('show-b'));
+      });
+      expect(pendingByTab.tabA).toHaveLength(2);
+      await act(async () => {
+        pendingByTab.tabB[0].resolve(<div data-testid="content-tabB">tabB-v1</div>);
+      });
+      await waitFor(() => expect(screen.getByTestId('content-tabB')).toHaveTextContent('tabB-v1'));
+
+      // Morph while tab A is inactive with an outstanding refetch: tab A is evicted (not refetched
+      // while hidden), and tab B refetches.
+      await act(async () => {
+        triggerRefetchAll!();
+      });
+      expect(pendingByTab.tabA).toHaveLength(2);
+      expect(pendingByTab.tabB).toHaveLength(2);
+
+      // Even if the pre-morph imperative refetch for tab A fails afterward, it must not restore
+      // stale tabA-v1 into the cache.
+      await act(async () => {
+        pendingByTab.tabA[1].reject(new Error('pre-morph tabA refetch failed'));
+        await tabARefetchPromise;
+        pendingByTab.tabB[1].resolve(<div data-testid="content-tabB">tabB-v2</div>);
+      });
+      await waitFor(() => expect(screen.getByTestId('content-tabB')).toHaveTextContent('tabB-v2'));
+
+      // Returning to tab A after the morph must issue a fresh request and show tabA-v2.
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('show-a'));
+      });
+      await waitFor(() => expect(pendingByTab.tabA).toHaveLength(3));
+      await act(async () => {
+        pendingByTab.tabA[2].resolve(<div data-testid="content-tabA">tabA-v2</div>);
+      });
+      await waitFor(() => expect(screen.getByTestId('content-tabA')).toHaveTextContent('tabA-v2'));
+      result.unmount();
+    } finally {
+      process.env.NODE_ENV = previousNodeEnv;
+    }
+  });
+
+  it('15. onRegisterRefetch refreshes a committed route hidden behind a re-suspended non-RSC sibling when revealed', async () => {
+    let routeCalls = 0;
+    getServerComponent = jest.fn((..._args: [GetServerComponentArgs]) => {
+      routeCalls += 1;
+      return Promise.resolve(<div data-testid="sibling-route">{`route-v${routeCalls}`}</div>);
+    });
+    let triggerRefetchAll: (() => void) | undefined;
+    RSCProvider = createRSCProvider({
+      getServerComponent,
+      onRegisterRefetch: (refetchAll) => {
+        triggerRefetchAll = refetchAll;
+        return () => {
+          triggerRefetchAll = undefined;
+        };
+      },
+    });
+
+    let siblingPromise: Promise<void> | null = null;
+    let resolveSibling!: () => void;
+    function LocalSuspendingSibling({ suspend }: { suspend: boolean }) {
+      if (suspend && siblingPromise) {
+        // eslint-disable-next-line @typescript-eslint/only-throw-error
+        throw siblingPromise;
+      }
+      return <div data-testid="local-sibling">sibling-ready</div>;
+    }
+
+    function SharedBoundaryHost() {
+      const [suspend, setSuspend] = React.useState(false);
+      return (
+        <div>
+          <button
+            type="button"
+            data-testid="suspend-sibling"
+            onClick={() => {
+              siblingPromise = new Promise<void>((resolve) => {
+                resolveSibling = () => {
+                  siblingPromise = null;
+                  resolve();
+                };
+              });
+              setSuspend(true);
+            }}
+          >
+            Suspend
+          </button>
+          <Suspense fallback={<div data-testid="shared-fallback">hidden</div>}>
+            <RSCRoute componentName="HiddenCard" componentProps={{ id: 7 }} />
+            <LocalSuspendingSibling suspend={suspend} />
+          </Suspense>
+        </div>
+      );
+    }
+
+    const result = await renderInAct(
+      <RSCProvider>
+        <SharedBoundaryHost />
+      </RSCProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('sibling-route')).toHaveTextContent('route-v1'));
+
+    // Re-suspend the non-RSC sibling so React hides the boundary and runs retainComponent cleanup.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('suspend-sibling'));
+    });
+    expect(screen.getByTestId('shared-fallback')).toBeInTheDocument();
+
+    // Morph completes while the boundary is hidden: evicts HiddenCard and bumps provider context.
+    await act(async () => {
+      triggerRefetchAll!();
+    });
+
+    // Reveal the boundary: HiddenCard must re-render, miss cache, and show fresh route-v2.
+    await act(async () => {
+      resolveSibling();
+    });
+    await waitFor(() => expect(screen.getByTestId('sibling-route')).toHaveTextContent('route-v2'));
+    expect(routeCalls).toBe(2);
+    result.unmount();
+  });
 });
