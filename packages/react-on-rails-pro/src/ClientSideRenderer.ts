@@ -22,6 +22,7 @@ import type {
   RendererFunction,
   RendererTeardown,
   Root,
+  StoreGenerator,
 } from 'react-on-rails/types';
 
 import { getRailsContext, resetRailsContext } from 'react-on-rails/context';
@@ -38,7 +39,11 @@ import {
 import { isThenable } from 'react-on-rails/@internal/isThenable';
 import { REACT_ON_RAILS_PERFORMANCE_MARKS_QUEUE } from './browserPerformanceMarks.ts';
 import type { RSCPreloadedPayloadGlobals } from './rscPayloadGlobals.ts';
-import { isPageUnloadRegistryError } from './CallbackRegistry.ts';
+import {
+  cancelRegistryWait,
+  isPageUnloadRegistryError,
+  isWaitCancelledRegistryError,
+} from './CallbackRegistry.ts';
 import prepareClientRoot from './clientRootPreparation.ts';
 
 import * as StoreRegistry from './StoreRegistry.ts';
@@ -262,6 +267,8 @@ class ComponentRenderer {
 
   private renderPromise?: Promise<void>;
 
+  private pendingWaits = new Set<Promise<unknown>>();
+
   constructor(domIdOrElement: string | Element) {
     const domId = getDomId(domIdOrElement);
     this.domNodeId = domId;
@@ -285,18 +292,34 @@ class ComponentRenderer {
     if (!railsContext) return;
 
     // Wait for all store dependencies to be loaded
-    this.renderPromise = Promise.all(
-      storeDependenciesArray.map((storeName) => StoreRegistry.getOrWaitForStore(storeName)),
-    )
+    const storeWaits = storeDependenciesArray.map((storeName) =>
+      this.trackWait(StoreRegistry.getOrWaitForStore(storeName)),
+    );
+    this.renderPromise = Promise.all(storeWaits)
       .then(() => {
+        storeWaits.forEach((wait) => this.pendingWaits.delete(wait));
         if (this.state === 'unmounted') return Promise.resolve();
         return this.render(el, railsContext);
       })
       .catch((error: unknown) => {
-        // A renderer dropped by a Turbo 8 page morph keeps its wait, which may time out later.
+        this.cancelPendingWaits();
+        // A renderer dropped before finishing cancels its waits (or ignores a late failure).
         if (this.state === 'unmounted') return;
         resolvePageUnloadRegistryCancellation(error);
       });
+  }
+
+  private trackWait<T>(wait: Promise<T>): Promise<T> {
+    this.pendingWaits.add(wait);
+    return wait;
+  }
+
+  private cancelPendingWaits(): void {
+    if (this.pendingWaits.size === 0) return;
+
+    const waits = Array.from(this.pendingWaits);
+    this.pendingWaits.clear();
+    waits.forEach(cancelRegistryWait);
   }
 
   hasStartedRendering(): boolean {
@@ -356,10 +379,13 @@ class ComponentRenderer {
       const domNode = document.getElementById(domNodeId);
       if (domNode) {
         this.domNode = domNode;
-        const [componentObj] = await Promise.all([
-          ComponentRegistry.getOrWaitForComponent(name),
-          waitForGeneratedComponentStylesheets(name, el),
-        ]);
+        const componentWait = this.trackWait(ComponentRegistry.getOrWaitForComponent(name));
+        let componentObj: RegisteredComponentEntry;
+        try {
+          [componentObj] = await Promise.all([componentWait, waitForGeneratedComponentStylesheets(name, el)]);
+        } finally {
+          this.pendingWaits.delete(componentWait);
+        }
         if (this.state === 'unmounted') {
           return;
         }
@@ -408,7 +434,7 @@ class ComponentRenderer {
         }
       }
     } catch (e: unknown) {
-      if (isPageUnloadRegistryError(e)) return;
+      if (isPageUnloadRegistryError(e) || isWaitCancelledRegistryError(e)) return;
 
       const error = e instanceof Error ? e : new Error(e?.toString() ?? 'Unknown error');
       console.error(error.message);
@@ -418,11 +444,12 @@ class ComponentRenderer {
   }
 
   unmount(): void {
-    if (this.state === 'rendering') {
-      this.state = 'unmounted';
+    const wasRendering = this.state === 'rendering';
+    this.state = 'unmounted';
+    this.cancelPendingWaits();
+    if (wasRendering) {
       return;
     }
-    this.state = 'unmounted';
 
     if (this.rendererOwnedMount) {
       // This mount was owned by a renderer function (3-arg form), so React on Rails never created a
@@ -487,6 +514,8 @@ class StoreRenderer {
 
   private state: 'unmounted' | 'hydrating' | 'hydrated';
 
+  private pendingWait?: Promise<unknown>;
+
   constructor(storeDataElement: Element) {
     this.state = 'hydrating';
     const railsContext = getRailsContext();
@@ -505,10 +534,21 @@ class StoreRenderer {
   private async hydrate(railsContext: RailsContext, name: string, props: Record<string, unknown>) {
     try {
       // A registered generator hydrates the store before this call returns, so a component sweep
-      // started next in the same task finds it, even after the store registry timed out.
-      const storeGenerator = StoreRegistry.storeGenerators().has(name)
-        ? StoreRegistry.getStoreGenerator(name)
-        : await StoreRegistry.getOrWaitForStoreGenerator(name);
+      // started next in the same task finds it immediately.
+      let storeGenerator: StoreGenerator;
+      if (StoreRegistry.storeGenerators().has(name)) {
+        storeGenerator = StoreRegistry.getStoreGenerator(name);
+      } else {
+        const generatorWait = StoreRegistry.getOrWaitForStoreGenerator(name);
+        this.pendingWait = generatorWait;
+        try {
+          storeGenerator = await generatorWait;
+        } finally {
+          if (this.pendingWait === generatorWait) {
+            this.pendingWait = undefined;
+          }
+        }
+      }
       if (this.state === 'unmounted') {
         return;
       }
@@ -517,7 +557,7 @@ class StoreRenderer {
       StoreRegistry.setStore(name, store);
       this.state = 'hydrated';
     } catch (error: unknown) {
-      // A renderer dropped by a Turbo 8 page morph keeps its wait, which may time out later.
+      // A renderer dropped before finishing cancels its wait (or ignores a late failure).
       if (this.state === 'unmounted') return;
       resolvePageUnloadRegistryCancellation(error);
     }
@@ -540,6 +580,11 @@ class StoreRenderer {
 
   unmount(): void {
     this.state = 'unmounted';
+    if (this.pendingWait) {
+      const wait = this.pendingWait;
+      this.pendingWait = undefined;
+      cancelRegistryWait(wait);
+    }
   }
 }
 
