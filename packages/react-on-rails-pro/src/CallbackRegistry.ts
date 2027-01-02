@@ -99,137 +99,147 @@ export function resetRegistriesForPageMorph(): void {
   notifyLifecycle(EVENT_MORPH);
 }
 
-function createNotFoundError(registryType: string, registeredItems: Map<string, unknown>, itemName: string) {
-  const keys = Array.from(registeredItems.keys()).join(', ');
+function createNotFoundError(type: string, items: Map<string, unknown>, name: string): Error {
+  const keys = Array.from(items.keys()).join(', ');
   return new Error(
-    `Could not find ${registryType} registered with name ${itemName}. ` +
-      `Registered ${registryType} names include [ ${keys} ]. ` +
-      `Maybe you forgot to register the ${registryType}?`,
+    `Could not find ${type} registered with name ${name}. ` +
+      `Registered ${type} names include [ ${keys} ]. ` +
+      `Maybe you forgot to register the ${type}?`,
   );
 }
 
-export default class CallbackRegistry<T> {
-  private readonly registryType: string;
+function drainWaitMap<T>(
+  waiting: Map<string, Set<WaitEntry<T>>>,
+  onEntry: (name: string, entry: WaitEntry<T>) => void,
+): void {
+  const prev = Array.from(waiting.entries());
+  waiting.clear();
+  prev.forEach(([name, entries]) => entries.forEach((entry) => onEntry(name, entry)));
+}
 
-  private registeredItems = new Map<string, T>();
+export default class CallbackRegistry<T> {
+  private readonly type: string;
+
+  private items = new Map<string, T>();
 
   private waiting = new Map<string, Set<WaitEntry<T>>>();
 
-  private notUsedItems = new Set<string>();
+  private unused = new Set<string>();
 
-  private timeoutEventsInitialized = false;
+  private bound = false;
 
-  private timeoutId: ReturnType<typeof setTimeout> | undefined;
+  private warned = false;
+
+  private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     registryType: string,
-    private readonly bindPageLifecycle = true,
+    private readonly lifecycle = true,
   ) {
-    this.registryType = registryType;
+    this.type = registryType;
   }
 
-  private clearPendingTimeout(): void {
-    if (!this.timeoutId) return;
-    clearTimeout(this.timeoutId);
-    this.timeoutId = undefined;
+  private clearTimer(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
   }
 
-  private startTimeout(): void {
-    if (this.timeoutId || this.notUsedItems.size === 0) return;
+  private warnUnused(): void {
+    if (this.warned || this.timer || this.unused.size === 0) return;
     const ms = getRegistryTimeout();
     if (!ms) return;
 
-    this.timeoutId = setTimeout(() => {
-      this.timeoutId = undefined;
-      this.notUsedItems.forEach((itemName) => {
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.warned = true;
+      this.unused.forEach((itemName) => {
         console.warn(
-          `Warning: ${this.registryType} '${itemName}' was registered but never used. This may indicate unused code that can be removed.`,
+          `Warning: ${this.type} '${itemName}' was registered but never used. This may indicate unused code that can be removed.`,
         );
       });
-      this.notUsedItems.clear();
+      this.unused.clear();
     }, ms);
   }
 
-  private drainWaiting(onEntry: (name: string, entry: WaitEntry<T>) => void): void {
-    const prev = this.waiting;
-    this.waiting = new Map();
-    prev.forEach((entries, name) => entries.forEach((entry) => onEntry(name, entry)));
-  }
-
   set(name: string, item: T): void {
-    const wasRegistered = this.registeredItems.has(name);
-    this.registeredItems.set(name, item);
+    const wasRegistered = this.items.has(name);
+    this.items.set(name, item);
 
     const entries = this.waiting.get(name);
     if (entries && entries.size > 0) {
       this.waiting.delete(name);
-      this.notUsedItems.delete(name);
+      this.unused.delete(name);
       entries.forEach((entry) => entry.resolve(item));
-    } else if (!wasRegistered && !pageLoaded) {
-      this.notUsedItems.add(name);
+    } else if (!wasRegistered && !this.warned) {
+      this.unused.add(name);
+      if (this.lifecycle && this.bound && pageLoaded) {
+        this.warnUnused();
+      }
     }
   }
 
   get(name: string): T {
-    const item = this.registeredItems.get(name);
-    if (!item) throw createNotFoundError(this.registryType, this.registeredItems, name);
-    this.notUsedItems.delete(name);
+    const item = this.items.get(name);
+    if (!item) throw createNotFoundError(this.type, this.items, name);
+    this.unused.delete(name);
+    if (this.unused.size === 0) this.clearTimer();
     return item;
   }
 
   has(name: string): boolean {
-    return this.registeredItems.has(name);
+    return this.items.has(name);
   }
 
   getIfExists(name: string): T | undefined {
-    return this.registeredItems.get(name);
+    return this.items.get(name);
   }
 
   clear(): void {
-    this.clearPendingTimeout();
-    this.registeredItems.clear();
-    this.notUsedItems.clear();
+    this.clearTimer();
+    this.items.clear();
+    this.unused.clear();
+    this.warned = false;
   }
 
   clearWithReject(error: Error): void {
     this.clear();
-    this.drainWaiting((_name, entry) => entry.reject(error));
+    drainWaitMap(this.waiting, (_name, entry) => entry.reject(error));
   }
 
   getAll(): Map<string, T> {
-    return new Map(this.registeredItems);
+    return new Map(this.items);
   }
 
   getOrWaitForItem(name: string): Promise<T> {
-    const existingItem = this.registeredItems.get(name);
+    const existingItem = this.items.get(name);
     if (existingItem) {
-      this.notUsedItems.delete(name);
-      if (this.notUsedItems.size === 0) this.clearPendingTimeout();
+      this.unused.delete(name);
+      if (this.unused.size === 0) this.clearTimer();
     }
 
     // Server registries must not be retained by browser page-lifecycle callbacks.
-    if (this.bindPageLifecycle && !this.timeoutEventsInitialized) {
-      this.timeoutEventsInitialized = true;
+    if (this.lifecycle && !this.bound) {
+      this.bound = true;
       lifecycleHandlers.add((event) => {
         if (event === EVENT_LOAD) {
           this.waiting.forEach((entries) => entries.forEach((entry) => entry.start()));
-          this.startTimeout();
+          this.warnUnused();
         } else if (event === EVENT_UNLOAD) {
-          this.clearPendingTimeout();
-          this.notUsedItems.clear();
-          this.drainWaiting((itemName, entry) =>
+          this.clearTimer();
+          this.warned = false;
+          drainWaitMap(this.waiting, (itemName, entry) =>
             entry.reject(
-              Object.assign(createNotFoundError(this.registryType, this.registeredItems, itemName), {
+              Object.assign(createNotFoundError(this.type, this.items, itemName), {
                 name: PAGE_UNLOAD_REGISTRY_ERROR_NAME,
               }),
             ),
           );
         } else {
-          this.clearPendingTimeout();
+          this.clearTimer();
         }
       });
       ensurePageLifecycleInitialized();
-      if (pageLoaded) this.startTimeout();
+      if (pageLoaded) this.warnUnused();
     }
 
     if (existingItem) return Promise.resolve(existingItem);
@@ -241,12 +251,10 @@ export default class CallbackRegistry<T> {
       promiseReject = reject;
     });
 
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
     const clear = () => {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
+      clearTimeout(waitTimer);
+      waitTimer = undefined;
       waitCancellers.delete(promise);
     };
 
@@ -269,13 +277,13 @@ export default class CallbackRegistry<T> {
       },
       start: () => {
         // Never reset an already-running wait timer: repeated morphs must not extend an earlier deadline.
-        if (timer !== undefined) return;
+        if (waitTimer !== undefined) return;
         const ms = getRegistryTimeout();
         if (!ms) return;
-        timer = setTimeout(() => {
-          timer = undefined;
+        waitTimer = setTimeout(() => {
+          waitTimer = undefined;
           if (remove(entry)) {
-            promiseReject(createNotFoundError(this.registryType, this.registeredItems, name));
+            promiseReject(createNotFoundError(this.type, this.items, name));
           }
         }, ms);
       },
@@ -290,14 +298,14 @@ export default class CallbackRegistry<T> {
     waitCancellers.set(promise, () => {
       if (remove(entry)) {
         promiseReject(
-          Object.assign(new Error(`Cancelled wait for ${this.registryType} ${name}.`), {
+          Object.assign(new Error(`Cancelled wait for ${this.type} ${name}.`), {
             name: WAIT_CANCELLED_REGISTRY_ERROR_NAME,
           }),
         );
       }
     });
 
-    if (this.bindPageLifecycle && pageLoaded) entry.start();
+    if (this.lifecycle && pageLoaded) entry.start();
 
     return promise;
   }

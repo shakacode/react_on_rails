@@ -39,7 +39,11 @@ import {
 import { isThenable } from 'react-on-rails/@internal/isThenable';
 import { REACT_ON_RAILS_PERFORMANCE_MARKS_QUEUE } from './browserPerformanceMarks.ts';
 import type { RSCPreloadedPayloadGlobals } from './rscPayloadGlobals.ts';
-import { cancelRegistryWait, isPageUnloadRegistryError } from './CallbackRegistry.ts';
+import {
+  cancelRegistryWait,
+  isPageUnloadRegistryError,
+  isWaitCancelledRegistryError,
+} from './CallbackRegistry.ts';
 import prepareClientRoot from './clientRootPreparation.ts';
 
 import * as StoreRegistry from './StoreRegistry.ts';
@@ -417,7 +421,7 @@ class ComponentRenderer {
       }
     } catch (e: unknown) {
       this.waits = undefined;
-      if (this.state === 'unmounted' || isPageUnloadRegistryError(e)) return;
+      if (isPageUnloadRegistryError(e) || isWaitCancelledRegistryError(e)) return;
 
       const error = e instanceof Error ? e : new Error(e?.toString() ?? 'Unknown error');
       console.error(error.message);
