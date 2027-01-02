@@ -1134,13 +1134,17 @@ class ReleaseForwardPort
   end
 
   def source_reapplied_without_x_after_revert?(sha, target, revert_sha)
-    source_patch_id = patch_id_for_commit(sha)
-
-    patch_equivalent_target_candidates(sha, target).any? do |target_sha|
-      target_commit_introduced_after_revert?(target_sha, target, revert_sha) &&
-        target_commit_live_on_target?(target_sha, target) &&
-        patch_id_for_target_candidate(target_sha, sha) == source_patch_id
-    end
+    source_paths = changed_paths_for_commit(sha)
+    source_patch_id = patch_id_for_commit(sha, paths: source_paths)
+    batch_patch_equivalent_on_target?(
+      sha,
+      target,
+      source_paths:,
+      source_patch_id:,
+      zero_context: false,
+      rev_range: "#{revert_sha}..#{target}",
+      candidate_filter: ->(target_sha) { target_commit_introduced_after_revert?(target_sha, target, revert_sha) }
+    )
   end
 
   def source_reapplied_by_merge_after_revert?(sha, target, revert_sha)
@@ -1311,7 +1315,7 @@ class ReleaseForwardPort
     false
   end
 
-  def patch_equivalent_target_candidates(sha, target, paths: nil)
+  def patch_equivalent_target_candidates(sha, target, paths: nil, rev_range: target)
     query_paths = paths || source_paths_for_target_diff(target, sha)
     return [] if query_paths.empty?
 
@@ -1319,7 +1323,7 @@ class ReleaseForwardPort
     # for no-footer patch-equivalent candidates after git cherry marks a commit
     # equivalent or when target-side renames need a path-aware fallback. Normal
     # helper reruns use the faster -x footer path.
-    git_lines("log", target, "--format=%H", "--no-merges", "--", *query_paths)
+    git_lines("log", rev_range, "--format=%H", "--no-merges", "--", *query_paths)
   end
 
   def effective_patch_source_paths(sha)
@@ -1333,37 +1337,50 @@ class ReleaseForwardPort
   end
 
   def patch_id_matches_target_candidate?(target_sha, source_sha, source_paths:, source_patch_id:, zero_context:)
-    direct_patch_id = patch_id_for_commit(target_sha, paths: source_paths, zero_context:)
-    return true if direct_patch_id == source_patch_id
-    return false if parents_for_commit(target_sha).empty?
-    return false if paths_missing_in_tree(target_sha, source_paths).empty?
+    if parents_for_commit(target_sha).empty?
+      return patch_id_for_commit(target_sha, paths: source_paths, zero_context:) == source_patch_id
+    end
+
+    # Preserve the shallow-history fail-closed guard before any direct fast path.
+    optional_merge_base(target_sha, source_sha)
+
+    # A path missing at target_sha may have been renamed rather than deleted, so
+    # direct path-restricted diffing is only sound when every source path still
+    # exists in target_sha's tree.
+    if paths_missing_in_tree(target_sha, source_paths).empty?
+      return patch_id_for_commit(target_sha, paths: source_paths, zero_context:) == source_patch_id
+    end
 
     patch_id_for_target_candidate(target_sha, source_sha, source_paths:, zero_context:) == source_patch_id
   end
 
-  def batch_patch_equivalent_on_target?(sha, target, source_paths:, source_patch_id:, zero_context:)
+  def batch_patch_equivalent_on_target?(sha, target, source_paths:, source_patch_id:, zero_context:,
+                                        rev_range: target, candidate_filter: nil)
     target_path_map = target_to_source_path_map(target, sha, paths: source_paths)
     query_paths = target_path_map.keys
     return false if query_paths.empty?
 
+    shortlist =
+      shortlist_patch_equivalent_candidates(
+        sha, target,
+        query_paths:, target_path_map:, source_patch_id:, zero_context:, rev_range:
+      )
+    shortlist = shortlist.select(&candidate_filter) if candidate_filter
+    any_live_matching_target_candidate?(shortlist, sha, target, source_paths:, source_patch_id:, zero_context:)
+  end
+
+  def shortlist_patch_equivalent_candidates(sha, target, query_paths:, target_path_map:, source_patch_id:,
+                                            zero_context:, rev_range:)
     if unstreamable_patch_id?(source_patch_id)
-      candidates = patch_equivalent_target_candidates(sha, target, paths: query_paths)
-      return any_live_matching_target_candidate?(candidates, sha, target, source_paths:, source_patch_id:,
-                                                                          zero_context:)
+      return patch_equivalent_target_candidates(sha, target, paths: query_paths, rev_range:)
     end
 
-    patch_stream = target_history_patch_stream(target, query_paths, target_path_map:, zero_context:)
-    return false if empty_patch?(patch_stream)
+    patch_stream = target_history_patch_stream(rev_range, query_paths, target_path_map:, zero_context:)
+    return [] if empty_patch?(patch_stream)
 
     matching_shas =
       live_matching_stream_shas(patch_stream, target_path_map, source_patch_id, label: "#{target} for #{sha}")
-    return true if matching_shas.any? { |target_sha| target_commit_live_on_target?(target_sha, target) }
-
-    # If an earlier target commit renamed+edited a source path and a later commit
-    # deleted or renamed it again, target_path_map won't include the intermediate
-    # name. Those commits appear in patch_stream as deleting a query path.
-    deleted_path_shas = commits_deleting_paths_in_patch_stream(patch_stream) - matching_shas
-    any_live_matching_target_candidate?(deleted_path_shas, sha, target, source_paths:, source_patch_id:, zero_context:)
+    (matching_shas + commits_deleting_paths_in_patch_stream(patch_stream)).uniq
   end
 
   def unstreamable_patch_id?(patch_id)
@@ -1375,7 +1392,7 @@ class ReleaseForwardPort
     matching_shas_from_patch_stream(normalized_stream, source_patch_id, label:)
   end
 
-  def target_history_patch_stream(target, query_paths, target_path_map:, zero_context:)
+  def target_history_patch_stream(rev_range, query_paths, target_path_map:, zero_context:)
     args = [
       "log",
       "-p",
@@ -1387,7 +1404,7 @@ class ReleaseForwardPort
       "--no-merges"
     ]
     args << "--unified=0" if zero_context
-    args.push(target, "--", *query_paths)
+    args.push(rev_range, "--", *query_paths)
     git_binary(*args)
   end
 
