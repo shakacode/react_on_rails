@@ -401,5 +401,27 @@ describe('CallbackRegistry', () => {
         warnSpy.mockRestore();
       }
     });
+
+    it('does not falsely warn when an already-used item is re-registered (e.g. HMR) on a long-open page', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const registry = new CallbackRegistry<string>('component');
+        runPageLoaded();
+
+        // Register and consume component A, then advance past the timeout.
+        registry.set('MountedComp', 'v1');
+        await expect(registry.getOrWaitForItem('MountedComp')).resolves.toBe('v1');
+        jest.advanceTimersByTime(10);
+        expect(warnSpy).not.toHaveBeenCalled();
+
+        // Re-registering an already-registered item (e.g. HMR) must stay silent.
+        registry.set('MountedComp', 'v2');
+        jest.advanceTimersByTime(10);
+        expect(warnSpy).not.toHaveBeenCalled();
+        expect(registry.get('MountedComp')).toBe('v2');
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
   });
 });

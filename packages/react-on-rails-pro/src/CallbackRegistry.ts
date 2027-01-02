@@ -247,6 +247,7 @@ export default class CallbackRegistry<T> {
   }
 
   set(name: string, item: T): void {
+    const wasRegistered = this.registeredItems.has(name);
     this.registeredItems.set(name, item);
 
     const entries = this.waitingEntries.get(name);
@@ -257,7 +258,7 @@ export default class CallbackRegistry<T> {
         this.releaseWaitingEntry(entry);
         entry.resolve(item);
       });
-    } else {
+    } else if (!wasRegistered) {
       this.notUsedItems.add(name);
       if (
         this.bindPageLifecycle &&
