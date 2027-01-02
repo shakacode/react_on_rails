@@ -3141,6 +3141,8 @@ RSpec.describe ReactOnRails::Dev::ServerManager do
             "PATH" => ENV.fetch("PATH"),
             "PORT" => rails_port.to_s,
             "RENDERER_PORT" => renderer_port.to_s,
+            "SHAKAPACKER_DEV_SERVER_PORT" => nil,
+            "OVERMIND_SOCKET" => nil,
             "FAKE_OVERMIND_READY_PATH" => ready_path,
             "FAKE_FOREMAN_STARTED_PATH" => foreman_started_path
           },
