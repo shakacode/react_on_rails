@@ -57,6 +57,18 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 #### Fixed
 
+- **`bin/dev kill` no longer restarts apps under Foreman after Overmind exits non-zero**:
+  `ReactOnRails::Dev::ProcessManager.run_with_process_manager` previously fell through to Foreman whenever Overmind
+  exited with a non-zero status. When stopping a Pro or RSC app, Overmind propagates the Node Renderer's `130`
+  (`SIGINT`) exit code, causing the surviving `bin/dev` parent to relaunch Rails and the Node Renderer under Foreman
+  while keeping `tmp/react_on_rails/dev-session.json` locked. Once an installed process manager runs, `bin/dev` now
+  exits with status `1` on a non-zero exit instead of falling through to Foreman, so ports stay free and a subsequent
+  `bin/dev kill` exits cleanly. Foreman is still selected automatically when Overmind is not installed.
+  **Action required for upgraders:** if Overmind is installed on your machine but fails to start (for example,
+  because `tmux` is missing), `bin/dev` now exits with status `1` instead of falling back to Foreman; install `tmux`
+  (or repair Overmind) to run with Overmind, or uninstall Overmind to restore automatic Foreman selection.
+  Fixes [Issue 5289](https://github.com/shakacode/react_on_rails/issues/5289).
+
 - **[Pro]** **TanStack Router 1.170.19 and later hydrate correctly**: `react-on-rails-pro/tanstack-router` now
   works with `@tanstack/react-router` 1.170.19 and later, which changed the router internals the helper reads.
   A not-found page shown by the root route, such as a `notFound()` from a route without its own
