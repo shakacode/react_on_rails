@@ -581,7 +581,7 @@ class ReleaseForwardPort
   end
 
   def load_source_only_commits(source, target)
-    raw = git_binary("log", "-z", "--reverse", "--format=%H%n%P%n%s%n%B", "#{target}..#{source}")
+    raw = git_binary("log", "-z", "--no-show-signature", "--reverse", "--format=%H%n%P%n%s%n%B", "#{target}..#{source}")
     records = TargetHistory.parse_git_log_records(raw)
     @commit_metadata_cache ||= {}
     records.map do |record|
@@ -1138,16 +1138,10 @@ class ReleaseForwardPort
   def source_reapplied_without_x_after_revert?(sha, target, revert_sha)
     source_paths = changed_paths_for_commit(sha)
     source_patch_id = patch_id_for_commit(sha, paths: source_paths)
-    batch_patch_equivalent_on_target?(
-      sha,
-      target,
-      source_paths:,
-      source_patch_id:,
-      zero_context: false,
-      rev_range: "#{revert_sha}..#{target}",
-      rev_range_start: revert_sha,
-      candidate_filter: ->(target_sha) { target_commit_introduced_after_revert?(target_sha, target, revert_sha) }
-    )
+    candidates =
+      patch_equivalent_target_candidates(sha, target, rev_range: "#{revert_sha}..#{target}")
+      .select { |target_sha| target_commit_introduced_after_revert?(target_sha, target, revert_sha) }
+    any_live_matching_target_candidate?(candidates, sha, target, source_paths:, source_patch_id:, zero_context: false)
   end
 
   def source_reapplied_by_merge_after_revert?(sha, target, revert_sha)
@@ -1237,15 +1231,10 @@ class ReleaseForwardPort
   end
 
   def patch_equivalent_commit_present_on_target?(sha, target, candidates: nil, zero_context: false)
-    source_paths = effective_patch_source_paths(sha)
+    source_paths = changed_paths_for_commit(sha) - [CHANGELOG_FILE] - GENERATED_LLM_FILES
     source_patch_id = patch_id_for_commit(sha, paths: source_paths, zero_context:)
-
-    if candidates
-      return any_live_matching_target_candidate?(candidates, sha, target, source_paths:, source_patch_id:,
-                                                                          zero_context:)
-    end
-
-    batch_patch_equivalent_on_target?(sha, target, source_paths:, source_patch_id:, zero_context:)
+    candidate_shas = candidates || patch_equivalent_target_candidates(sha, target)
+    any_live_matching_target_candidate?(candidate_shas, sha, target, source_paths:, source_patch_id:, zero_context:)
   end
 
   def any_live_matching_target_candidate?(candidates, sha, target, source_paths:, source_patch_id:, zero_context:)
@@ -1262,10 +1251,10 @@ class ReleaseForwardPort
     merges, non_merges = candidates.partition { |target_sha| merge_commit?(target_sha) }
     return candidates if non_merges.length <= CANDIDATE_PREFILTER_THRESHOLD
 
-    required_lines = source_patch_metadata(source_sha, paths: source_paths, zero_context:).fetch(:required_change_lines)
+    required_lines = required_change_lines_for_source(source_sha, paths: source_paths, zero_context:)
     return candidates if required_lines.empty?
 
-    kept_non_merges = matching_diff_tree_candidates(non_merges, required_lines, zero_context:)
+    kept_non_merges = matching_candidate_diffs(non_merges, required_lines, zero_context:)
     keep_set = merges.to_h { |sha| [sha, true] }.merge!(kept_non_merges)
     candidates.select { |sha| keep_set.key?(sha) }
   end
@@ -1274,68 +1263,46 @@ class ReleaseForwardPort
     !unstreamable_patch_id?(source_patch_id) && !shallow_repository?
   end
 
-  def matching_diff_tree_candidates(shas, required_lines, zero_context:)
+  def matching_candidate_diffs(shas, required_lines, zero_context:)
+    # Use porcelain `git log --no-walk=unsorted --no-renames` so diff.algorithm
+    # and textconv match `git show`, while every renamed/added/deleted file emits
+    # its full +/- lines without rename-pairing ambiguity.
     args = [
-      "diff-tree", "--stdin", "--root", "-p", "--no-ext-diff",
-      "--format=commit %H", "--full-index", "--find-renames=20%", "--no-merges"
+      "log", "--no-walk=unsorted", "--root", "--stdin", "-p", "--no-ext-diff", "--no-show-signature",
+      "--format=commit %H", "--full-index", "--no-renames", "--no-merges"
     ]
     args << "--unified=0" if zero_context
     stream = git_binary(*args, stdin_data: "#{shas.join("\n")}\n")
-    scan_diff_tree_for_required_lines(stream, required_lines)
+    scan_candidate_diff_stream(stream, required_lines)
   end
 
-  def scan_diff_tree_for_required_lines(stream, required_lines)
+  def scan_candidate_diff_stream(stream, required_lines)
     kept = {}
     state = nil
 
     stream.each_line do |line|
       if line.start_with?("commit ")
-        record_kept_diff_tree_candidate(kept, state)
-        state = new_diff_tree_scan_state(line)
+        kept[state[:sha]] = true if state && state[:keep]
+        state = new_candidate_scan_state(line)
       elsif state && !state[:keep]
-        advance_diff_tree_scan_state(state, line, required_lines)
+        advance_candidate_scan_state(state, line, required_lines)
       end
     end
-    record_kept_diff_tree_candidate(kept, state)
+    kept[state[:sha]] = true if state && state[:keep]
     kept
   end
 
-  def new_diff_tree_scan_state(commit_line)
+  def new_candidate_scan_state(commit_line)
     match = commit_line.match(/\Acommit ([0-9a-f]{40})\r?\n?\z/)
     return nil unless match
 
-    { sha: match[1].force_encoding(Encoding::UTF_8), in_hunk: false, saw_deleted: false, saw_new: false, matched: {},
-      keep: false }
+    { sha: match[1].force_encoding(Encoding::UTF_8), in_hunk: false, matched: {}, keep: false }
   end
 
-  def record_kept_diff_tree_candidate(kept, state)
-    kept[state[:sha]] = true if state && state[:keep]
-  end
-
-  def advance_diff_tree_scan_state(state, line, required_lines)
+  def advance_candidate_scan_state(state, line, required_lines)
     return state[:in_hunk] = false if line.start_with?("diff --git ")
     return state[:in_hunk] = true if line.start_with?("@@ ")
-
-    if state[:in_hunk]
-      track_hunk_change_line(state, line, required_lines)
-    else
-      track_diff_tree_header(state, line)
-    end
-  end
-
-  def track_diff_tree_header(state, line)
-    if line.start_with?("rename from ", "rename to ")
-      state[:keep] = true
-    elsif line.start_with?("deleted file mode ")
-      state[:saw_deleted] = true
-    elsif line.start_with?("new file mode ")
-      state[:saw_new] = true
-    end
-    state[:keep] = true if state[:saw_deleted] && state[:saw_new]
-  end
-
-  def track_hunk_change_line(state, line, required_lines)
-    return unless line.start_with?("+", "-")
+    return unless state[:in_hunk] && line.start_with?("+", "-")
 
     normalized = line.delete(ASCII_WHITESPACE_STRING)
     return unless required_lines.key?(normalized)
@@ -1407,18 +1374,16 @@ class ReleaseForwardPort
     false
   end
 
-  def patch_equivalent_target_candidates(sha, target, paths: nil, rev_range: target)
-    query_paths = paths || source_paths_for_target_diff(target, sha)
-    return [] if query_paths.empty?
+  def patch_equivalent_target_candidates(sha, target, rev_range: target)
+    paths = source_paths_for_target_diff(target, sha)
+    return [] if paths.empty?
 
-    # Path-history walk used when the identity-mapped patch stream does not apply
-    # (unstreamable patch IDs, target-side renames, or missing source paths).
-    git_lines("log", rev_range, "--format=%H", "--no-merges", "--", *query_paths)
-  end
-
-  def effective_patch_source_paths(sha)
-    paths = changed_paths_for_commit(sha) - [CHANGELOG_FILE] - GENERATED_LLM_FILES
-    paths.empty? ? changed_paths_for_commit(sha) : paths
+    # This path-history walk can be broad for high-churn files, but it only runs
+    # for no-footer patch-equivalent candidates after git cherry marks a commit
+    # equivalent or when target-side renames/generated artifacts need a fallback;
+    # any_live_matching_target_candidate? prefilters large candidate lists in one
+    # batched porcelain diff before candidate-specific verification.
+    git_lines("log", rev_range, "--format=%H", "--no-merges", "--", *paths)
   end
 
   def target_has_renamed_source_paths?(target, sha)
@@ -1443,103 +1408,8 @@ class ReleaseForwardPort
     patch_id_for_target_candidate(target_sha, source_sha, source_paths:, zero_context:) == source_patch_id
   end
 
-  def batch_patch_equivalent_on_target?(sha, target, source_paths:, source_patch_id:, zero_context:,
-                                        rev_range: target, rev_range_start: nil, candidate_filter: nil)
-    target_path_map = target_to_source_path_map(target, sha, paths: source_paths)
-    query_paths = target_path_map.keys
-    return false if query_paths.empty?
-
-    shortlist =
-      shortlist_patch_equivalent_candidates(
-        sha, target,
-        source_paths:, query_paths:, target_path_map:, source_patch_id:,
-        zero_context:, rev_range:, rev_range_start:
-      )
-    shortlist = shortlist.select(&candidate_filter) if candidate_filter
-    any_live_matching_target_candidate?(shortlist, sha, target, source_paths:, source_patch_id:, zero_context:)
-  end
-
-  def shortlist_patch_equivalent_candidates(sha, target, source_paths:, query_paths:, target_path_map:,
-                                            source_patch_id:, zero_context:, rev_range:, rev_range_start:)
-    unless stream_shortlist_eligible?(sha, target, source_paths:, target_path_map:, source_patch_id:,
-                                                   zero_context:, rev_range_start:)
-      return patch_equivalent_target_candidates(sha, target, paths: query_paths, rev_range:)
-    end
-
-    patch_stream = target_history_patch_stream(rev_range, query_paths, target_path_map:, zero_context:)
-    return [] if empty_patch?(patch_stream)
-
-    all_stream_shas, has_tree_transitions = scan_patch_stream(patch_stream)
-    return all_stream_shas if has_tree_transitions
-
-    matching_shas_from_patch_stream(patch_stream, source_patch_id, label: "#{target} for #{sha}")
-  end
-
-  def stream_shortlist_eligible?(sha, target, source_paths:, target_path_map:, source_patch_id:,
-                                 zero_context:, rev_range_start:)
-    return false if unstreamable_patch_id?(source_patch_id)
-    return false if target_path_map.any? { |target_path, source_path| target_path != source_path }
-    return false unless paths_missing_in_tree(target, source_paths).empty?
-    return false if rev_range_start && !paths_missing_in_tree(rev_range_start, source_paths).empty?
-
-    !(source_paths.length > 1 && source_patch_metadata(sha, paths: source_paths, zero_context:).fetch(:creates_file))
-  end
-
   def unstreamable_patch_id?(patch_id)
     patch_id == EMPTY_PATCH_ID || patch_id.start_with?(HUNKLESS_PATCH_ID_PREFIX)
-  end
-
-  def target_history_patch_stream(rev_range, query_paths, target_path_map:, zero_context:)
-    args = [
-      "log",
-      "-p",
-      "--root",
-      "--no-ext-diff",
-      "--format=commit %H",
-      "--full-index",
-      rename_detection_option(target_path_map),
-      "--no-merges"
-    ]
-    args << "--unified=0" if zero_context
-    args.push(rev_range, "--", *query_paths)
-    git_binary(*args)
-  end
-
-  def matching_shas_from_patch_stream(patch_stream, source_patch_id, label:)
-    stdout, stderr, status = capture_git("patch-id", "--stable", stdin_data: patch_stream)
-    raise GitError, "#{git_error(['patch-id', '--stable'], stdout, stderr, status)} for #{label}" unless status.success?
-
-    stdout.each_line.filter_map do |line|
-      patch_id, commit_sha = line.split
-      commit_sha if patch_id == source_patch_id && commit_sha
-    end
-  end
-
-  def scan_patch_stream(patch_stream)
-    shas = []
-    has_tree_transitions = false
-    in_hunk = false
-
-    patch_stream.each_line do |line|
-      in_hunk, has_tree_transitions =
-        advance_patch_stream_line(line, shas, in_hunk:, has_tree_transitions:)
-    end
-
-    [shas, has_tree_transitions]
-  end
-
-  def advance_patch_stream_line(line, shas, in_hunk:, has_tree_transitions:)
-    if line.start_with?("commit ")
-      match = line.match(/\Acommit ([0-9a-f]{40})\r?\n?\z/)
-      shas << match[1].force_encoding(Encoding::UTF_8) if match
-      return [false, has_tree_transitions]
-    end
-    return [false, has_tree_transitions] if line.start_with?("diff --git ")
-    return [true, has_tree_transitions] if line.start_with?("@@ ")
-
-    transition = has_tree_transitions ||
-                 (!in_hunk && line.start_with?("deleted file mode ", "rename from ", "rename to "))
-    [in_hunk, transition]
   end
 
   def patch_id_for_target_candidate(target_sha, source_sha, source_paths: changed_paths_for_commit(source_sha),
@@ -1736,47 +1606,38 @@ class ReleaseForwardPort
     args.push("--", *paths) if paths
     patch = git_binary(*args)
     if target_to_source_paths.empty?
-      @patch_metadata_cache ||= {}
-      @patch_metadata_cache[[sha, paths, zero_context]] = extract_patch_metadata(patch)
+      @required_change_lines_cache ||= {}
+      @required_change_lines_cache[[sha, paths, zero_context]] = extract_required_change_lines(patch)
     end
     patch = normalize_patch_paths(patch, target_to_source_paths)
     @patch_id_cache[cache_key] = patch_id_for_patch(patch, sha)
   end
 
-  def source_patch_metadata(sha, paths:, zero_context:)
-    @patch_metadata_cache ||= {}
+  def required_change_lines_for_source(sha, paths:, zero_context:)
+    @required_change_lines_cache ||= {}
     cache_key = [sha, paths, zero_context]
-    patch_id_for_commit(sha, paths:, zero_context:) unless @patch_metadata_cache.key?(cache_key)
-    @patch_metadata_cache.fetch(cache_key)
+    patch_id_for_commit(sha, paths:, zero_context:) unless @required_change_lines_cache.key?(cache_key)
+    @required_change_lines_cache.fetch(cache_key)
   end
 
-  def extract_patch_metadata(patch)
-    required_lines = {}
-    creates_file = false
+  def extract_required_change_lines(patch)
+    unique_lines = {}
     in_hunk = false
 
     patch.b.each_line do |line|
-      in_hunk, creates_file =
-        advance_source_patch_line(line, required_lines, in_hunk:, creates_file:)
+      if line.start_with?("diff --git ")
+        in_hunk = false
+      elsif line.start_with?("@@ ")
+        in_hunk = true
+      elsif in_hunk && line.start_with?("+", "-")
+        normalized = line.delete(ASCII_WHITESPACE_STRING)
+        unique_lines[normalized] = true if normalized.bytesize > 1
+      end
     end
 
-    { required_change_lines: required_lines, creates_file: }
-  end
-
-  def advance_source_patch_line(line, required_lines, in_hunk:, creates_file:)
-    return [false, creates_file] if line.start_with?("diff --git ")
-    return [true, creates_file] if line.start_with?("@@ ")
-    return [false, creates_file || line.start_with?("new file mode ")] unless in_hunk
-
-    record_required_change_line(line, required_lines)
-    [true, creates_file]
-  end
-
-  def record_required_change_line(line, required_lines)
-    return if required_lines.length >= REQUIRED_CHANGE_LINE_LIMIT || !line.start_with?("+", "-")
-
-    normalized = line.delete(ASCII_WHITESPACE_STRING)
-    required_lines[normalized] = true if normalized.bytesize > 1
+    unique_lines.keys
+                .max_by(REQUIRED_CHANGE_LINE_LIMIT, &:bytesize)
+                .to_h { |line| [line, true] }
   end
 
   def patch_id_for_diff(from_ref, to_ref, paths, target_to_source_paths: {})
@@ -2474,7 +2335,7 @@ class ReleaseForwardPort
     return @target_histories.fetch(target) if @target_histories.key?(target)
 
     tip_sha = @resolved_refs[target] || git("rev-parse", "--verify", "#{target}^{commit}").strip
-    raw = git_binary("log", "-z", "--format=%H%n%P%n%s%n%B", target)
+    raw = git_binary("log", "-z", "--no-show-signature", "--format=%H%n%P%n%s%n%B", target)
     @target_histories[target] = TargetHistory.from_git_log(raw, tip_sha:)
   end
 
@@ -2496,7 +2357,7 @@ class ReleaseForwardPort
   end
 
   def fetch_commit_metadata(sha)
-    raw = git_binary("log", "-1", "-z", "--format=%H%n%P%n%s%n%B", sha)
+    raw = git_binary("log", "-1", "-z", "--no-show-signature", "--format=%H%n%P%n%s%n%B", sha)
     TargetHistory.parse_git_log_records(raw).first || :missing
   rescue GitError
     :missing

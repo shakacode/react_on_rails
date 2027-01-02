@@ -4765,6 +4765,123 @@ RSpec.describe "script/release-forward-port" do
     end
   end
 
+  it "discovers chained-rename historical fixes via CHANGELOG.md and generated LLM artifacts" do
+    [
+      ["CHANGELOG.md", "# Changelog\n\n### [Unreleased]\n", "- Release entry\n"],
+      ["llms-full.txt", "snapshot v1\n", "snapshot v2\n"]
+    ].each do |metadata_file, base_metadata, updated_metadata|
+      with_release_repo do |repo|
+        base_app = "line1\nline2\nline3\nline4\nline5\n"
+        write_file(repo, "app.txt", base_app)
+        write_file(repo, metadata_file, base_metadata)
+        base_sha = commit_all(repo, "Seed app and #{metadata_file}")
+
+        git(repo, "checkout", "-b", "release/1.0.1", base_sha)
+        write_file(repo, "app.txt", "#{base_app}release fix\n")
+        write_file(repo, metadata_file, "#{base_metadata}#{updated_metadata}")
+        fix_sha = commit_all(repo, "Fix app and update #{metadata_file}")
+
+        git(repo, "checkout", "main")
+        git(repo, "mv", "app.txt", "intermediate.txt")
+        commit_all(repo, "First rename of app.txt")
+        write_file(repo, "intermediate.txt", "#{base_app}release fix\n")
+        write_file(repo, metadata_file, "#{base_metadata}main metadata edit\n")
+        commit_all(repo, "Independently apply app fix on intermediate path")
+        git(repo, "mv", "intermediate.txt", "final.txt")
+        commit_all(repo, "Second rename of app.txt")
+
+        dry_out, dry_err, dry_status = run_script(repo, "--source", "release/1.0.1", "--target", "main", "--dry-run")
+        expect(dry_status).to be_success, dry_err
+        expect(dry_out).to include("SKIP #{fix_sha[0, 12]} Fix app and update #{metadata_file}")
+
+        only_out, only_err, only_status =
+          run_script(repo, "--source", "release/1.0.1", "--target", "main", "--only", fix_sha, "--dry-run")
+        expect(only_status).to be_success, only_err
+        expect(only_out).to include("SKIP #{fix_sha[0, 12]} Fix app and update #{metadata_file}")
+
+        check_out, check_err, check_status =
+          run_script(repo, "--source", "release/1.0.1", "--target", "main", "--check")
+        expect(check_status).to be_success, check_err
+        expect(check_out).to include("CHECK PASSED")
+      end
+    end
+  end
+
+  it "honors repository diff.algorithm settings when prefiltering broad candidate sets" do
+    with_release_repo do |repo|
+      git(repo, "config", "diff.algorithm", "histogram")
+      base_content = "1\n2\n3\n4\nA\n1\n2\n3\n4\nB\n"
+      updated_content = "A\n1\n2\n3\n4\nB\n1\n2\n3\n4\n"
+      write_file(repo, "app.txt", base_content)
+      base_sha = commit_all(repo, "Seed algorithm-sensitive fixture")
+
+      git(repo, "checkout", "-b", "release/1.0.1", base_sha)
+      write_file(repo, "app.txt", updated_content)
+      fix_sha = commit_all(repo, "Reorder blocks (#40)")
+
+      git(repo, "checkout", "main")
+      6.times do |index|
+        write_file(repo, "unrelated_#{index}.txt", "noise #{index}\n")
+        commit_all(repo, "Unrelated change (##{400 + index})")
+      end
+      write_file(repo, "app.txt", updated_content)
+      write_file(repo, "extra.txt", "extra main change preventing git cherry match\n")
+      commit_all(repo, "Independently reorder blocks (#409)")
+
+      check_out, check_err, check_status = run_script(repo, "--source", "release/1.0.1", "--target", "main", "--check")
+      expect(check_status).to be_success, check_err
+      expect(check_out).to include("SKIP #{fix_sha[0, 12]} Reorder blocks (#40)")
+      expect(check_out).to include("CHECK PASSED")
+    end
+  end
+
+  it "keeps rename diffs bounded when broad identity matches contain unrelated renames or delete+add pairs" do
+    with_release_repo do |repo|
+      base_content = "header0\nline1\nline2\nline3\nline4\nline5\n"
+      write_file(repo, "app.txt", base_content)
+      20.times do |index|
+        write_file(repo, "rename_src_#{index}.txt", "alpha #{index}\nbeta\ngamma\ndelta\n")
+        write_file(repo, "delete_src_#{index}.txt", "old unique content #{index}\n")
+      end
+      base_sha = commit_all(repo, "Seed app and unrelated files")
+
+      git(repo, "checkout", "-b", "release/1.0.1", base_sha)
+      write_file(repo, "app.txt", "#{base_content}release fix\n")
+      fix_sha = commit_all(repo, "Fix release regression (#40)")
+
+      git(repo, "checkout", "main")
+      git(repo, "mv", "app.txt", "renamed.txt")
+      commit_all(repo, "Rename app file on target")
+
+      20.times do |index|
+        git(repo, "mv", "rename_src_#{index}.txt", "rename_dst_#{index}.txt")
+        commit_all(repo, "Unrelated rename (##{400 + index})")
+      end
+      20.times do |index|
+        git(repo, "rm", "delete_src_#{index}.txt")
+        write_file(repo, "added_dst_#{index}.txt", "brand new unrelated content #{index}\n")
+        commit_all(repo, "Unrelated delete and add (##{420 + index})")
+      end
+
+      unported_trace = run_helper_with_git_trace(repo, "--source", "release/1.0.1", "--target", "main", "--dry-run")
+      expect(unported_trace[:exit_code]).to eq(0), unported_trace[:stderr]
+      expect(unported_trace[:stdout]).to include("PICK #{fix_sha[0, 12]} Fix release regression (#40)")
+      unported_rename_diffs =
+        unported_trace[:git_calls].count { |args| args.first == "diff" && args.include?("--find-renames=20%") }
+      expect(unported_rename_diffs).to be <= 6
+
+      write_file(repo, "renamed.txt", "#{base_content}release fix\n")
+      commit_all(repo, "Apply renamed fix (#4099)")
+
+      ported_trace = run_helper_with_git_trace(repo, "--source", "release/1.0.1", "--target", "main", "--dry-run")
+      expect(ported_trace[:exit_code]).to eq(0), ported_trace[:stderr]
+      expect(ported_trace[:stdout]).to include("SKIP #{fix_sha[0, 12]} Fix release regression (#40)")
+      ported_rename_diffs =
+        ported_trace[:git_calls].count { |args| args.first == "diff" && args.include?("--find-renames=20%") }
+      expect(ported_rename_diffs).to be <= 6
+    end
+  end
+
   it "fails fast with exit status 2 when --only names a commit outside target..source" do
     with_release_repo do |repo|
       _rc_bump_sha, _fix_sha = add_rc_bump_and_fix(repo)
