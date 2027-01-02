@@ -37,6 +37,7 @@ const recordEvent = (event: TurboFrameProbeEvent) => {
 export default function TurboFrameProbe({ fieldId, label, testId, withDialog }: TurboFrameProbeProps) {
   const [dialogOpen, setDialogOpen] = useState(Boolean(withDialog));
   const [mounted, setMounted] = useState(false);
+  const [value, setValue] = useState('');
 
   useEffect(() => {
     setMounted(true);
@@ -47,8 +48,15 @@ export default function TurboFrameProbe({ fieldId, label, testId, withDialog }: 
   return (
     <section data-testid={testId} data-mounted={mounted ? 'true' : 'false'}>
       <h2>{label}</h2>
-      {/* An id inside the component lets a spec check that a Turbo morph copes with it. */}
-      {fieldId ? <input id={fieldId} aria-label={fieldId} /> : null}
+      {/* A controlled input lets specs check both id handling and React state survival through a morph. */}
+      {fieldId ? (
+        <input
+          id={fieldId}
+          aria-label={fieldId}
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+        />
+      ) : null}
       {/* An open dialog in document.body, outside the component's container, as dialog libraries do. */}
       {mounted && dialogOpen
         ? createPortal(

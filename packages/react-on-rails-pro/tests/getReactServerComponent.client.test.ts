@@ -18,6 +18,11 @@ import { act, cleanup, render } from '@testing-library/react';
 import { enableFetchMocks } from 'jest-fetch-mock';
 import type { RailsContext } from 'react-on-rails/types';
 import { createRSCProvider, useRSC } from '../src/RSCProvider.tsx';
+import {
+  resetRSCPrefetchStoreForTesting,
+  setPrefetchedServerComponent as setTopLevelPrefetchedServerComponent,
+} from '../src/RSCPrefetchStore.ts';
+import { createRSCPayloadKey as createTopLevelRSCPayloadKey } from '../src/utils.ts';
 import { RSC_STREAM_DIAGNOSTIC_ERROR_NAME } from '../src/rscDiagnostics.ts';
 import { createWebResponseFromText } from './testUtils.ts';
 
@@ -1014,6 +1019,55 @@ describe('prefetchServerComponent client API', () => {
     expect(getReusablePrefetchedServerComponent(key)).toBeUndefined();
   });
 
+  // Issue #5452 item 4: a Turbo Frame render does not fire turbo:before-render, so RSCPrefetchStore
+  // must also reset on turbo:before-frame-render so a remounted server component does not adopt an
+  // earlier prefetched payload for the same name and props.
+  it('clears the prefetch store on Turbo Frame render so a remounted provider fetches fresh', async () => {
+    const componentName = 'FramePrefetchedPanel';
+    const componentProps = { id: 42 };
+    const key = createTopLevelRSCPayloadKey(componentName, componentProps);
+
+    try {
+      setTopLevelPrefetchedServerComponent(key, Promise.resolve('stale prefetched payload'));
+
+      const getServerComponent = jest.fn(async () => 'fresh frame payload');
+      const FirstProvider = createRSCProvider({ getServerComponent });
+      let firstApi: ReturnType<typeof useRSC> | undefined;
+      const CaptureFirst = () => {
+        firstApi = useRSC();
+        return null;
+      };
+      const firstTree = render(React.createElement(FirstProvider, null, React.createElement(CaptureFirst)));
+      await expect(firstApi!.getComponent(componentName, componentProps)).resolves.toBe(
+        'stale prefetched payload',
+      );
+      expect(getServerComponent).not.toHaveBeenCalled();
+      firstTree.unmount();
+
+      const frame = document.createElement('turbo-frame');
+      document.body.appendChild(frame);
+      frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
+
+      const SecondProvider = createRSCProvider({ getServerComponent });
+      let secondApi: ReturnType<typeof useRSC> | undefined;
+      const CaptureSecond = () => {
+        secondApi = useRSC();
+        return null;
+      };
+      const secondTree = render(
+        React.createElement(SecondProvider, null, React.createElement(CaptureSecond)),
+      );
+      await expect(secondApi!.getComponent(componentName, componentProps)).resolves.toBe(
+        'fresh frame payload',
+      );
+      expect(getServerComponent).toHaveBeenCalledTimes(1);
+      secondTree.unmount();
+      frame.remove();
+    } finally {
+      resetRSCPrefetchStoreForTesting();
+    }
+  });
+
   it('resolves and self-evicts when decoded payload creation fails', async () => {
     const decodeError = new Error('decode boom');
     const createFromReadableStream = jest.fn(() => {
@@ -1145,6 +1199,94 @@ describe('getReactServerComponent preloaded payload replay', () => {
       expect(createFromReadableStream).toHaveBeenCalledTimes(2);
     } finally {
       setDocumentReadyState(originalReadyState);
+    }
+  });
+
+  // Issue #5452 item 3: after a Turbo morph, skip empty/partial embedded payloads and request the
+  // full payload directly over HTTP without spending an extra failed decode attempt.
+  it('skips embedded payloads after a page morph and requests the full payload directly over HTTP', async () => {
+    const createFromReadableStream = jest.fn((stream: ReadableStream<Uint8Array>) => readStreamText(stream));
+    const { default: getReactServerComponent } = await loadClientModule(createFromReadableStream);
+    const { createEmbeddedPayloadKey, hasEmbeddedRSCPayload } = await import('../src/utils.ts');
+    const { markPageMorphed, resetEmbeddedPayloadSkipState } = await import('../src/rscPreparation.ts');
+    const domNodeId = 'morphed-server-root';
+    const componentName = 'MorphedPanel';
+    const componentProps = { id: 1 };
+    const rscPayloadKey = createEmbeddedPayloadKey(componentName, componentProps, domNodeId);
+
+    try {
+      // Simulate a morph leaving behind an empty or partial embedded payload array from an inline init script.
+      markPageMorphed();
+      window.REACT_ON_RAILS_RSC_PAYLOADS = {
+        [rscPayloadKey]: [],
+      };
+      fetchMock.mockResolvedValue(createWebResponseFromText(toLengthPrefixedRecord('fresh HTTP payload')));
+
+      expect(hasEmbeddedRSCPayload(componentName, componentProps, domNodeId)).toBe(false);
+
+      const getComponent = getReactServerComponent(domNodeId, {
+        rscPayloadGenerationUrlPath: '/rsc_payload',
+      } as RailsContext);
+
+      await expect(getComponent({ componentName, componentProps })).resolves.toBe('fresh HTTP payload');
+      // Only the HTTP stream is decoded — no wasted decode attempt on the empty embedded array.
+      expect(createFromReadableStream).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      resetEmbeddedPayloadSkipState();
+    }
+  });
+
+  // Issue #5452 items 3 & 7: a morphed frame or a frame navigated while the initial page is still
+  // streaming skips partial embedded payloads inside that frame while keeping outside payloads usable.
+  it('skips partial embedded payloads inside a morphed or streaming-navigated frame while preserving outside embedded payloads', async () => {
+    const createFromReadableStream = jest.fn((stream: ReadableStream<Uint8Array>) => readStreamText(stream));
+    const { default: getReactServerComponent } = await loadClientModule(createFromReadableStream);
+    const { createEmbeddedPayloadKey } = await import('../src/utils.ts');
+    const { setFrameSkippingEmbeddedPayloads, resetEmbeddedPayloadSkipState } = await import(
+      '../src/rscPreparation.ts'
+    );
+    const frame = document.createElement('turbo-frame');
+    const inFrameNode = document.createElement('div');
+    inFrameNode.id = 'in-frame-server';
+    frame.appendChild(inFrameNode);
+    const outsideNode = document.createElement('div');
+    outsideNode.id = 'outside-frame-server';
+    document.body.append(frame, outsideNode);
+
+    const componentName = 'StreamingPanel';
+    const componentProps = { id: 7 };
+    const inFrameKey = createEmbeddedPayloadKey(componentName, componentProps, inFrameNode.id);
+    const outsideKey = createEmbeddedPayloadKey(componentName, componentProps, outsideNode.id);
+
+    try {
+      setFrameSkippingEmbeddedPayloads(frame, true);
+      // Late initial-page chunk lands for the frame's DOM id while outside has a complete embedded payload.
+      window.REACT_ON_RAILS_RSC_PAYLOADS = {
+        [inFrameKey]: ['late-partial-chunk'],
+        [outsideKey]: ['complete-outside-payload'],
+      };
+      fetchMock.mockResolvedValue(createWebResponseFromText(toLengthPrefixedRecord('fresh frame HTTP')));
+
+      const inFrameGetter = getReactServerComponent(inFrameNode.id, {
+        rscPayloadGenerationUrlPath: '/rsc_payload',
+      } as RailsContext);
+      const outsideGetter = getReactServerComponent(outsideNode.id, {
+        rscPayloadGenerationUrlPath: '/rsc_payload',
+      } as RailsContext);
+
+      await expect(inFrameGetter({ componentName, componentProps })).resolves.toBe('fresh frame HTTP');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await expect(outsideGetter({ componentName, componentProps })).resolves.toBe(
+        'complete-outside-payload',
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(createFromReadableStream).toHaveBeenCalledTimes(2);
+    } finally {
+      resetEmbeddedPayloadSkipState();
+      frame.remove();
+      outsideNode.remove();
     }
   });
 });

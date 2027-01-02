@@ -15,6 +15,7 @@
 
 import type { ReactNode } from 'react';
 import { BoundedLRU, RSC_PAYLOAD_CACHE_MAX_ENTRIES } from './RSCProviderCache.ts';
+import { rscPreparation } from './rscPreparation.ts';
 
 export type RSCProviderCacheIdentity = object;
 
@@ -39,10 +40,19 @@ const resetRSCPrefetchStore = (): void => {
   prefetchedRSCPromises = createPrefetchStore();
 };
 
+const resetRSCPrefetchStoreIfNotPrevented = (event: Event): void => {
+  if (!event.defaultPrevented) {
+    resetRSCPrefetchStore();
+  }
+};
+
 if (typeof document !== 'undefined') {
   document.addEventListener('turbo:before-render', resetRSCPrefetchStore);
+  document.addEventListener('turbo:before-frame-render', resetRSCPrefetchStoreIfNotPrevented);
+  document.addEventListener('turbo:before-frame-morph', resetRSCPrefetchStore);
   document.addEventListener('turbolinks:before-render', resetRSCPrefetchStore);
   document.addEventListener('page:before-unload', resetRSCPrefetchStore);
+  rscPreparation.resetPrefetchStore = resetRSCPrefetchStore;
 }
 
 export const getReusablePrefetchedServerComponent = (key: string): Promise<ReactNode> | undefined => {

@@ -20,6 +20,8 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -149,10 +151,13 @@ const isRetryableRSCPayloadError = (error: unknown): boolean => {
  * Instead, use wrapServerComponentRenderer from 'react-on-rails/wrapServerComponentRenderer/client'
  * for client-side rendering or 'react-on-rails/wrapServerComponentRenderer/server' for server-side rendering.
  */
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
 export const createRSCProvider = ({
   getServerComponent,
   domNodeId,
   retryRejectedPayloads = typeof window !== 'undefined',
+  onRegisterRefetch,
 }: {
   getServerComponent: (
     props: ClientGetReactServerComponentProps,
@@ -160,8 +165,38 @@ export const createRSCProvider = ({
   ) => Promise<ReactNode>;
   domNodeId?: string;
   retryRejectedPayloads?: boolean;
+  onRegisterRefetch?: (refetchAll: () => void) => () => void;
 }) => {
   return ({ children }: { children: ReactNode }) => {
+    // Active mounted RSCRoutes and still-pending loads under this provider,
+    // keyed by RSC payload key so a Turbo morph can refetch every shown route once.
+    const trackedRoutesRef = useRef(
+      new Map<
+        string,
+        { componentName: string; componentProps: unknown; count: number; inFlight?: Promise<ReactNode> }
+      >(),
+    );
+    const setInFlightRoute = (
+      key: string,
+      componentName: string,
+      componentProps: unknown,
+      promise: Promise<ReactNode>,
+    ) => {
+      const existing = trackedRoutesRef.current.get(key);
+      if (existing) {
+        existing.componentProps = componentProps;
+        existing.inFlight = promise;
+      } else {
+        trackedRoutesRef.current.set(key, { componentName, componentProps, count: 0, inFlight: promise });
+      }
+    };
+    const clearInFlightRoute = (key: string, promise: Promise<ReactNode>) => {
+      const existing = trackedRoutesRef.current.get(key);
+      if (existing?.inFlight === promise) {
+        existing.inFlight = undefined;
+        if (existing.count === 0) trackedRoutesRef.current.delete(key);
+      }
+    };
     // Companion bookkeeping keyed by the same RSC payload key as the promise
     // cache. These are dropped in lockstep when a key is evicted from the LRU so
     // eviction cannot orphan/leak a key's last-successful promise or refetch
@@ -322,9 +357,14 @@ export const createRSCProvider = ({
     const retainComponent = useCallback(
       (componentName: string, componentProps: unknown) => {
         const key = createRSCPayloadKey(componentName, componentProps);
-        if (!fetchRSCPromises.pin(key)) {
-          return () => {};
+        const existingRoute = trackedRoutesRef.current.get(key);
+        if (existingRoute) {
+          existingRoute.count += 1;
+          existingRoute.componentProps = componentProps;
+        } else {
+          trackedRoutesRef.current.set(key, { componentName, componentProps, count: 1 });
         }
+        const pinned = fetchRSCPromises.pin(key);
 
         let released = false;
         return () => {
@@ -332,7 +372,16 @@ export const createRSCProvider = ({
             return;
           }
           released = true;
-          fetchRSCPromises.unpin(key);
+          const activeRoute = trackedRoutesRef.current.get(key);
+          if (activeRoute) {
+            activeRoute.count -= 1;
+            if (activeRoute.count <= 0 && !activeRoute.inFlight) {
+              trackedRoutesRef.current.delete(key);
+            }
+          }
+          if (pinned) {
+            fetchRSCPromises.unpin(key);
+          }
         };
       },
       [fetchRSCPromises],
@@ -471,6 +520,7 @@ export const createRSCProvider = ({
             throw error;
           })
           .finally(() => {
+            clearInFlightRoute(key, promise);
             if (notifyRoutesOnSuccess && !payloadSucceeded && releaseInFlightEvictedSuccessLatch()) {
               evictedSuccessfulPayloadKeys.set(key, true);
             }
@@ -490,6 +540,7 @@ export const createRSCProvider = ({
               terminalFailureRetained ? RSC_PAYLOAD_FAILURE_RETENTION_MS : 0,
             );
           });
+        setInFlightRoute(key, componentName, componentProps, promise);
         fetchRSCPromises.setPinned(key, promise);
         if (notifyRoutesOnSuccess) {
           // Incremented only after setPinned succeeds; the catch block above can
@@ -632,8 +683,10 @@ export const createRSCProvider = ({
             },
           )
           .finally(() => {
+            clearInFlightRoute(key, promise);
             fetchRSCPromises.unpin(key);
           });
+        setInFlightRoute(key, componentName, componentProps, promise);
         // `setPinned` inserts and pins atomically (pin registered before
         // eviction, but only once the key is live in the map). This both keeps
         // `pin` and the map entry in sync — no orphan pin if a future throw
@@ -681,6 +734,15 @@ export const createRSCProvider = ({
         startTransition,
       ],
     );
+
+    const refetchAll = useCallback(() => {
+      const recoverOnError = process.env.NODE_ENV === 'production';
+      Array.from(trackedRoutesRef.current.values()).forEach(({ componentName, componentProps }) => {
+        void refetchComponent(componentName, componentProps, recoverOnError).catch(() => undefined);
+      });
+    }, [refetchComponent]);
+
+    useIsomorphicLayoutEffect(() => onRegisterRefetch?.(refetchAll), [refetchAll]);
 
     // `versions` and `successfulVersions` intentionally refresh this context.
     const contextValue = useMemo(

@@ -13,6 +13,8 @@
  * https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE.md
  */
 
+import { shouldSkipEmbeddedRSCPayloads } from './rscPreparation.ts';
+
 // Override the fetch function to make it easier to test
 // The default fetch implementation in jest returns Node's Readable stream
 // In jest.setup.js, we configure this fetch to return a web-standard ReadableStream instead,
@@ -64,7 +66,11 @@ export const createEmbeddedPayloadKey = (
 };
 
 export const hasEmbeddedRSCPayload = (componentName: string, componentProps: unknown, domNodeId?: string) => {
-  if (typeof window === 'undefined' || !window.REACT_ON_RAILS_RSC_PAYLOADS) {
+  if (
+    typeof window === 'undefined' ||
+    !window.REACT_ON_RAILS_RSC_PAYLOADS ||
+    shouldSkipEmbeddedRSCPayloads(domNodeId)
+  ) {
     return false;
   }
 

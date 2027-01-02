@@ -19,15 +19,17 @@ import * as React from 'react';
 import { createRSCProvider } from './RSCProvider.tsx';
 import { setDefaultRSCProviderFactory } from './defaultRSCProviderRegistry.ts';
 import { hasLeadingSuspenseBoundary } from './rscHydrationDom.ts';
+import { registerRSCRootRefetch } from './rscPreparation.ts';
 
 if (typeof window !== 'undefined') {
   setDefaultRSCProviderFactory(({ reactElement, railsContext, domNodeId }) => {
-    const shouldMatchStreamedSuspenseBoundary = hasLeadingSuspenseBoundary(
-      document.getElementById(domNodeId),
-    );
+    const domNode = document.getElementById(domNodeId);
+    const shouldMatchStreamedSuspenseBoundary = hasLeadingSuspenseBoundary(domNode);
+    const morphRefetch = domNode ? registerRSCRootRefetch(domNode) : undefined;
     const RSCProvider = createRSCProvider({
       domNodeId,
       retryRejectedPayloads: true,
+      onRegisterRefetch: morphRefetch?.attach,
       getServerComponent: async (args, onStreamState) => {
         // Keep the RSC browser runtime visible to the RSC Webpack plugin while still loading it lazily.
         await import('react-on-rails-rsc/client.browser');

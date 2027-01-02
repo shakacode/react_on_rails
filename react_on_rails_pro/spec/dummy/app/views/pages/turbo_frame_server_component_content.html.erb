@@ -15,7 +15,16 @@ https://github.com/shakacode/react_on_rails/blob/main/REACT-ON-RAILS-PRO-LICENSE
 <%# Content for the frame on turbo_frame_server_component: the same component with the same props. %>
 <turbo-frame id="server-component-frame">
   <%= stream_react_component("TurboServerProbe",
-                             props: { testId: "frame-server" },
+                             props: { testId: "frame-server", fieldId: "frame-server-input" },
                              auto_load_bundle: false,
                              id: "frame-server") %>
+  <%= stream_react_component("TurboRSCRouteProbe",
+                             props: {
+                               shellTestId: "frame-client-shell",
+                               shellFieldId: "frame-client-shell-input",
+                               serverTestId: "frame-client-rsc",
+                               serverFieldId: "frame-client-rsc-input"
+                             },
+                             auto_load_bundle: false,
+                             id: "frame-client-rsc") %>
 </turbo-frame>

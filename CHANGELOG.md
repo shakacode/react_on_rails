@@ -26,6 +26,16 @@ After a release, run `/update-changelog` in Claude Code to analyze commits, writ
 
 #### Improved
 
+- **[Pro]** **Server components and nested `RSCRoute`s stay mounted and refetch in place on Turbo 8 morph refreshes**:
+  With `turbo: true`, server components registered with `registerServerComponent` and client components rendering
+  `RSCRoute` (via `wrapServerComponentRenderer` or `registerDefaultRSCProvider`) stay mounted through page and frame
+  morphs when given a fixed `id:` and unchanged props, refetching active routes in a React transition once the morph
+  completes so client state survives. Post-morph fetches skip partial embedded RSC payloads and request full payloads
+  over HTTP, and Turbo Frame renders now clear prefetched payloads, defer cleanup across paused non-morph renders,
+  recover from late async renderers on a shared container, and skip partial embedded payloads when navigating while the
+  initial page is still streaming.
+  Fixes [Issue 5452](https://github.com/shakacode/react_on_rails/issues/5452).
+
 - **[Pro]** **Node Renderer Sentry integration supports `@sentry/node` 11**: The optional peer range now allows
   Sentry SDK 11, so installing it no longer produces peer dependency conflicts. Messages, errors, and tracing spans
   are reported as before. Sentry SDK 11 reports Fastify route errors through its default `fastifyIntegration`, so

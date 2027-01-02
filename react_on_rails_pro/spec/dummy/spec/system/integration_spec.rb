@@ -670,41 +670,91 @@ describe "Turbo morph", :js do
   end
 end
 
-# A server component's output can change while its props stay the same, so a refresh must load it again
-# instead of keeping the mounted one or reading the payload embedded in the first page.
+# A server component's output can change while its props stay the same, so a morph refresh keeps the
+# root mounted and refetches active RSCRoutes in place—preserving nested client component state and
+# updating RSCRoutes inside kept client components—without reading stale embedded payloads (#5452).
 describe "Turbo and server components", :js do
+  def probe_events(test_id, event)
+    events = page.evaluate_script("window.__TURBO_FRAME_PROBE_EVENTS__ || []")
+    events.count { |entry| entry["testId"] == test_id && entry["event"] == event }
+  end
+
   # The value React rendered: the server's HTML shows data-mounted="false" until React takes over.
   def mounted_value(test_id, not_in: [])
     seen = not_in.map { |value| Regexp.escape(value) }.join("|")
     find("[data-testid='#{test_id}'][data-mounted='true'] h2", text: /\A(?!(?:#{seen})\z)\S+\z/).text
   end
 
-  it "shows new output after each morph page refresh" do
+  it "updates server component and nested RSCRoute output while keeping client state across morph page refreshes" do
     visit "/turbo_morph_server_component"
-    values = [mounted_value("morph-server")]
+    server_values = [mounted_value("morph-server")]
+    client_rsc_values = [mounted_value("morph-client-rsc")]
+    expect(page).to have_css("[data-testid='morph-client-shell'][data-mounted='true']")
+
+    fill_in "morph-server-input", with: "nested server state"
+    fill_in "morph-client-shell-input", with: "client shell state"
+    fill_in "morph-client-rsc-input", with: "nested client rsc state"
+    mounts_before_morph = %w[morph-server morph-client-shell morph-client-rsc].to_h do |test_id|
+      [test_id, probe_events(test_id, "mounted")]
+    end
+    unmounts_before_morph = %w[morph-server morph-client-shell morph-client-rsc].to_h do |test_id|
+      [test_id, probe_events(test_id, "unmounted")]
+    end
     page.execute_script("window.__TURBO_MORPH_MARKER__ = true")
 
     2.times do
-      click_on "Refresh with morph"
-      values << mounted_value("morph-server", not_in: values)
+      find_link("Refresh with morph").execute_script("this.click()")
+      server_values << mounted_value("morph-server", not_in: server_values)
+      client_rsc_values << mounted_value("morph-client-rsc", not_in: client_rsc_values)
     end
 
+    expect(server_values.uniq.size).to eq(3)
+    expect(client_rsc_values.uniq.size).to eq(3)
     expect(page.evaluate_script("window.__TURBO_MORPH_MARKER__")).to be(true)
+    expect(page).to have_field("morph-server-input", with: "nested server state", count: 1)
+    expect(page).to have_field("morph-client-shell-input", with: "client shell state", count: 1)
+    expect(page).to have_field("morph-client-rsc-input", with: "nested client rsc state", count: 1)
+    %w[morph-server morph-client-shell morph-client-rsc].each do |test_id|
+      expect(probe_events(test_id, "mounted")).to eq(mounts_before_morph[test_id])
+      expect(probe_events(test_id, "unmounted")).to eq(unmounts_before_morph[test_id])
+    end
   end
 
-  it "shows new output after a frame navigation and after a frame morph" do
+  it "updates server components and nested RSCRoutes after frame navigation and keeps client state on frame morph" do
     visit "/turbo_frame_server_component"
-    values = [mounted_value("frame-server")]
+    server_values = [mounted_value("frame-server")]
+    client_rsc_values = [mounted_value("frame-client-rsc")]
+    expect(page).to have_css("[data-testid='frame-client-shell'][data-mounted='true']")
 
     # Without a src, setting one navigates the frame; reloading it then morphs.
     page.execute_script(<<~JS)
       document.getElementById("server-component-frame").src = "/turbo_frame_server_component_content";
     JS
-    values << mounted_value("frame-server", not_in: values)
+    server_values << mounted_value("frame-server", not_in: server_values)
+    client_rsc_values << mounted_value("frame-client-rsc", not_in: client_rsc_values)
+
+    fill_in "frame-server-input", with: "frame nested state"
+    fill_in "frame-client-shell-input", with: "frame shell state"
+    fill_in "frame-client-rsc-input", with: "frame rsc state"
+    mounts_before_morph = %w[frame-server frame-client-shell frame-client-rsc].to_h do |test_id|
+      [test_id, probe_events(test_id, "mounted")]
+    end
+    unmounts_before_morph = %w[frame-server frame-client-shell frame-client-rsc].to_h do |test_id|
+      [test_id, probe_events(test_id, "unmounted")]
+    end
 
     page.execute_script('document.getElementById("server-component-frame").reload()')
-    values << mounted_value("frame-server", not_in: values)
+    server_values << mounted_value("frame-server", not_in: server_values)
+    client_rsc_values << mounted_value("frame-client-rsc", not_in: client_rsc_values)
 
-    expect(values.uniq.size).to eq(3)
+    expect(server_values.uniq.size).to eq(3)
+    expect(client_rsc_values.uniq.size).to eq(3)
+    expect(page).to have_field("frame-server-input", with: "frame nested state", count: 1)
+    expect(page).to have_field("frame-client-shell-input", with: "frame shell state", count: 1)
+    expect(page).to have_field("frame-client-rsc-input", with: "frame rsc state", count: 1)
+    %w[frame-server frame-client-shell frame-client-rsc].each do |test_id|
+      expect(probe_events(test_id, "mounted")).to eq(mounts_before_morph[test_id])
+      expect(probe_events(test_id, "unmounted")).to eq(unmounts_before_morph[test_id])
+    end
   end
 end

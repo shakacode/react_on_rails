@@ -1911,4 +1911,147 @@ class CapturingErrorBoundary extends React.Component<
 
     result.unmount();
   });
+
+  it('9. onRegisterRefetch refetches every unique active RSCRoute in a transition while keeping nested client state', async () => {
+    let mounts = 0;
+    let unmounts = 0;
+    function StatefulNestedClient({ label }: { label: string }) {
+      const [count, setCount] = React.useState(0);
+      React.useEffect(() => {
+        mounts += 1;
+        return () => {
+          unmounts += 1;
+        };
+      }, []);
+      return (
+        <div>
+          <span data-testid="server-label">{label}</span>
+          <button type="button" data-testid="inc-nested" onClick={() => setCount((c) => c + 1)}>
+            count:{count}
+          </button>
+        </div>
+      );
+    }
+
+    const pending: Deferred<React.ReactNode>[] = [];
+    getServerComponent = jest.fn((..._args: [GetServerComponentArgs]) => {
+      const d = createDeferred<React.ReactNode>();
+      pending.push(d);
+      return d.promise;
+    });
+    let triggerRefetchAll: (() => void) | undefined;
+    RSCProvider = createRSCProvider({
+      getServerComponent,
+      onRegisterRefetch: (refetchAll) => {
+        triggerRefetchAll = refetchAll;
+        return () => {
+          triggerRefetchAll = undefined;
+        };
+      },
+    });
+
+    const result = await renderInAct(
+      <RSCProvider>
+        <Suspense fallback={<div data-testid="fallback">loading…</div>}>
+          {/* Two routes sharing the same key must deduplicate into one refetch call. */}
+          <RSCRoute componentName="SharedCard" componentProps={{ id: 1 }} />
+          <RSCRoute componentName="SharedCard" componentProps={{ id: 1 }} />
+        </Suspense>
+      </RSCProvider>,
+    );
+
+    await act(async () => {
+      pending[0].resolve(<StatefulNestedClient label="Server v1" />);
+    });
+    expect(screen.getAllByTestId('server-label').map((el) => el.textContent)).toEqual([
+      'Server v1',
+      'Server v1',
+    ]);
+    expect(mounts).toBe(2);
+    expect(unmounts).toBe(0);
+
+    // Mutate nested client state before the morph refetch.
+    await act(async () => {
+      fireEvent.click(screen.getAllByTestId('inc-nested')[0]);
+    });
+    expect(screen.getAllByTestId('inc-nested')[0]).toHaveTextContent('count:1');
+
+    // Trigger provider-wide morph refetch: only 1 new fetch for the deduplicated key, and old content
+    // stays visible (no Suspense fallback flash) while the transition is pending.
+    await act(async () => {
+      triggerRefetchAll!();
+    });
+    expect(getServerComponent).toHaveBeenCalledTimes(2);
+    expect(getServerComponent).toHaveBeenLastCalledWith(
+      { componentName: 'SharedCard', componentProps: { id: 1 }, enforceRefetch: true },
+      expect.any(Function),
+    );
+    expect(screen.queryByTestId('fallback')).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('server-label')[0]).toHaveTextContent('Server v1');
+
+    // Resolve the transition: server text updates and nested client state survives without remounting.
+    await act(async () => {
+      pending[1].resolve(<StatefulNestedClient label="Server v2" />);
+    });
+    await waitFor(() => {
+      expect(screen.getAllByTestId('server-label').map((el) => el.textContent)).toEqual([
+        'Server v2',
+        'Server v2',
+      ]);
+    });
+    expect(screen.getAllByTestId('inc-nested')[0]).toHaveTextContent('count:1');
+    expect(mounts).toBe(2);
+    expect(unmounts).toBe(0);
+
+    result.unmount();
+    expect(triggerRefetchAll).toBeUndefined();
+  });
+
+  it('10. onRegisterRefetch also refetches a route that is still suspended on its initial load', async () => {
+    const pending: Deferred<React.ReactNode>[] = [];
+    getServerComponent = jest.fn((..._args: [GetServerComponentArgs]) => {
+      const d = createDeferred<React.ReactNode>();
+      pending.push(d);
+      return d.promise;
+    });
+    let triggerRefetchAll: (() => void) | undefined;
+    RSCProvider = createRSCProvider({
+      getServerComponent,
+      onRegisterRefetch: (refetchAll) => {
+        triggerRefetchAll = refetchAll;
+        return () => {
+          triggerRefetchAll = undefined;
+        };
+      },
+    });
+
+    const result = await renderInAct(
+      <RSCProvider>
+        <Suspense fallback={<div data-testid="fallback">loading…</div>}>
+          <RSCRoute componentName="SlowServer" componentProps={{ id: 9 }} />
+        </Suspense>
+      </RSCProvider>,
+    );
+    expect(screen.getByTestId('fallback')).toBeInTheDocument();
+    expect(getServerComponent).toHaveBeenCalledTimes(1);
+
+    // Morph arrives while the initial load is still pending.
+    await act(async () => {
+      triggerRefetchAll!();
+    });
+    expect(getServerComponent).toHaveBeenCalledTimes(2);
+    expect(getServerComponent).toHaveBeenLastCalledWith(
+      { componentName: 'SlowServer', componentProps: { id: 9 }, enforceRefetch: true },
+      expect.any(Function),
+    );
+
+    // Even when the superseded pre-morph request resolves, the route reads the post-morph refetch
+    // promise from the provider cache and renders fresh post-morph output instead of stale output.
+    await act(async () => {
+      pending[0].resolve(<div data-testid="slow-content">Stale pre-morph</div>);
+      pending[1].resolve(<div data-testid="slow-content">Fresh post-morph</div>);
+    });
+    await waitFor(() => expect(screen.getByTestId('slow-content')).toHaveTextContent('Fresh post-morph'));
+    result.unmount();
+  });
 });

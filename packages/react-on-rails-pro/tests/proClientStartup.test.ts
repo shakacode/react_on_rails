@@ -22,7 +22,14 @@ import * as ComponentRegistry from '../src/ComponentRegistry.ts';
 import * as StoreRegistry from '../src/StoreRegistry.ts';
 import { hydrateStore, renderOrHydrateComponent, unmountAll } from '../src/ClientSideRenderer.ts';
 import { proClientStartup } from '../src/proClientStartup.ts';
-import { createEmbeddedPayloadKey } from '../src/utils.ts';
+import {
+  consumePrefetchedServerComponent,
+  getReusablePrefetchedServerComponent,
+  resetRSCPrefetchStoreForTesting,
+  setPrefetchedServerComponent,
+} from '../src/RSCPrefetchStore.ts';
+import { shouldSkipEmbeddedRSCPayloads } from '../src/rscPreparation.ts';
+import { createEmbeddedPayloadKey, createRSCPayloadKey } from '../src/utils.ts';
 
 // Issue #5128: proClientStartup unmounts the components a Turbo Frame navigation removes.
 describe('proClientStartup Turbo Frame listeners', () => {
@@ -91,6 +98,7 @@ describe('proClientStartup Turbo Frame listeners', () => {
 
   afterEach(() => {
     unmountAll();
+    resetRSCPrefetchStoreForTesting();
     ComponentRegistry.clear();
   });
 
@@ -258,9 +266,9 @@ describe('proClientStartup Turbo Frame listeners', () => {
     expect(teardowns.get('removed')).toHaveBeenCalledTimes(1);
   });
 
-  it('mounts a server component again in a morph even when its props are unchanged', async () => {
+  it('keeps a registered renderer mounted in a morph when its props are unchanged', async () => {
     const teardown = jest.fn();
-    const serverRenderer = (() => ({ teardown, remountOnMorph: true })) as RendererFunction;
+    const serverRenderer = (() => ({ teardown })) as RendererFunction;
     // A renderer has three parameters.
     Object.defineProperty(serverRenderer, 'length', { value: 3 });
     ComponentRegistry.clear();
@@ -271,8 +279,9 @@ describe('proClientStartup Turbo Frame listeners', () => {
 
     dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody });
     const container = document.getElementById('server-component') as Element;
-    expect(dispatchBeforeMorphElement(container, newBody.querySelector('#server-component')!)).toBe(true);
-    expect(teardown).toHaveBeenCalledTimes(1);
+    expect(dispatchBeforeMorphElement(container, newBody.querySelector('#server-component')!)).toBe(false);
+    expect(teardown).not.toHaveBeenCalled();
+    dispatchPageEvent('turbo:morph');
   });
 
   it('clears the embedded RSC payloads of the components in a frame before it renders', async () => {
@@ -455,5 +464,383 @@ describe('proClientStartup Turbo Frame listeners', () => {
     const kept = document.getElementById('kept') as Element;
     expect(dispatchBeforeMorphElement(kept, newPage.querySelector('[id="kept"]') as Element)).toBe(true);
     expect(teardowns.get('kept')).not.toHaveBeenCalled();
+  });
+
+  // Issue #5452 item 4: RSCPrefetchStore must reset on Turbo Frame renders, not only page renders.
+  it('clears prefetched RSC payloads before a Turbo Frame renders so a remounted server component does not adopt an old one', () => {
+    const frame = document.getElementById('frame') as Element;
+    const key = createRSCPayloadKey('FrameServerComponent', { id: 1 });
+    const oldPrefetch = Promise.resolve('stale prefetched payload');
+    setPrefetchedServerComponent(key, oldPrefetch);
+    // Simulate an earlier provider adopting it before the frame navigates.
+    expect(consumePrefetchedServerComponent(key, {})).toBe(oldPrefetch);
+
+    const detail = {
+      newFrame: document.createElement('turbo-frame'),
+      render: jest.fn(),
+      resume: jest.fn(),
+    };
+    frame.dispatchEvent(
+      new CustomEvent('turbo:before-frame-render', { bubbles: true, cancelable: true, detail }),
+    );
+    detail.render(frame, detail.newFrame);
+
+    expect(getReusablePrefetchedServerComponent(key)).toBeUndefined();
+    expect(consumePrefetchedServerComponent(key, {})).toBeUndefined();
+  });
+
+  // Issue #5452 item 5: a late async Pro renderer dropped by a morph must not clear its replacement's container.
+  it('recovers the replacement mount when a late async renderer finishes after a page morph replaced it', async () => {
+    let resolveFirst!: (value: { teardown: () => void }) => void;
+    let markFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve;
+    });
+    let callCount = 0;
+    const firstTeardown = jest.fn();
+    const secondTeardowns: jest.Mock[] = [];
+    const asyncRenderer: RendererFunction = (_props, _railsContext, domNodeId) => {
+      callCount += 1;
+      const node = domNodeId ? document.getElementById(domNodeId) : null;
+      if (callCount === 1) {
+        return new Promise<{ teardown: () => void }>((resolve) => {
+          resolveFirst = resolve;
+          markFirstStarted();
+        });
+      }
+      if (node) node.innerHTML = '<span>fresh v2</span>';
+      const td = jest.fn(() => {
+        if (node) node.replaceChildren();
+      });
+      secondTeardowns.push(td);
+      return { teardown: td };
+    };
+    ComponentRegistry.clear();
+    ComponentRegistry.register({ TestComponent: asyncRenderer });
+
+    const spec = appendComponentDom(document.body, 'late-renderer', '{"v":1}');
+    const firstRender = renderOrHydrateComponent(spec);
+    await firstStarted;
+
+    const newPage = document.createElement('body');
+    appendComponentDom(newPage, 'late-renderer', '{"v":2}');
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody: newPage });
+    dispatchPageEvent('turbo:morph');
+
+    // Replacement mounts into the exact same container kept by the morph.
+    spec.textContent = '{"v":2}';
+    await renderOrHydrateComponent(spec);
+    const container = document.getElementById('late-renderer') as Element;
+    expect(container.innerHTML).toBe('<span>fresh v2</span>');
+
+    // First renderer resolves late and its teardown clears the shared container.
+    firstTeardown.mockImplementation(() => container.replaceChildren());
+    resolveFirst({ teardown: firstTeardown });
+    await firstRender;
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(firstTeardown).toHaveBeenCalledTimes(1);
+    expect(container.innerHTML).toBe('<span>fresh v2</span>');
+    expect(secondTeardowns.at(-1)).not.toHaveBeenCalled();
+  });
+
+  // Issue #5452 item 6: paused non-morph turbo:before-frame-render must clear payloads of components
+  // mounted during the pause and unmount them when the frame actually renders.
+  it('clears embedded payloads and unmounts components mounted while a non-morph frame render is paused', async () => {
+    const rscWindow = window as unknown as Record<string, Record<string, unknown> | undefined>;
+    const frame = document.getElementById('frame') as Element;
+    const outside = createEmbeddedPayloadKey('Test', {}, 'outside');
+    await renderOrHydrateComponent(appendComponentDom(document.body, 'outside'));
+    rscWindow.REACT_ON_RAILS_RSC_PAYLOADS = { [outside]: ['kept'] };
+
+    let pausedRender: ((current: Element, next: Element) => void) | undefined;
+    const newFrame = document.createElement('turbo-frame');
+    appendComponentDom(newFrame, 'mounted-during-pause');
+    const detail = {
+      newFrame,
+      render: (current: Element, next: Element) => {
+        current.replaceChildren(...Array.from(next.children));
+      },
+      resume: () => {
+        pausedRender?.(frame, newFrame);
+      },
+    };
+    const pauseListener = (event: Event) => {
+      event.preventDefault();
+      pausedRender = (event as CustomEvent<typeof detail>).detail.render;
+    };
+    frame.addEventListener('turbo:before-frame-render', pauseListener, { once: true });
+    frame.dispatchEvent(
+      new CustomEvent('turbo:before-frame-render', { bubbles: true, cancelable: true, detail }),
+    );
+
+    // While the non-morph frame render is paused, a server component mounts in the frame with an embedded payload.
+    await renderOrHydrateComponent(appendComponentDom(frame, 'mounted-during-pause'));
+    const lateKey = createEmbeddedPayloadKey('Test', {}, 'mounted-during-pause');
+    rscWindow.REACT_ON_RAILS_RSC_PAYLOADS[lateKey] = ['stale-from-pause'];
+
+    // Resume the paused non-morph frame render.
+    detail.resume();
+    expect(rscWindow.REACT_ON_RAILS_RSC_PAYLOADS).toEqual({ [outside]: ['kept'] });
+
+    frame.dispatchEvent(new Event('turbo:frame-render', { bubbles: true }));
+    expect(teardowns.get('mounted-during-pause')).toHaveBeenCalledTimes(1);
+  });
+
+  // Issue #5452 item 7: a cancelled frame navigation while the initial page still streams must not
+  // unlink the embedded payload array before the frame actually renders.
+  it('does not unlink a still-streaming embedded payload array when a frame render is cancelled', async () => {
+    const originalReadyState = document.readyState;
+    Object.defineProperty(document, 'readyState', { value: 'loading', configurable: true, writable: true });
+    const rscWindow = window as unknown as Record<string, Record<string, string[]> | undefined>;
+    try {
+      const frame = document.getElementById('frame') as Element;
+      await renderOrHydrateComponent(appendComponentDom(frame, 'streaming-server'));
+      const key = createEmbeddedPayloadKey('Test', {}, 'streaming-server');
+      const originalArray = ['chunk-1'];
+      rscWindow.REACT_ON_RAILS_RSC_PAYLOADS = { [key]: originalArray };
+
+      const detail = {
+        newFrame: document.createElement('turbo-frame'),
+        render: jest.fn(),
+        resume: jest.fn(),
+      };
+      const cancelListener = (event: Event) => event.preventDefault();
+      frame.addEventListener('turbo:before-frame-render', cancelListener, { once: true });
+      frame.dispatchEvent(
+        new CustomEvent('turbo:before-frame-render', { bubbles: true, cancelable: true, detail }),
+      );
+
+      // The frame render was cancelled, so later streamed chunks from the initial page still land in originalArray.
+      ((rscWindow.REACT_ON_RAILS_RSC_PAYLOADS ||= {})[key] ||= []).push('chunk-2');
+      expect(rscWindow.REACT_ON_RAILS_RSC_PAYLOADS[key]).toBe(originalArray);
+      expect(originalArray).toEqual(['chunk-1', 'chunk-2']);
+    } finally {
+      Object.defineProperty(document, 'readyState', {
+        value: originalReadyState,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  // Issue #5452 item 5 (frame morph + async teardown + concurrent delegating replacement).
+  it('recovers a frame-morph replacement even when the late renderer has an async teardown or the replacement is still delegating', async () => {
+    let resolveFirst!: (value: { teardown: () => Promise<void> }) => void;
+    let markFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve;
+    });
+    let resolveSecond!: (value: { teardown: () => void }) => void;
+    let markSecondStarted!: () => void;
+    const secondStarted = new Promise<void>((resolve) => {
+      markSecondStarted = resolve;
+    });
+    let callCount = 0;
+    const firstTeardown = jest.fn();
+    const secondTeardown = jest.fn();
+    const thirdTeardown = jest.fn();
+
+    const asyncRenderer: RendererFunction = (_props, _railsContext, domNodeId) => {
+      callCount += 1;
+      const node = domNodeId ? document.getElementById(domNodeId) : null;
+      if (callCount === 1) {
+        return new Promise<{ teardown: () => Promise<void> }>((resolve) => {
+          resolveFirst = resolve;
+          markFirstStarted();
+        });
+      }
+      if (callCount === 2) {
+        if (node) node.innerHTML = '<span>v2 while delegating</span>';
+        return new Promise<{ teardown: () => void }>((resolve) => {
+          resolveSecond = resolve;
+          markSecondStarted();
+        });
+      }
+      if (node) node.innerHTML = '<span>recovered v2</span>';
+      return { teardown: thirdTeardown };
+    };
+    ComponentRegistry.clear();
+    ComponentRegistry.register({ TestComponent: asyncRenderer });
+
+    const frame = document.getElementById('frame') as Element;
+    const spec = appendComponentDom(frame, 'frame-late', '{"v":1}');
+    const firstRender = renderOrHydrateComponent(spec);
+    await firstStarted;
+
+    // Frame morph drops the unfinished renderer and starts replacement #2 on the same live container.
+    const newFrame = document.createElement('turbo-frame');
+    appendComponentDom(newFrame, 'frame-late', '{"v":2}');
+    frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
+    frame.dispatchEvent(new Event('turbo:before-frame-morph', { bubbles: true }));
+    const container = document.getElementById('frame-late') as Element;
+    expect(dispatchBeforeMorphElement(container, newFrame.querySelector('#frame-late') as Element)).toBe(
+      true,
+    );
+    spec.textContent = '{"v":2}';
+    const secondRender = renderOrHydrateComponent(spec);
+    await secondStarted;
+
+    // Late renderer #1 resolves with an async teardown that clears the shared container while #2 is delegating.
+    firstTeardown.mockImplementation(async () => {
+      await Promise.resolve();
+      container.replaceChildren();
+    });
+    resolveFirst({ teardown: firstTeardown });
+    await firstRender;
+    expect(firstTeardown).toHaveBeenCalledTimes(1);
+    expect(container.innerHTML).toBe('');
+
+    // Replacement #2 now finishes delegating; because #1 clobbered the container while #2 was delegating,
+    // ClientSideRenderer tears down #2 and cleanly mounts #3 so the container is not left empty.
+    resolveSecond({ teardown: secondTeardown });
+    await secondRender;
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(secondTeardown).toHaveBeenCalledTimes(1);
+    expect(container.innerHTML).toBe('<span>recovered v2</span>');
+    expect(thirdTeardown).not.toHaveBeenCalled();
+  });
+
+  // Issue #5452 item 6: app replaces detail.render after our listener ran.
+  it('clears embedded payloads even when a later listener replaces detail.render on a paused non-morph frame render', async () => {
+    const rscWindow = window as unknown as Record<string, Record<string, unknown> | undefined>;
+    const frame = document.getElementById('frame') as Element;
+    const newFrame = document.createElement('turbo-frame');
+    const detail = {
+      newFrame,
+      render: jest.fn(),
+      resume: jest.fn(),
+    };
+    const customRender = jest.fn((current: Element, next: Element) => {
+      current.replaceChildren(...Array.from(next.children));
+    });
+    // Bubble listener registered after proClientStartup replaces detail.render.
+    frame.addEventListener(
+      'turbo:before-frame-render',
+      (event: Event) => {
+        event.preventDefault();
+        (event as CustomEvent<typeof detail>).detail.render = customRender;
+      },
+      { once: true },
+    );
+    frame.dispatchEvent(
+      new CustomEvent('turbo:before-frame-render', { bubbles: true, cancelable: true, detail }),
+    );
+
+    await renderOrHydrateComponent(appendComponentDom(frame, 'custom-paused'));
+    const lateKey = createEmbeddedPayloadKey('Test', {}, 'custom-paused');
+    rscWindow.REACT_ON_RAILS_RSC_PAYLOADS = { [lateKey]: ['stale'] };
+
+    detail.render(frame, newFrame);
+
+    expect(customRender).toHaveBeenCalledWith(frame, newFrame);
+    expect(rscWindow.REACT_ON_RAILS_RSC_PAYLOADS).toEqual({});
+  });
+
+  // Issue #5452 items 3 & 7: embedded payloads are skipped after page morph, frame morph, and
+  // frame renders executed while the initial page is still streaming.
+  it('skips embedded payloads after a page morph or frame morph and resets on page unload', async () => {
+    const frame = document.getElementById('frame') as Element;
+    appendComponentDom(frame, 'in-frame');
+    appendComponentDom(document.body, 'outside-frame');
+
+    expect(shouldSkipEmbeddedRSCPayloads('in-frame')).toBe(false);
+    expect(shouldSkipEmbeddedRSCPayloads('outside-frame')).toBe(false);
+
+    // Frame morph skips embedded payloads inside the frame only.
+    frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
+    frame.dispatchEvent(new Event('turbo:before-frame-morph', { bubbles: true }));
+    expect(shouldSkipEmbeddedRSCPayloads('in-frame')).toBe(true);
+    expect(shouldSkipEmbeddedRSCPayloads('outside-frame')).toBe(false);
+    frame.dispatchEvent(new Event('turbo:frame-render', { bubbles: true }));
+    expect(shouldSkipEmbeddedRSCPayloads('in-frame')).toBe(true);
+    expect(shouldSkipEmbeddedRSCPayloads('outside-frame')).toBe(false);
+
+    // Page morph skips embedded payloads across the whole page.
+    dispatchPageEvent('turbo:before-render', {
+      renderMethod: 'morph',
+      newBody: document.createElement('body'),
+    });
+    expect(shouldSkipEmbeddedRSCPayloads('in-frame')).toBe(true);
+    expect(shouldSkipEmbeddedRSCPayloads('outside-frame')).toBe(true);
+    dispatchPageEvent('turbo:morph');
+    expect(shouldSkipEmbeddedRSCPayloads('outside-frame')).toBe(true);
+
+    // Full page unload resets embedded-payload skipping for the next page.
+    unmountAll();
+    expect(shouldSkipEmbeddedRSCPayloads('in-frame')).toBe(false);
+    expect(shouldSkipEmbeddedRSCPayloads('outside-frame')).toBe(false);
+  });
+
+  // React streaming SSR emits out-of-order Suspense content as `<div hidden id="${prefix}S:0">`
+  // outside the component container. During a Turbo morph, Idiomorph would otherwise move live
+  // matching-id elements (such as inputs) out of kept React roots into those hidden templates.
+  it('strips streamed Suspense templates for kept components on page and frame morphs while preserving changed or new ones', async () => {
+    const keptSpec = appendComponentDom(document.body, 'kept-streamed', '{"v":1}');
+    keptSpec.setAttribute('data-ssr-identifier-prefix', 'kept-prefix');
+    const changedSpec = appendComponentDom(document.body, 'changed-streamed', '{"v":1}');
+    changedSpec.setAttribute('data-ssr-identifier-prefix', 'changed-prefix');
+    const frame = document.getElementById('frame') as Element;
+    const frameKeptSpec = appendComponentDom(frame, 'frame-kept-streamed', '{"v":1}');
+    frameKeptSpec.setAttribute('data-ssr-identifier-prefix', 'frame-prefix');
+
+    await Promise.all([
+      renderOrHydrateComponent(keptSpec),
+      renderOrHydrateComponent(changedSpec),
+      renderOrHydrateComponent(frameKeptSpec),
+    ]);
+
+    const addHiddenTemplate = (parent: Element, id: string) => {
+      const tpl = document.createElement('div');
+      tpl.hidden = true;
+      tpl.id = id;
+      tpl.innerHTML = `<input id="${id}-input" />`;
+      parent.appendChild(tpl);
+      return tpl;
+    };
+
+    // Page morph: kept component's template is stripped; changed, new, and non-template divs stay.
+    const newBody = document.createElement('body');
+    appendComponentDom(newBody, 'kept-streamed', '{"v":1}');
+    appendComponentDom(newBody, 'changed-streamed', '{"v":2}');
+    appendComponentDom(newBody, 'added-streamed', '{"v":1}');
+    addHiddenTemplate(newBody, 'kept-prefixS:0');
+    addHiddenTemplate(newBody, 'kept-prefixS:1a');
+    addHiddenTemplate(newBody, 'kept-prefixS:nothex');
+    addHiddenTemplate(newBody, 'changed-prefixS:0');
+    addHiddenTemplate(newBody, 'added-streamedS:0');
+
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody });
+
+    expect(newBody.querySelector('#kept-prefixS\\:0')).toBeNull();
+    expect(newBody.querySelector('#kept-prefixS\\:1a')).toBeNull();
+    expect(newBody.querySelector('#kept-prefixS\\:nothex')).not.toBeNull();
+    expect(newBody.querySelector('#changed-prefixS\\:0')).not.toBeNull();
+    expect(newBody.querySelector('#added-streamedS\\:0')).not.toBeNull();
+    dispatchPageEvent('turbo:morph');
+
+    // Frame morph: kept component inside the frame has its template stripped; new one stays.
+    const newFrame = document.createElement('turbo-frame');
+    appendComponentDom(newFrame, 'frame-kept-streamed', '{"v":1}');
+    appendComponentDom(newFrame, 'frame-added-streamed', '{"v":1}');
+    addHiddenTemplate(newFrame, 'frame-prefixS:0');
+    addHiddenTemplate(newFrame, 'frame-added-streamedS:0');
+
+    frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
+    frame.dispatchEvent(
+      new CustomEvent('turbo:before-frame-morph', {
+        bubbles: true,
+        detail: { currentElement: frame, newElement: newFrame },
+      }),
+    );
+
+    expect(newFrame.querySelector('#frame-prefixS\\:0')).toBeNull();
+    expect(newFrame.querySelector('#frame-added-streamedS\\:0')).not.toBeNull();
+    frame.dispatchEvent(new Event('turbo:frame-render', { bubbles: true }));
   });
 });
