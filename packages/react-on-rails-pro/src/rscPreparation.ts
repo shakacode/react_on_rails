@@ -54,6 +54,7 @@ const registeredRSCRootNodes = new WeakSet<Element>();
 const rootRefetches = new WeakMap<Element, Set<RSCRootRefetchEntry>>();
 let pageMorphed = false;
 let framesSkippingEmbeddedPayloads = new WeakSet<Element>();
+const domIdsSkippingEmbeddedPayloads = new Set<string>();
 
 export function registerRSCRootRefetch(domNode: Element): RSCRootMorphRefetchHandle {
   const entry: RSCRootRefetchEntry = {
@@ -152,9 +153,16 @@ export function markFrameSkippingEmbeddedPayloads(frame: Element): void {
   framesSkippingEmbeddedPayloads.add(frame);
 }
 
+export function markDomIdsSkippingEmbeddedPayloads(domIds: Iterable<string>): void {
+  for (const domId of domIds) {
+    domIdsSkippingEmbeddedPayloads.add(domId);
+  }
+}
+
 export function resetEmbeddedPayloadSkipState(): void {
   pageMorphed = false;
   framesSkippingEmbeddedPayloads = new WeakSet<Element>();
+  domIdsSkippingEmbeddedPayloads.clear();
 }
 
 export function shouldSkipEmbeddedRSCPayloads(domNodeId?: string): boolean {
@@ -163,6 +171,7 @@ export function shouldSkipEmbeddedRSCPayloads(domNodeId?: string): boolean {
   if (!domNodeId) {
     return false;
   }
+  if (domIdsSkippingEmbeddedPayloads.has(domNodeId)) return true;
   const domNode = document.getElementById(domNodeId);
   for (let el: Element | null = domNode; el; el = el.parentElement) {
     if (framesSkippingEmbeddedPayloads.has(el)) return true;

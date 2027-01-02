@@ -43,6 +43,7 @@ import {
 import { reactOnRailsPageLoaded } from './capabilities/proLifecycle.ts';
 import { resetRegistriesForPageMorph } from './CallbackRegistry.ts';
 import {
+  markDomIdsSkippingEmbeddedPayloads,
   markFrameSkippingEmbeddedPayloads,
   markPageMorphed,
   refetchRSCRoots,
@@ -107,6 +108,7 @@ function prepareFrameBeforeRender(frame: Element): void {
   // streaming completes cannot adopt a late partial initial-page payload.
   if (document.readyState === 'loading') {
     markFrameSkippingEmbeddedPayloads(frame);
+    markDomIdsSkippingEmbeddedPayloads(ids);
     framesToClearPayloadsAfterRender.add(frame);
   }
 }

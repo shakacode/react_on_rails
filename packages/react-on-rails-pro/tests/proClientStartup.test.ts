@@ -1359,4 +1359,235 @@ describe('proClientStartup Turbo Frame listeners', () => {
     outsideStreamArray.push('chunk-2');
     expect(rscWindow.REACT_ON_RAILS_RSC_PAYLOADS?.[outsideKey]).toEqual(['chunk-1', 'chunk-2']);
   });
+
+  // Review F23 (round 6): if a delegating replacement repopulates its own container after an
+  // abandoned renderer cleared it and before resolving, do not tear down or remount it.
+  it('keeps a delegating replacement that repopulated its container after a late teardown cleared it', async () => {
+    let resolveFirst!: (value: { teardown: () => void }) => void;
+    let markFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve;
+    });
+    let resolveSecond!: (value: { teardown: () => void }) => void;
+    let markSecondStarted!: () => void;
+    const secondStarted = new Promise<void>((resolve) => {
+      markSecondStarted = resolve;
+    });
+    let callCount = 0;
+    const secondTeardown = jest.fn();
+
+    const asyncRenderer: RendererFunction = (_props, _railsContext, domNodeId) => {
+      callCount += 1;
+      const node = domNodeId ? document.getElementById(domNodeId) : null;
+      if (callCount === 1) {
+        return new Promise<{ teardown: () => void }>((resolve) => {
+          resolveFirst = resolve;
+          markFirstStarted();
+        });
+      }
+      if (callCount === 2) {
+        if (node) node.innerHTML = '<span>placeholder</span>';
+        return new Promise<{ teardown: () => void }>((resolve) => {
+          resolveSecond = resolve;
+          markSecondStarted();
+        });
+      }
+      throw new Error('Unexpected third mount');
+    };
+    ComponentRegistry.clear();
+    ComponentRegistry.register({ TestComponent: asyncRenderer });
+
+    const frame = document.getElementById('frame') as Element;
+    const spec = appendComponentDom(frame, 'frame-repopulate', '{"v":1}');
+    const firstRender = renderOrHydrateComponent(spec);
+    await firstStarted;
+
+    const newFrame = document.createElement('turbo-frame');
+    appendComponentDom(newFrame, 'frame-repopulate', '{"v":2}');
+    frame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
+    frame.dispatchEvent(new Event('turbo:before-frame-morph', { bubbles: true }));
+    const container = document.getElementById('frame-repopulate') as Element;
+    expect(
+      dispatchBeforeMorphElement(container, newFrame.querySelector('#frame-repopulate') as Element),
+    ).toBe(true);
+    spec.textContent = '{"v":2}';
+    const secondRender = renderOrHydrateComponent(spec);
+    await secondStarted;
+
+    // Late renderer #1 clears the container while #2 is still delegating.
+    resolveFirst({
+      teardown: () => {
+        container.replaceChildren();
+      },
+    });
+    await firstRender;
+    expect(container.childNodes.length).toBe(0);
+
+    // Before resolving, #2 renders its final interactive DOM into the container.
+    const input = document.createElement('input');
+    input.id = 'repopulated-input';
+    input.value = 'v2-user-input';
+    container.replaceChildren(input);
+
+    resolveSecond({ teardown: secondTeardown });
+    await secondRender;
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(callCount).toBe(2);
+    expect(secondTeardown).not.toHaveBeenCalled();
+    expect((document.getElementById('repopulated-input') as HTMLInputElement).value).toBe('v2-user-input');
+  });
+
+  // Review F24 (round 6): late-teardown recovery looks up the component spec by domId and must
+  // ignore non-component elements that happen to carry a matching data-dom-id.
+  it('ignores preceding non-component data-dom-id elements when recovering a late-teardown replacement', async () => {
+    let resolveFirst!: (value: { teardown: () => void }) => void;
+    let markFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve;
+    });
+    let callCount = 0;
+    const seenProps: Array<Record<string, unknown> | undefined> = [];
+
+    const asyncRenderer: RendererFunction = (props, _railsContext, domNodeId) => {
+      callCount += 1;
+      seenProps.push(props);
+      const node = domNodeId ? document.getElementById(domNodeId) : null;
+      if (callCount === 1) {
+        return new Promise<{ teardown: () => void }>((resolve) => {
+          resolveFirst = resolve;
+          markFirstStarted();
+        });
+      }
+      if (node) node.innerHTML = `<span>v${String(props?.v)}</span>`;
+      return { teardown: jest.fn() };
+    };
+    ComponentRegistry.clear();
+    ComponentRegistry.register({ TestComponent: asyncRenderer });
+
+    // Preceding unrelated element with matching data-dom-id and non-JSON text.
+    const decoy = document.createElement('div');
+    decoy.setAttribute('data-dom-id', 'late-with-decoy');
+    decoy.textContent = 'not-json-at-all';
+    document.body.prepend(decoy);
+
+    const spec = appendComponentDom(document.body, 'late-with-decoy', '{"v":1}');
+    const firstRender = renderOrHydrateComponent(spec);
+    await firstStarted;
+
+    const newBody = document.createElement('body');
+    appendComponentDom(newBody, 'late-with-decoy', '{"v":2}');
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody });
+    spec.textContent = '{"v":2}';
+    dispatchPageEvent('turbo:morph');
+    await renderOrHydrateComponent(spec);
+
+    const container = document.getElementById('late-with-decoy') as Element;
+    resolveFirst({
+      teardown: () => {
+        container.replaceChildren();
+      },
+    });
+    await firstRender;
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(callCount).toBe(3);
+    expect(seenProps[2]).toEqual({ v: 2 });
+    expect(container.innerHTML).toBe('<span>v2</span>');
+  });
+
+  // Review F25 (round 6): recreating a nested frame after streaming finishes must still skip late
+  // initial-page payloads for DOM ids that were navigated away during initial streaming.
+  it('keeps skipping late initial-page payloads when an enclosing frame recreates a nested frame after streaming completes', async () => {
+    const rscWindow = window as unknown as Record<string, Record<string, string[]> | undefined>;
+    const outerFrame = document.createElement('turbo-frame');
+    outerFrame.id = 'outer-frame';
+    const innerFrame = document.createElement('turbo-frame');
+    innerFrame.id = 'inner-frame';
+    outerFrame.appendChild(innerFrame);
+    document.body.appendChild(outerFrame);
+
+    appendComponentDom(document.body, 'outside-nested');
+    await renderOrHydrateComponent(appendComponentDom(innerFrame, 'nested-comp-a'));
+
+    const originalReadyStateDescriptor = Object.getOwnPropertyDescriptor(document, 'readyState');
+    let readyState: DocumentReadyState = 'loading';
+    Object.defineProperty(document, 'readyState', {
+      configurable: true,
+      get: () => readyState,
+    });
+    try {
+      // 1. Inner frame navigates A -> B while initial page is still streaming.
+      const keyA = createEmbeddedPayloadKey('TestComponent', {}, 'nested-comp-a');
+      const outsideKey = createEmbeddedPayloadKey('TestComponent', {}, 'outside-nested');
+      const outsideStream = ['outside-chunk-1'];
+      rscWindow.REACT_ON_RAILS_RSC_PAYLOADS = {
+        [keyA]: ['initial-a'],
+        [outsideKey]: outsideStream,
+      };
+      navigateFrame(innerFrame, 'nested-comp-b');
+
+      // 2. Late initial-page chunk recreates A's partial payload array.
+      rscWindow.REACT_ON_RAILS_RSC_PAYLOADS = {
+        ...rscWindow.REACT_ON_RAILS_RSC_PAYLOADS,
+        [keyA]: ['late-partial-a'],
+      };
+
+      // 3. Initial page finishes streaming, then outerFrame replaces innerFrame with a brand-new
+      // <turbo-frame> element rendering nested-comp-a again.
+      readyState = 'complete';
+      outerFrame.dispatchEvent(new Event('turbo:before-frame-render', { bubbles: true }));
+      outerFrame.innerHTML = '';
+      const recreatedInner = document.createElement('turbo-frame');
+      recreatedInner.id = 'inner-frame';
+      appendComponentDom(recreatedInner, 'nested-comp-a');
+      outerFrame.appendChild(recreatedInner);
+      outerFrame.dispatchEvent(new Event('turbo:frame-render', { bubbles: true }));
+
+      expect(shouldSkipEmbeddedRSCPayloads('nested-comp-a')).toBe(true);
+      expect(shouldSkipEmbeddedRSCPayloads('outside-nested')).toBe(false);
+      expect(rscWindow.REACT_ON_RAILS_RSC_PAYLOADS?.[outsideKey]).toBe(outsideStream);
+    } finally {
+      if (originalReadyStateDescriptor) {
+        Object.defineProperty(document, 'readyState', originalReadyStateDescriptor);
+      } else {
+        delete (document as unknown as { readyState?: DocumentReadyState }).readyState;
+      }
+    }
+  });
+
+  // Review F26 (round 6): stripStreamedSuspenseTemplatesForKeptComponents also removes hidden
+  // table/tbody and svg Suspense templates emitted by React streaming SSR.
+  it('strips hidden table and svg streamed Suspense templates for kept components on page morph', async () => {
+    const spec = appendComponentDom(document.body, 'kept-table', '{"v":1}');
+    spec.setAttribute('data-ssr-identifier-prefix', '_T_');
+    await renderOrHydrateComponent(spec);
+
+    const newBody = document.createElement('body');
+    const nextSpec = appendComponentDom(newBody, 'kept-table', '{"v":1}');
+    nextSpec.setAttribute('data-ssr-identifier-prefix', '_T_');
+
+    const tableTemplate = document.createElement('table');
+    tableTemplate.hidden = true;
+    const tbody = document.createElement('tbody');
+    tbody.id = '_T_S:0';
+    tbody.innerHTML = '<tr><td><input id="row-input" /></td></tr>';
+    tableTemplate.appendChild(tbody);
+    newBody.appendChild(tableTemplate);
+
+    const svgTemplate = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svgTemplate.setAttribute('hidden', '');
+    svgTemplate.id = '_T_S:1';
+    newBody.appendChild(svgTemplate);
+
+    dispatchPageEvent('turbo:before-render', { renderMethod: 'morph', newBody });
+
+    expect(newBody.querySelector('#_T_S\\:0')).toBeNull();
+    expect(newBody.querySelector('table[hidden]')).toBeNull();
+    expect(newBody.querySelector('#_T_S\\:1')).toBeNull();
+  });
 });

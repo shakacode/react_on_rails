@@ -244,7 +244,7 @@ const getSsrIdentifierPrefix = (el: Element): string | undefined =>
   el.getAttribute('data-ssr-identifier-prefix') || undefined;
 
 const findComponentSpecElement = (domId: string): Element | null =>
-  Array.from(document.querySelectorAll('[data-dom-id]')).find(
+  Array.from(document.querySelectorAll('.js-react-on-rails-component[data-dom-id]')).find(
     (el) => el.getAttribute('data-dom-id') === domId,
   ) ?? null;
 
@@ -442,7 +442,11 @@ class ComponentRenderer {
               if (teardownPending) await teardownPending;
               recoverDamagedRoot?.();
             }
-          } else if (this.needsRemountAfterLateSibling && this.domNode?.isConnected) {
+          } else if (
+            this.needsRemountAfterLateSibling &&
+            this.domNode?.isConnected &&
+            this.domNode.childNodes.length === 0
+          ) {
             const teardownPending = invokeRendererTeardown(delegation.teardown, domNodeId, true);
             if (teardownPending) await teardownPending;
             this.state = 'unmounted';
@@ -800,14 +804,25 @@ export function stripStreamedSuspenseTemplatesForKeptComponents(newRoot: Element
   });
   if (keptPrefixes.length === 0) return;
 
-  newRoot.querySelectorAll('div[hidden][id]').forEach((el) => {
+  newRoot.querySelectorAll('[hidden][id], [hidden] [id]').forEach((el) => {
     const { id } = el;
     if (
       keptPrefixes.some(
         (prefix) => id.startsWith(`${prefix}S:`) && /^[0-9a-f]+$/i.test(id.slice(prefix.length + 2)),
       )
     ) {
+      let wrapper = el.parentElement;
       el.remove();
+      while (
+        wrapper &&
+        wrapper !== newRoot &&
+        wrapper.hasAttribute('hidden') &&
+        wrapper.childNodes.length === 0
+      ) {
+        const nextWrapper = wrapper.parentElement;
+        wrapper.remove();
+        wrapper = nextWrapper;
+      }
     }
   });
 }
