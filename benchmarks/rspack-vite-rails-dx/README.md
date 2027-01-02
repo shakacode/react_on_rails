@@ -1,11 +1,11 @@
 # Rails-tier Rspack vs Vite developer-experience benchmark
 
-This package supplies the Rails-level evidence requested by issue #4695 and the broader positioning work in issue #4600. It compares two pinned Rails 8.1.3 starters generated from current stable releases:
+This package supplies the Rails-level evidence requested by issue #4695 and the broader positioning work in issue #4600. It compares two pinned Rails 8.1.4.1 starters generated from current stable releases:
 
 - React on Rails 17.0.1 + Shakapacker 10.3.0 + Rspack 2.2.2
-- Inertia Rails 3.22.0 + Vite Rails 3.11.1 + Vite 8.2.2
+- Inertia Rails 3.22.0 + Vite Rails 3.11.1 + Vite 8.4.6
 
-Both starters use React 19.0.4 and the same minimal stateful component. Their committed Ruby and pnpm lockfiles make the package replayable. [PROVENANCE.md](PROVENANCE.md) records the generation commands and the small alignment edits made after generation.
+Both starters use React 19.0.4 and the same minimal stateful component. Their committed Ruby and pnpm lockfiles make the package replayable. The committed `RESULTS.md` and `OVERLAY_RESULTS.md` remain historical measurements captured before the security patch bump from Rails 8.1.3 / Vite 8.2.2. [PROVENANCE.md](PROVENANCE.md) records the generation commands and the small alignment edits made after generation.
 
 ## What it measures
 

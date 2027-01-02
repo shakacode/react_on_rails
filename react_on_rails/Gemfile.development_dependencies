@@ -4,13 +4,13 @@ Dir.chdir(__dir__) { eval_gemfile "../Gemfile.shared_dev_dependencies" }
 
 gem "shakapacker", "10.3.2"
 gem "bootsnap", require: false
-gem "rails", ">= 7.2.3.2", "< 7.3"
+gem "rails", ">= 8.0.5.2", "< 8.1"
 
 gem "sqlite3", "~> 2.0"
 gem "sass-rails", "~> 6.0"
 gem "uglifier"
 gem "jquery-rails"
-gem "puma", "~> 6.0"
+gem "puma", ">= 7.2.2", "< 8"
 
 # Turbolinks makes following links in your web application faster. Read more: https://github.com/rails/turbolinks
 # Declared unconditionally so the gemset always matches Gemfile.lock. DISABLE_TURBOLINKS

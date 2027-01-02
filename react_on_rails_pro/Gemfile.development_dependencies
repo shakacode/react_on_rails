@@ -23,8 +23,8 @@ gem "react_on_rails", path: "../"
 
 gem "shakapacker", "10.3.2"
 gem "bootsnap", require: false
-gem "rails", "~> 7.1"
-gem "puma", "~> 6"
+gem "rails", ">= 8.0.5.2", "< 8.1"
+gem "puma", ">= 7.2.2", "< 8"
 
 # Build JSON APIs with ease. Read more: https://github.com/rails/jbuilder
 gem "jbuilder"

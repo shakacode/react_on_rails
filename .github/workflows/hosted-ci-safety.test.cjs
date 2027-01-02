@@ -117,6 +117,7 @@ const shakaRubySetupStep = extractStep(requiredPrGateJob, 'Set up Ruby for Shaka
 const shakaValidationStep = extractStep(requiredPrGateJob, 'Validate repository seam with Shaka');
 const hostedSelectorsAction = read('.github/actions/hosted-ci-selectors/action.yml');
 const ciCommandsWorkflow = read('.github/workflows/ci-commands.yml');
+const claudeReviewWorkflow = read('.github/workflows/claude-code-review.yml');
 const claudeWorkflow = read('.github/workflows/claude.yml');
 const shakaperfReleaseGateWorkflow = read('.github/workflows/shakaperf-release-gates.yml');
 const proIntegrationWorkflow = read('.github/workflows/pro-integration-tests.yml');
@@ -329,6 +330,58 @@ assertMatches(
   'Claude unauthorized failure',
   claudeWorkflow,
   /does not have write\/admin repository permission/,
+);
+
+const claudeReviewJob = extractJob(claudeReviewWorkflow, 'claude-review');
+const claudeReviewConditionMatch =
+  claudeReviewJob.match(/^ {4}if: >-\n((?: {6}.+\n)+)/m) || claudeReviewJob.match(/^ {4}if: (.+)$/m);
+assert.ok(claudeReviewConditionMatch, 'claude-review job must declare an if condition');
+const claudeReviewCondition = claudeReviewConditionMatch[1].replace(/\s+/g, ' ').trim();
+const baseClaudeReviewContext = {
+  actor: 'justin808',
+  repository: 'shakacode/react_on_rails',
+  event: {
+    pull_request: {
+      draft: false,
+      head: { repo: { full_name: 'shakacode/react_on_rails' } },
+    },
+  },
+};
+assert.equal(
+  evaluateExpression(claudeReviewCondition, baseClaudeReviewContext),
+  true,
+  'claude-review should run on ready same-repo human PRs',
+);
+assert.equal(
+  evaluateExpression(claudeReviewCondition, { ...baseClaudeReviewContext, actor: 'dependabot[bot]' }),
+  false,
+  'claude-review must skip when github.actor is dependabot[bot] because OAuth secrets are unavailable',
+);
+assert.equal(
+  evaluateExpression(claudeReviewCondition, {
+    ...baseClaudeReviewContext,
+    event: { pull_request: { ...baseClaudeReviewContext.event.pull_request, draft: true } },
+  }),
+  false,
+  'claude-review must skip draft PRs',
+);
+assert.equal(
+  evaluateExpression(claudeReviewCondition, {
+    ...baseClaudeReviewContext,
+    event: {
+      pull_request: {
+        draft: false,
+        head: { repo: { full_name: 'fork-owner/react_on_rails' } },
+      },
+    },
+  }),
+  false,
+  'claude-review must skip fork PRs',
+);
+assertDoesNotMatch(
+  'claude-review does not advertise dependabot[bot] in allowed_bots after skipping it',
+  claudeReviewJob,
+  /allowed_bots:\s*['"]?dependabot\[bot\]['"]?/,
 );
 
 assertMatches(
