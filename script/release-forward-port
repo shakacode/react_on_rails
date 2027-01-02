@@ -1499,11 +1499,31 @@ class ReleaseForwardPort
     cache_key = [from_ref, to_ref]
     return @diff_renames_cache.fetch(cache_key) if @diff_renames_cache.key?(cache_key)
 
-    @diff_renames_cache[cache_key] =
-      git_lines("diff", "--name-status", "--find-renames=20%", from_ref, to_ref).each_with_object({}) do |line, map|
-        status, old_path, new_path = line.split("\t", 3)
-        map[old_path] = new_path if status.start_with?("R") && new_path
-      end
+    raw = git_binary("diff", "-z", "--name-status", "--find-renames=20%", from_ref, to_ref)
+    @diff_renames_cache[cache_key] = parse_diff_renames(raw)
+  end
+
+  def parse_diff_renames(raw)
+    tokens = raw.split("\0")
+    map = {}
+    index = 0
+    while index < tokens.length
+      status = tokens[index]
+      index = advance_diff_rename_token(tokens, index, status, map)
+    end
+    map
+  end
+
+  def advance_diff_rename_token(tokens, index, status, map)
+    if status.start_with?("R", "C")
+      old_path = tokens[index + 1]
+      new_path = tokens[index + 2]
+      map[TargetHistory.safe_utf8(old_path)] = TargetHistory.safe_utf8(new_path) if
+        status.start_with?("R") && old_path && new_path
+      return index + 3
+    end
+
+    index + 2
   end
 
   def optional_merge_base(left_ref, right_ref)
@@ -1614,6 +1634,8 @@ class ReleaseForwardPort
     # hunk content and emits a commit field we discard; the first token is the
     # content hash used for comparisons.
     args = [
+      "-c",
+      "core.quotePath=false",
       "show",
       "--no-ext-diff",
       "--format=",
@@ -1661,7 +1683,9 @@ class ReleaseForwardPort
 
   def patch_id_for_diff(from_ref, to_ref, paths, target_to_source_paths: {})
     patch =
-      git(
+      git_binary(
+        "-c",
+        "core.quotePath=false",
         "diff",
         "--no-ext-diff",
         "--full-index",
@@ -1670,7 +1694,7 @@ class ReleaseForwardPort
         to_ref,
         "--",
         *paths
-      ).b
+      )
     patch = normalize_patch_paths(patch, target_to_source_paths)
     patch_id_for_patch(patch, "#{from_ref}..#{to_ref}")
   end
@@ -1682,7 +1706,9 @@ class ReleaseForwardPort
   end
 
   def normalize_patch_paths(patch, target_to_source_paths)
-    changed_paths = target_to_source_paths.reject { |target_path, source_path| target_path == source_path }
+    changed_paths = target_to_source_paths.each_with_object({}) do |(target_path, source_path), map|
+      map[target_path.b] = source_path.b if target_path != source_path
+    end
     return patch if changed_paths.empty?
 
     patch.b.each_line.map { |line| normalize_patch_path_line(line, changed_paths).b }.join.b

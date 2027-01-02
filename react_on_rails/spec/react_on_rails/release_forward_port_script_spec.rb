@@ -5000,6 +5000,68 @@ RSpec.describe "script/release-forward-port" do
     end
   end
 
+  it "detects target renames of non-ASCII paths for both release deletions and patch matches" do
+    with_release_repo do |repo|
+      base_content = "line1\nline2\nline3\nline4\nline5\n"
+      write_file(repo, "café.txt", base_content)
+      write_file(repo, "app.txt", base_content)
+      base_sha = commit_all(repo, "Seed UTF-8 and ASCII files")
+
+      # Case 1 (F1): release deletes café.txt; target renames café.txt -> retained.txt under #200.
+      git(repo, "checkout", "-b", "release/1.0.1", base_sha)
+      git(repo, "rm", "café.txt")
+      delete_sha = commit_all(repo, "Remove obsolete UTF-8 file (#200)")
+
+      git(repo, "checkout", "main")
+      git(repo, "mv", "café.txt", "retained.txt")
+      commit_all(repo, "Rename UTF-8 file instead of deleting (#200)")
+
+      dry_out, dry_err, dry_status = run_script(repo, "--source", "release/1.0.1", "--target", "main", "--dry-run")
+      expect(dry_status).to be_success, dry_err
+      expect(dry_out).to include("PICK #{delete_sha[0, 12]} Remove obsolete UTF-8 file (#200)")
+
+      only_out, only_err, only_status =
+        run_script(repo, "--source", "release/1.0.1", "--target", "main", "--only", delete_sha, "--dry-run")
+      expect(only_status).to be_success, only_err
+      expect(only_out).to include("PICK #{delete_sha[0, 12]} Remove obsolete UTF-8 file (#200)")
+
+      check_out, check_err, check_status = run_script(repo, "--source", "release/1.0.1", "--target", "main", "--check")
+      expect(check_status.exitstatus).to eq(1)
+      expect(check_out).to include("PICK #{delete_sha[0, 12]}")
+      expect(check_err).to include("CHECK FAILED")
+
+      # Genuine deletion control on another target branch still skips.
+      git(repo, "checkout", "-b", "deleted-utf8", base_sha)
+      git(repo, "rm", "café.txt")
+      commit_all(repo, "Actually delete UTF-8 file (#200)")
+
+      del_out, del_err, del_status =
+        run_script(repo, "--source", "release/1.0.1", "--target", "deleted-utf8", "--check")
+      expect(del_status).to be_success, del_err
+      expect(del_out).to include("SKIP #{delete_sha[0, 12]}")
+      expect(del_out).to include("CHECK PASSED")
+
+      # Case 2: release edits app.txt and café.txt; target renames café.txt -> cafe.txt and applies same fix.
+      git(repo, "checkout", "-b", "release/1.0.2", base_sha)
+      write_file(repo, "app.txt", "#{base_content}fix\n")
+      write_file(repo, "café.txt", "#{base_content}fix\n")
+      edit_sha = commit_all(repo, "Fix app and UTF-8 file (#201)")
+
+      git(repo, "checkout", "-b", "renamed-utf8-fix", base_sha)
+      git(repo, "mv", "café.txt", "cafe.txt")
+      commit_all(repo, "Rename café.txt to ASCII cafe.txt")
+      write_file(repo, "app.txt", "#{base_content}fix\n")
+      write_file(repo, "cafe.txt", "#{base_content}fix\n")
+      commit_all(repo, "Apply identical fix after UTF-8 rename (#201)")
+
+      fix_out, fix_err, fix_status =
+        run_script(repo, "--source", "release/1.0.2", "--target", "renamed-utf8-fix", "--check")
+      expect(fix_status).to be_success, fix_err
+      expect(fix_out).to include("SKIP #{edit_sha[0, 12]} Fix app and UTF-8 file (#201)")
+      expect(fix_out).to include("CHECK PASSED")
+    end
+  end
+
   it "fails fast with exit status 2 when --only names a commit outside target..source" do
     with_release_repo do |repo|
       _rc_bump_sha, _fix_sha = add_rc_bump_and_fix(repo)
